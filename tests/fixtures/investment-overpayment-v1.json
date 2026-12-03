@@ -1,0 +1,218 @@
+{
+  "app": "玩物不丧志",
+  "version": 4,
+  "records": [
+    {
+      "id": "wanwu-fixture-o01",
+      "name": "【测试 O01】待补80，可记录实付480",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "待补80元；提示已过预计日期；优先展示",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-11-30",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-o01-wanwu-fixture-p01-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "O01",
+        "group": "overpayment",
+        "expected": "填写480并说明原因；应保存实付480、超额400，并转为待到货",
+        "baseDate": "2026-12-03",
+        "suite": "overpayment"
+      }
+    },
+    {
+      "id": "wanwu-fixture-o02",
+      "name": "【测试 O02】已超额补款400，等待到货",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "待补80元；提示已过预计日期；优先展示",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T07:41:38.676Z",
+      "dueDate": "2026-11-30",
+      "preorderStage": "arrival",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-o02-wanwu-fixture-p01-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        },
+        {
+          "id": "fixture-o02-overpayment",
+          "type": "balance",
+          "amount": 480,
+          "date": "2026-12-03",
+          "expectedDueAmount": 80,
+          "excessAmount": 400,
+          "explanation": "补付运费和商品差价",
+          "createdAt": "2026-12-03T07:41:38.676Z"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "O02",
+        "group": "overpayment",
+        "expected": "详情查看付款480、原待补80、超额400和说明；备份导入与编辑继续保留",
+        "baseDate": "2026-12-03",
+        "suite": "overpayment"
+      },
+      "dueQuarter": "",
+      "paymentCompletedDate": "2026-12-03",
+      "paymentCompletedAt": "2026-12-03T07:41:38.676Z",
+      "expectedDate": "",
+      "expectedQuarter": "",
+      "expectedMode": "date",
+      "operationLogs": [
+        {
+          "id": "payment-fixture-o02-overpayment",
+          "version": 1,
+          "type": "collection_payment",
+          "recordId": "wanwu-fixture-o02",
+          "recordName": "【测试 O02】已超额补款400，等待到货",
+          "paymentId": "fixture-o02-overpayment",
+          "occurredAt": "2026-12-03T07:41:38.676Z",
+          "businessDate": "2026-12-03",
+          "operator": "边界测试数据",
+          "amount": 480,
+          "expectedDueAmount": 80,
+          "excessAmount": 400,
+          "explanation": "补付运费和商品差价",
+          "before": {
+            "paid": 20,
+            "due": 80,
+            "stage": "payment"
+          },
+          "after": {
+            "paid": 500,
+            "due": 0,
+            "stage": "arrival"
+          }
+        }
+      ]
+    },
+    {
+      "id": "wanwu-fixture-o03",
+      "name": "【测试 O03】待补一分，可实付两分",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 10,
+      "paid": 9.99,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "补0.01元后精确付清，不能出现负余额",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-06",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-o03-wanwu-fixture-p10-initial",
+          "type": "deposit",
+          "amount": 9.99,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "O03",
+        "group": "overpayment",
+        "expected": "补0.02并填写说明后，超额精确为0.01，不能出现小数误差",
+        "baseDate": "2026-12-03",
+        "suite": "overpayment"
+      }
+    }
+  ],
+  "testManifest": [
+    {
+      "id": "wanwu-fixture-o01",
+      "namespace": "investment-boundaries-v1",
+      "code": "O01",
+      "group": "overpayment",
+      "expected": "填写480并说明原因；应保存实付480、超额400，并转为待到货",
+      "baseDate": "2026-12-03",
+      "suite": "overpayment",
+      "name": "【测试 O01】待补80，可记录实付480"
+    },
+    {
+      "id": "wanwu-fixture-o02",
+      "namespace": "investment-boundaries-v1",
+      "code": "O02",
+      "group": "overpayment",
+      "expected": "详情查看付款480、原待补80、超额400和说明；备份导入与编辑继续保留",
+      "baseDate": "2026-12-03",
+      "suite": "overpayment",
+      "name": "【测试 O02】已超额补款400，等待到货"
+    },
+    {
+      "id": "wanwu-fixture-o03",
+      "namespace": "investment-boundaries-v1",
+      "code": "O03",
+      "group": "overpayment",
+      "expected": "补0.02并填写说明后，超额精确为0.01，不能出现小数误差",
+      "baseDate": "2026-12-03",
+      "suite": "overpayment",
+      "name": "【测试 O03】待补一分，可实付两分"
+    }
+  ],
+  "expected": {
+    "baseDate": "2026-12-03",
+    "records": 3,
+    "paymentPending": 2,
+    "arrivalPending": 1,
+    "activeSales": 0,
+    "month": {
+      "paidCents": 48000,
+      "dueCents": 1,
+      "unknownAmounts": 0
+    },
+    "schedules": {
+      "payment": {
+        "year": 2026,
+        "count": 2,
+        "amountCents": 8001,
+        "months": 2,
+        "dated": 2,
+        "unknown": 0,
+        "unknownAmounts": 0
+      },
+      "arrival": {
+        "year": 2026,
+        "count": 0,
+        "amountCents": 0,
+        "months": 0,
+        "dated": 0,
+        "unknown": 1,
+        "unknownAmounts": 0
+      }
+    }
+  }
+}

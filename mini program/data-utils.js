@@ -25,6 +25,9 @@
       record?.expectedMode,
       record?.expectedDate,
       record?.expectedQuarter,
+      record?.purchaseDate,
+      record?.payments ? JSON.stringify(record.payments) : "",
+      record?.sale ? JSON.stringify(record.sale) : "",
     ].map(normalizedText).join("\u001f");
   }
 
@@ -36,9 +39,10 @@
   function fillMissingFields(primary, secondary) {
     const merged = { ...secondary, ...primary };
     for (const [key, value] of Object.entries(secondary || {})) {
+      if (key === "sale" && Object.prototype.hasOwnProperty.call(primary, "sale")) continue;
       if ((merged[key] === "" || merged[key] == null) && value !== "" && value != null) merged[key] = value;
     }
-    return merged;
+    return globalScope.MiniInvestment ? globalScope.MiniInvestment.mergeRecordDetails(merged, secondary) : merged;
   }
 
   function mergeRecords(existingRecords, incomingRecords, type = "collection") {
@@ -147,6 +151,7 @@
   }
 
   function collectionPaidAmount(record) {
+    if (globalScope.MiniInvestment) return globalScope.MiniInvestment.paidCents(record) / 100;
     const paid = Number(record?.paid);
     if (Number.isFinite(paid)) return paid;
     const price = Number(record?.price ?? record?.totalPrice ?? 0);
@@ -160,6 +165,7 @@
   }
 
   function collectionPreorderStage(record) {
+    if (globalScope.MiniInvestment) return globalScope.MiniInvestment.stage(record);
     if (record?.status !== "预定中") return "";
     const explicit = String(record?.preorderStage || "").trim();
     if (["payment", "payment_pending"].includes(explicit)) return "payment";
@@ -201,7 +207,7 @@
       result.totalPaid += paid;
       result.totalDue += due;
       if (record?.status === "已卖出") {
-        const cost = Number(record?.price ?? record?.totalPrice ?? paid);
+        const cost = globalScope.MiniInvestment ? globalScope.MiniInvestment.costCents(record) / 100 : Number(record?.price ?? record?.totalPrice ?? paid);
         const revenue = Number(record?.soldPrice ?? 0);
         const safeCost = Number.isFinite(cost) ? cost : paid;
         const safeRevenue = Number.isFinite(revenue) ? revenue : 0;

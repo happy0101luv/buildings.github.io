@@ -1,0 +1,1966 @@
+{
+  "app": "玩物不丧志",
+  "version": 4,
+  "records": [
+    {
+      "id": "wanwu-fixture-p01",
+      "name": "【测试 P01】已过预计日期三天",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "待补80元；提示已过预计日期；优先展示",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-11-30",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p01-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P01",
+        "group": "payment",
+        "expected": "待补80元；提示已过预计日期；优先展示",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p02",
+      "name": "【测试 P02】今天需要补款",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 1380,
+      "paid": 50,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "待补1330元；日期标记今天",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-03",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p02-initial",
+          "type": "deposit",
+          "amount": 50,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P02",
+        "group": "payment",
+        "expected": "待补1330元；日期标记今天",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p03",
+      "name": "【测试 P03】明天补款且一条含两件",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 2,
+      "price": 1000,
+      "paid": 200,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "待补800元；占一条便签、显示2件",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-04",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p03-initial",
+          "type": "deposit",
+          "amount": 200,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P03",
+        "group": "payment",
+        "expected": "待补800元；占一条便签、显示2件",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p04",
+      "name": "【测试 P04】三十天后补款",
+      "category": "变形金刚",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "三十天后补款",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2027-01-02",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p04-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P04",
+        "group": "payment",
+        "expected": "三十天后补款",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p05",
+      "name": "【测试 P05】一年后补款",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "跨年待办不受总览购买年份筛选影响",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2027-12-03",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p05-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P05",
+        "group": "payment",
+        "expected": "跨年待办不受总览购买年份筛选影响",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p06",
+      "name": "【测试 P06】预计季度补款",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "进入季度分组，不在月历中捏造具体日期",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "",
+      "preorderStage": "payment",
+      "dueQuarter": "2026-Q4",
+      "expectedMode": "quarter",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p06-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P06",
+        "group": "payment",
+        "expected": "进入季度分组，不在月历中捏造具体日期",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p07",
+      "name": "【测试 P07】补款日期完全待定",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "单列日期待定，不进入任意年度已排期统计",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p07-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P07",
+        "group": "payment",
+        "expected": "单列日期待定，不进入任意年度已排期统计",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p08",
+      "name": "【测试 P08】总价待定已付定金",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": null,
+      "paid": 50,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "金额待定；补款前要求确认总价",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-10",
+      "preorderStage": "payment",
+      "pricePending": true,
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p08-initial",
+          "type": "deposit",
+          "amount": 50,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P08",
+        "group": "payment",
+        "expected": "金额待定；补款前要求确认总价",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p09",
+      "name": "【测试 P09】零定金预定",
+      "category": "变形金刚",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 88,
+      "paid": 0,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "待补88元；购买事件金额0元",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-05",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P09",
+        "group": "payment",
+        "expected": "待补88元；购买事件金额0元",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p10",
+      "name": "【测试 P10】仅剩一分钱尾款",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 10,
+      "paid": 9.99,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "补0.01元后精确付清，不能出现负余额",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-06",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-p10-initial",
+          "type": "deposit",
+          "amount": 9.99,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P10",
+        "group": "payment",
+        "expected": "补0.01元后精确付清，不能出现负余额",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p11",
+      "name": "【测试 P11】大金额换行边界",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 9999999.99,
+      "paid": 0,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "金额完整显示且不撑破320像素布局",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-11",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P11",
+        "group": "payment",
+        "expected": "金额完整显示且不撑破320像素布局",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-p12",
+      "name": "【测试 P12】分三次付款且同日两笔",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 60,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "今日实际补款50元，仍待补40元，两笔同日流水都保留",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-07",
+      "preorderStage": "payment",
+      "payments": [
+        {
+          "id": "p12-deposit",
+          "type": "deposit",
+          "amount": 10,
+          "date": "2026-10-04"
+        },
+        {
+          "id": "p12-balance-a",
+          "type": "balance",
+          "amount": 20,
+          "date": "2026-12-03"
+        },
+        {
+          "id": "p12-balance-b",
+          "type": "balance",
+          "amount": 30,
+          "date": "2026-12-03"
+        }
+      ],
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "P12",
+        "group": "payment",
+        "expected": "今日实际补款50元，仍待补40元，两笔同日流水都保留",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-a01",
+      "name": "【测试 A01】预计到货已过两天",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 600,
+      "paid": 600,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "预计到货已过两天",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "arrivalDate": "2026-12-01",
+      "preorderStage": "arrival",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-a01-initial",
+          "type": "deposit",
+          "amount": 600,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "A01",
+        "group": "arrival",
+        "expected": "预计到货已过两天",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-a02",
+      "name": "【测试 A02】今天到货的零元赠品",
+      "category": "变形金刚",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 0,
+      "paid": 0,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "零元且已付清，允许确认到货",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "arrivalDate": "2026-12-03",
+      "preorderStage": "arrival",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "A02",
+        "group": "arrival",
+        "expected": "零元且已付清，允许确认到货",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-a03",
+      "name": "【测试 A03】明天预计到货",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 99,
+      "paid": 99,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "明天预计到货",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "arrivalDate": "2026-12-04",
+      "preorderStage": "arrival",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-a03-initial",
+          "type": "deposit",
+          "amount": 99,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "A03",
+        "group": "arrival",
+        "expected": "明天预计到货",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-a04",
+      "name": "【测试 A04】下一年第一季度到货",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 600,
+      "paid": 600,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "下一年第一季度到货",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "arrivalDate": "",
+      "preorderStage": "arrival",
+      "arrivalQuarter": "2027-Q1",
+      "expectedMode": "quarter",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-a04-initial",
+          "type": "deposit",
+          "amount": 600,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "A04",
+        "group": "arrival",
+        "expected": "下一年第一季度到货",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-a05",
+      "name": "【测试 A05】到货日期待商家通知",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 600,
+      "paid": 600,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "到货日期待商家通知",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "arrivalDate": "",
+      "preorderStage": "arrival",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-a05-initial",
+          "type": "deposit",
+          "amount": 600,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "A05",
+        "group": "arrival",
+        "expected": "到货日期待商家通知",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-c01",
+      "name": "【测试 C01】今天现货全款购买",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 320,
+      "paid": 320,
+      "date": "2026-12-03",
+      "purchaseDate": "2026-12-03",
+      "note": "当天购买实付320元",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-c01-initial",
+          "type": "purchase",
+          "amount": 320,
+          "date": "2026-12-03"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "C01",
+        "group": "purchase",
+        "expected": "当天购买实付320元",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-c02",
+      "name": "【测试 C02】多件收藏总价口径",
+      "category": "变形金刚",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 3,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "整条总成本500元，不再乘3",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-c02-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "C02",
+        "group": "purchase",
+        "expected": "整条总成本500元，不再乘3",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-c03",
+      "name": "【测试 C03】上月最后一天购买",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 300,
+      "paid": 300,
+      "date": "2026-11-30",
+      "purchaseDate": "2026-11-30",
+      "note": "上月最后一天购买",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-c03-initial",
+          "type": "purchase",
+          "amount": 300,
+          "date": "2026-11-30"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "C03",
+        "group": "dates",
+        "expected": "上月最后一天购买",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-c04",
+      "name": "【测试 C04】闰年二月二十九日购买",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 300,
+      "paid": 300,
+      "date": "2024-02-29",
+      "purchaseDate": "2024-02-29",
+      "note": "闰年二月二十九日购买",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-c04-initial",
+          "type": "purchase",
+          "amount": 300,
+          "date": "2024-02-29"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "C04",
+        "group": "dates",
+        "expected": "闰年二月二十九日购买",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-c05",
+      "name": "【测试 C05】上一年十二月三十一日购买",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 300,
+      "paid": 300,
+      "date": "2025-12-31",
+      "purchaseDate": "2025-12-31",
+      "note": "上一年十二月三十一日购买",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-c05-initial",
+          "type": "purchase",
+          "amount": 300,
+          "date": "2025-12-31"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "C05",
+        "group": "dates",
+        "expected": "上一年十二月三十一日购买",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-c06",
+      "name": "【测试 C06】无图片时的默认封面",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 300,
+      "paid": 300,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "无图片时的默认封面",
+      "imageUrl": "",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-c06-initial",
+          "type": "purchase",
+          "amount": 300,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "C06",
+        "group": "display",
+        "expected": "无图片时的默认封面",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-c07",
+      "name": "【测试 C07】超长名称《限定典藏套装》第一批次第二配色含可替换装备与展示底座 > & < 😀 中文英文 MIX 0123456789",
+      "category": "变形金刚",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 300,
+      "paid": 300,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；安全文本 <img src=x onerror=alert(1)> & 引号 \" '；",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-c07-initial",
+          "type": "purchase",
+          "amount": 300,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "C07",
+        "group": "display",
+        "expected": "长文本正常换行；HTML作为普通文字显示",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-c08",
+      "name": "【测试 C08】损坏图片地址",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 300,
+      "paid": 300,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "图片失败显示占位图，可重试",
+      "imageUrl": "./fixture-missing-cover.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-c08-initial",
+          "type": "purchase",
+          "amount": 300,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "C08",
+        "group": "display",
+        "expected": "图片失败显示占位图，可重试",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s01",
+      "name": "【测试 S01】待上架且计划已过期",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "待上架且计划已过期",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "planned",
+        "targetPrice": 650,
+        "plannedDate": "2026-12-02",
+        "note": "测试售卖备注"
+      },
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s01-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S01",
+        "group": "sale",
+        "expected": "待上架且计划已过期",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s02",
+      "name": "【测试 S02】今天计划上架",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "今天计划上架",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "planned",
+        "targetPrice": null,
+        "plannedDate": "2026-12-03",
+        "note": "测试售卖备注"
+      },
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s02-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S02",
+        "group": "sale",
+        "expected": "今天计划上架",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s03",
+      "name": "【测试 S03】已上架七天且低于成本",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "已上架七天且低于成本",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "listed",
+        "targetPrice": 480,
+        "plannedDate": "",
+        "note": "测试售卖备注",
+        "listedDate": "2026-11-26",
+        "url": "https://www.goofish.com/"
+      },
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s03-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S03",
+        "group": "sale",
+        "expected": "已上架七天且低于成本",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s04",
+      "name": "【测试 S04】零元挂价与赠送",
+      "category": "变形金刚",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "零元挂价与赠送",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "listed",
+        "targetPrice": 0,
+        "plannedDate": "",
+        "note": "测试售卖备注",
+        "listedDate": "2026-12-01"
+      },
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s04-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S04",
+        "group": "sale",
+        "expected": "零元挂价与赠送",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s05",
+      "name": "【测试 S05】暂停出售的藏品",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "暂停出售的藏品",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "paused",
+        "targetPrice": 650,
+        "plannedDate": "2026-12-02",
+        "note": "测试售卖备注"
+      },
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s05-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S05",
+        "group": "sale",
+        "expected": "暂停出售的藏品",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s06",
+      "name": "【测试 S06】已经盈利售出",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "已卖出",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "已经盈利售出",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "sold",
+        "targetPrice": 650,
+        "plannedDate": "2026-12-02",
+        "note": "测试售卖备注",
+        "soldDate": "2026-12-01"
+      },
+      "soldPrice": 650,
+      "soldDate": "2026-12-01",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s06-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S06",
+        "group": "sale",
+        "expected": "已经盈利售出",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s07",
+      "name": "【测试 S07】已经亏损售出",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "已卖出",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "已经亏损售出",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "sold",
+        "targetPrice": 650,
+        "plannedDate": "2026-12-02",
+        "note": "测试售卖备注",
+        "soldDate": "2026-12-02"
+      },
+      "soldPrice": 300,
+      "soldDate": "2026-12-02",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s07-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S07",
+        "group": "sale",
+        "expected": "已经亏损售出",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s08",
+      "name": "【测试 S08】已经零元赠出",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "已卖出",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "已经零元赠出",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "sold",
+        "targetPrice": 650,
+        "plannedDate": "2026-12-02",
+        "note": "测试售卖备注",
+        "soldDate": "2026-12-03"
+      },
+      "soldPrice": 0,
+      "soldDate": "2026-12-03",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s08-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S08",
+        "group": "sale",
+        "expected": "已经零元赠出",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s09",
+      "name": "【测试 S09】三件一组整条待卖",
+      "category": "变形金刚",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 3,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "三件一组整条待卖",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "planned",
+        "targetPrice": 900,
+        "plannedDate": "2026-12-06",
+        "note": "测试售卖备注"
+      },
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s09-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S09",
+        "group": "sale",
+        "expected": "三件一组整条待卖",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-s10",
+      "name": "【测试 S10】长备注与完整链接",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "长备注与完整链接",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "sale": {
+        "status": "planned",
+        "targetPrice": 650,
+        "plannedDate": "2026-12-07",
+        "note": "盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。盒损、补拍照片、需要说明配件情况。",
+        "url": "https://www.goofish.com/"
+      },
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-s10-initial",
+          "type": "purchase",
+          "amount": 500,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "S10",
+        "group": "sale",
+        "expected": "长备注与完整链接",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-l01",
+      "name": "【测试 L01】历史已付但没有逐笔流水",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 100,
+      "paid": 100,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "累计实付保留；月度资金不把未知日期硬记到购买日",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "L01",
+        "group": "legacy",
+        "expected": "累计实付保留；月度资金不把未知日期硬记到购买日",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-l02",
+      "name": "【测试 L02】到货覆盖了旧购买日期",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "已入库",
+      "quantity": 1,
+      "price": 500,
+      "paid": 500,
+      "date": "2026-12-02",
+      "purchaseDate": "",
+      "note": "购买日期待核对，不伪造购买日历事件",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "arrivalCompletedAt": "2026-12-02T05:00:00Z",
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "L02",
+        "group": "legacy",
+        "expected": "购买日期待核对，不伪造购买日历事件",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-l03",
+      "name": "【测试 L03】旧版有补款日但金额不明",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 600,
+      "paid": 600,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "日历保留历史补款日期，金额显示待补充",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "arrivalDate": "",
+      "preorderStage": "arrival",
+      "paymentCompletedDate": "2026-12-01",
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "L03",
+        "group": "arrival",
+        "expected": "日历保留历史补款日期，金额显示待补充",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-l04",
+      "name": "【测试 L04】旧版无效日期待核对",
+      "category": "变形金刚",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "无效日期进入日期待定，不滚动到三月",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-02-30",
+      "preorderStage": "payment",
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "L04",
+        "group": "payment",
+        "expected": "无效日期进入日期待定，不滚动到三月",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-b01",
+      "name": "【测试 B01】本月最后一天补款",
+      "category": "其他",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "本月最后一天补款",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2026-12-31",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-b01-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "B01",
+        "group": "payment",
+        "expected": "本月最后一天补款",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-b02",
+      "name": "【测试 B02】上一年年末待补款",
+      "category": "高达模型",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "上一年年末待补款",
+      "imageUrl": "./assets/products/motor-nuclear-lubu.png",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2025-12-31",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-b02-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "B02",
+        "group": "payment",
+        "expected": "上一年年末待补款",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-b03",
+      "name": "【测试 B03】下一年元旦待补款",
+      "category": "机娘",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "下一年元旦待补款",
+      "imageUrl": "./assets/products/hottoys-mk43.jpg",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2027-01-01",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-b03-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "B03",
+        "group": "payment",
+        "expected": "下一年元旦待补款",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    },
+    {
+      "id": "wanwu-fixture-b04",
+      "name": "【测试 B04】闰日预计补款",
+      "category": "兵人/人偶",
+      "series": "边界验收 / 本地测试",
+      "status": "预定中",
+      "quantity": 1,
+      "price": 100,
+      "paid": 20,
+      "date": "2026-10-04",
+      "purchaseDate": "2026-10-04",
+      "note": "闰日预计补款",
+      "imageUrl": "./assets/products/rg-00-seven-sword.webp",
+      "updatedAt": "2026-12-03T04:00:00.000Z",
+      "dueDate": "2028-02-29",
+      "preorderStage": "payment",
+      "paymentLedgerVersion": 1,
+      "legacyPaid": 0,
+      "payments": [
+        {
+          "id": "wanwu-fixture-b04-initial",
+          "type": "deposit",
+          "amount": 20,
+          "date": "2026-10-04"
+        }
+      ],
+      "testData": {
+        "namespace": "investment-boundaries-v1",
+        "code": "B04",
+        "group": "payment",
+        "expected": "闰日预计补款",
+        "baseDate": "2026-12-03",
+        "suite": "complete"
+      }
+    }
+  ],
+  "testManifest": [
+    {
+      "id": "wanwu-fixture-p01",
+      "namespace": "investment-boundaries-v1",
+      "code": "P01",
+      "group": "payment",
+      "expected": "待补80元；提示已过预计日期；优先展示",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P01】已过预计日期三天"
+    },
+    {
+      "id": "wanwu-fixture-p02",
+      "namespace": "investment-boundaries-v1",
+      "code": "P02",
+      "group": "payment",
+      "expected": "待补1330元；日期标记今天",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P02】今天需要补款"
+    },
+    {
+      "id": "wanwu-fixture-p03",
+      "namespace": "investment-boundaries-v1",
+      "code": "P03",
+      "group": "payment",
+      "expected": "待补800元；占一条便签、显示2件",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P03】明天补款且一条含两件"
+    },
+    {
+      "id": "wanwu-fixture-p04",
+      "namespace": "investment-boundaries-v1",
+      "code": "P04",
+      "group": "payment",
+      "expected": "三十天后补款",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P04】三十天后补款"
+    },
+    {
+      "id": "wanwu-fixture-p05",
+      "namespace": "investment-boundaries-v1",
+      "code": "P05",
+      "group": "payment",
+      "expected": "跨年待办不受总览购买年份筛选影响",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P05】一年后补款"
+    },
+    {
+      "id": "wanwu-fixture-p06",
+      "namespace": "investment-boundaries-v1",
+      "code": "P06",
+      "group": "payment",
+      "expected": "进入季度分组，不在月历中捏造具体日期",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P06】预计季度补款"
+    },
+    {
+      "id": "wanwu-fixture-p07",
+      "namespace": "investment-boundaries-v1",
+      "code": "P07",
+      "group": "payment",
+      "expected": "单列日期待定，不进入任意年度已排期统计",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P07】补款日期完全待定"
+    },
+    {
+      "id": "wanwu-fixture-p08",
+      "namespace": "investment-boundaries-v1",
+      "code": "P08",
+      "group": "payment",
+      "expected": "金额待定；补款前要求确认总价",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P08】总价待定已付定金"
+    },
+    {
+      "id": "wanwu-fixture-p09",
+      "namespace": "investment-boundaries-v1",
+      "code": "P09",
+      "group": "payment",
+      "expected": "待补88元；购买事件金额0元",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P09】零定金预定"
+    },
+    {
+      "id": "wanwu-fixture-p10",
+      "namespace": "investment-boundaries-v1",
+      "code": "P10",
+      "group": "payment",
+      "expected": "补0.01元后精确付清，不能出现负余额",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P10】仅剩一分钱尾款"
+    },
+    {
+      "id": "wanwu-fixture-p11",
+      "namespace": "investment-boundaries-v1",
+      "code": "P11",
+      "group": "payment",
+      "expected": "金额完整显示且不撑破320像素布局",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P11】大金额换行边界"
+    },
+    {
+      "id": "wanwu-fixture-p12",
+      "namespace": "investment-boundaries-v1",
+      "code": "P12",
+      "group": "payment",
+      "expected": "今日实际补款50元，仍待补40元，两笔同日流水都保留",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 P12】分三次付款且同日两笔"
+    },
+    {
+      "id": "wanwu-fixture-a01",
+      "namespace": "investment-boundaries-v1",
+      "code": "A01",
+      "group": "arrival",
+      "expected": "预计到货已过两天",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 A01】预计到货已过两天"
+    },
+    {
+      "id": "wanwu-fixture-a02",
+      "namespace": "investment-boundaries-v1",
+      "code": "A02",
+      "group": "arrival",
+      "expected": "零元且已付清，允许确认到货",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 A02】今天到货的零元赠品"
+    },
+    {
+      "id": "wanwu-fixture-a03",
+      "namespace": "investment-boundaries-v1",
+      "code": "A03",
+      "group": "arrival",
+      "expected": "明天预计到货",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 A03】明天预计到货"
+    },
+    {
+      "id": "wanwu-fixture-a04",
+      "namespace": "investment-boundaries-v1",
+      "code": "A04",
+      "group": "arrival",
+      "expected": "下一年第一季度到货",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 A04】下一年第一季度到货"
+    },
+    {
+      "id": "wanwu-fixture-a05",
+      "namespace": "investment-boundaries-v1",
+      "code": "A05",
+      "group": "arrival",
+      "expected": "到货日期待商家通知",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 A05】到货日期待商家通知"
+    },
+    {
+      "id": "wanwu-fixture-c01",
+      "namespace": "investment-boundaries-v1",
+      "code": "C01",
+      "group": "purchase",
+      "expected": "当天购买实付320元",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 C01】今天现货全款购买"
+    },
+    {
+      "id": "wanwu-fixture-c02",
+      "namespace": "investment-boundaries-v1",
+      "code": "C02",
+      "group": "purchase",
+      "expected": "整条总成本500元，不再乘3",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 C02】多件收藏总价口径"
+    },
+    {
+      "id": "wanwu-fixture-c03",
+      "namespace": "investment-boundaries-v1",
+      "code": "C03",
+      "group": "dates",
+      "expected": "上月最后一天购买",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 C03】上月最后一天购买"
+    },
+    {
+      "id": "wanwu-fixture-c04",
+      "namespace": "investment-boundaries-v1",
+      "code": "C04",
+      "group": "dates",
+      "expected": "闰年二月二十九日购买",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 C04】闰年二月二十九日购买"
+    },
+    {
+      "id": "wanwu-fixture-c05",
+      "namespace": "investment-boundaries-v1",
+      "code": "C05",
+      "group": "dates",
+      "expected": "上一年十二月三十一日购买",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 C05】上一年十二月三十一日购买"
+    },
+    {
+      "id": "wanwu-fixture-c06",
+      "namespace": "investment-boundaries-v1",
+      "code": "C06",
+      "group": "display",
+      "expected": "无图片时的默认封面",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 C06】无图片时的默认封面"
+    },
+    {
+      "id": "wanwu-fixture-c07",
+      "namespace": "investment-boundaries-v1",
+      "code": "C07",
+      "group": "display",
+      "expected": "长文本正常换行；HTML作为普通文字显示",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 C07】超长名称《限定典藏套装》第一批次第二配色含可替换装备与展示底座 > & < 😀 中文英文 MIX 0123456789"
+    },
+    {
+      "id": "wanwu-fixture-c08",
+      "namespace": "investment-boundaries-v1",
+      "code": "C08",
+      "group": "display",
+      "expected": "图片失败显示占位图，可重试",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 C08】损坏图片地址"
+    },
+    {
+      "id": "wanwu-fixture-s01",
+      "namespace": "investment-boundaries-v1",
+      "code": "S01",
+      "group": "sale",
+      "expected": "待上架且计划已过期",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S01】待上架且计划已过期"
+    },
+    {
+      "id": "wanwu-fixture-s02",
+      "namespace": "investment-boundaries-v1",
+      "code": "S02",
+      "group": "sale",
+      "expected": "今天计划上架",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S02】今天计划上架"
+    },
+    {
+      "id": "wanwu-fixture-s03",
+      "namespace": "investment-boundaries-v1",
+      "code": "S03",
+      "group": "sale",
+      "expected": "已上架七天且低于成本",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S03】已上架七天且低于成本"
+    },
+    {
+      "id": "wanwu-fixture-s04",
+      "namespace": "investment-boundaries-v1",
+      "code": "S04",
+      "group": "sale",
+      "expected": "零元挂价与赠送",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S04】零元挂价与赠送"
+    },
+    {
+      "id": "wanwu-fixture-s05",
+      "namespace": "investment-boundaries-v1",
+      "code": "S05",
+      "group": "sale",
+      "expected": "暂停出售的藏品",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S05】暂停出售的藏品"
+    },
+    {
+      "id": "wanwu-fixture-s06",
+      "namespace": "investment-boundaries-v1",
+      "code": "S06",
+      "group": "sale",
+      "expected": "已经盈利售出",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S06】已经盈利售出"
+    },
+    {
+      "id": "wanwu-fixture-s07",
+      "namespace": "investment-boundaries-v1",
+      "code": "S07",
+      "group": "sale",
+      "expected": "已经亏损售出",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S07】已经亏损售出"
+    },
+    {
+      "id": "wanwu-fixture-s08",
+      "namespace": "investment-boundaries-v1",
+      "code": "S08",
+      "group": "sale",
+      "expected": "已经零元赠出",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S08】已经零元赠出"
+    },
+    {
+      "id": "wanwu-fixture-s09",
+      "namespace": "investment-boundaries-v1",
+      "code": "S09",
+      "group": "sale",
+      "expected": "三件一组整条待卖",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S09】三件一组整条待卖"
+    },
+    {
+      "id": "wanwu-fixture-s10",
+      "namespace": "investment-boundaries-v1",
+      "code": "S10",
+      "group": "sale",
+      "expected": "长备注与完整链接",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 S10】长备注与完整链接"
+    },
+    {
+      "id": "wanwu-fixture-l01",
+      "namespace": "investment-boundaries-v1",
+      "code": "L01",
+      "group": "legacy",
+      "expected": "累计实付保留；月度资金不把未知日期硬记到购买日",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 L01】历史已付但没有逐笔流水"
+    },
+    {
+      "id": "wanwu-fixture-l02",
+      "namespace": "investment-boundaries-v1",
+      "code": "L02",
+      "group": "legacy",
+      "expected": "购买日期待核对，不伪造购买日历事件",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 L02】到货覆盖了旧购买日期"
+    },
+    {
+      "id": "wanwu-fixture-l03",
+      "namespace": "investment-boundaries-v1",
+      "code": "L03",
+      "group": "arrival",
+      "expected": "日历保留历史补款日期，金额显示待补充",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 L03】旧版有补款日但金额不明"
+    },
+    {
+      "id": "wanwu-fixture-l04",
+      "namespace": "investment-boundaries-v1",
+      "code": "L04",
+      "group": "payment",
+      "expected": "无效日期进入日期待定，不滚动到三月",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 L04】旧版无效日期待核对"
+    },
+    {
+      "id": "wanwu-fixture-b01",
+      "namespace": "investment-boundaries-v1",
+      "code": "B01",
+      "group": "payment",
+      "expected": "本月最后一天补款",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 B01】本月最后一天补款"
+    },
+    {
+      "id": "wanwu-fixture-b02",
+      "namespace": "investment-boundaries-v1",
+      "code": "B02",
+      "group": "payment",
+      "expected": "上一年年末待补款",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 B02】上一年年末待补款"
+    },
+    {
+      "id": "wanwu-fixture-b03",
+      "namespace": "investment-boundaries-v1",
+      "code": "B03",
+      "group": "payment",
+      "expected": "下一年元旦待补款",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 B03】下一年元旦待补款"
+    },
+    {
+      "id": "wanwu-fixture-b04",
+      "namespace": "investment-boundaries-v1",
+      "code": "B04",
+      "group": "payment",
+      "expected": "闰日预计补款",
+      "baseDate": "2026-12-03",
+      "suite": "complete",
+      "name": "【测试 B04】闰日预计补款"
+    }
+  ],
+  "expected": {
+    "baseDate": "2026-12-03",
+    "records": 43,
+    "paymentPending": 17,
+    "arrivalPending": 6,
+    "activeSales": 6,
+    "month": {
+      "paidCents": 37000,
+      "dueCents": 1000233800,
+      "unknownAmounts": 2
+    },
+    "schedules": {
+      "payment": {
+        "year": 2026,
+        "count": 10,
+        "amountCents": 1000249800,
+        "months": 2,
+        "dated": 9,
+        "unknown": 2,
+        "unknownAmounts": 1
+      },
+      "arrival": {
+        "year": 2026,
+        "count": 3,
+        "amountCents": 69900,
+        "months": 1,
+        "dated": 3,
+        "unknown": 2,
+        "unknownAmounts": 0
+      }
+    }
+  }
+}

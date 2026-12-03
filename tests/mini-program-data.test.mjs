@@ -103,16 +103,22 @@ test("investment values are summarized from the combined row filters", () => {
     totalCount: 3,
     totalPaid: 800,
     totalDue: 700,
+    currentInvestment: 800,
+    netInvestment: 800,
+    realizedProfit: 0,
+    soldCost: 0,
+    soldCount: 0,
+    soldRevenue: 0,
     paymentPendingCount: 1,
     arrivalPendingCount: 1,
   });
 });
 
 test("investment pill follows default, single-row, and combined selections", () => {
-  assert.equal(collectionScopeLabel("全部", "全部分类"), "全部收藏投入");
-  assert.equal(collectionScopeLabel("待补款", "全部分类"), "待补款收藏投入");
-  assert.equal(collectionScopeLabel("全部", "高达模型"), "高达模型收藏投入");
-  assert.equal(collectionScopeLabel("待补款", "高达模型"), "待补款 · 高达模型收藏投入");
+  assert.equal(collectionScopeLabel("全部", "全部分类"), "全部收藏净投入");
+  assert.equal(collectionScopeLabel("待补款", "全部分类"), "待补款收藏净投入");
+  assert.equal(collectionScopeLabel("全部", "高达模型"), "高达模型收藏净投入");
+  assert.equal(collectionScopeLabel("待补款", "高达模型"), "待补款 · 高达模型收藏净投入");
 });
 
 test("empty collection state clears search and resets both filter rows", async () => {
