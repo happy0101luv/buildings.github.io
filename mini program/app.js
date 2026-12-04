@@ -10,7 +10,7 @@ const SAVINGS_PRIVACY_KEY = "wanwu-savings-balance-hidden-v1";
 const STORAGE_COMPACTED_KEY = "wanwu-storage-compacted-v2";
 const COMPRESSED_IMAGE_MAX_BYTES = 180 * 1024;
 const COMPRESSED_IMAGE_MAX_SIDE = 1280;
-const ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile", "collection-wall", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide"];
+const ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile", "collection-wall", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail"];
 const PRIMARY_ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile"];
 const TITLES = {
   life: "生活记账",
@@ -24,6 +24,8 @@ const TITLES = {
   "investment-records": "投资记录",
   "record-detail": "藏品详情",
   "test-data-guide": "测试数据方案",
+  "operation-logs": "操作日志",
+  "operation-detail": "日志详情",
   savings: "储蓄",
   profile: "我的",
   "collection-wall": "我的收藏墙",
@@ -115,28 +117,46 @@ function loadSavingsData() {
   return MiniProgramData.normalizeSavingsData(safeParse(localStorage.getItem(SAVINGS_STORAGE_KEY), null));
 }
 
-function saveSavingsData(reason = "储蓄数据更新") {
+const operationStore = new MiniOperation.Store();
+let operationSaving = false;
+function businessSnapshot() {
+  return { records: structuredClone(state.records), lifeRecords: structuredClone(state.lifeRecords), collectionCategories: structuredClone(state.collectionCategories), savings: structuredClone(state.savings) };
+}
+function applyBusinessSnapshot(snapshot) {
+  for (const key of ['records', 'lifeRecords', 'collectionCategories', 'savings']) state[key] = structuredClone(snapshot[key]);
+}
+function compatibilityEntries(snapshot, reason) {
+  return [[SCOPED_STORAGE_KEY, JSON.stringify(snapshot.records)], [STORAGE_KEY, JSON.stringify(imageLightRecords(snapshot.records))], [LIFE_STORAGE_KEY, JSON.stringify(snapshot.lifeRecords)], [COLLECTION_CATEGORIES_KEY, JSON.stringify(snapshot.collectionCategories)], [SAVINGS_STORAGE_KEY, JSON.stringify(snapshot.savings)], [PENDING_SYNC_KEY, JSON.stringify({ records: imageLightRecords(snapshot.records), reason, savedAt: new Date().toISOString() })]];
+}
+async function persistBusiness(snapshot, reason, options = {}) {
+  if (operationSaving) throw Error('正在保存上一项修改，请稍后重试');
+  operationSaving = true;
+  const buttons = [...content.querySelectorAll('button'), formSaveButton].map(button => [button, button.disabled]);
+  buttons.forEach(([button]) => { button.disabled = true; });
+  const entries = compatibilityEntries(snapshot, reason);
+  const previous = entries.map(([key]) => [key, localStorage.getItem(key)]);
   try {
-    state.savings.currentBalance = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
-    localStorage.setItem(SAVINGS_STORAGE_KEY, JSON.stringify(state.savings));
-    backupAllData(reason);
-    return true;
-  } catch {
-    showToast("本机存储空间不足，储蓄记录保存失败");
-    return false;
+    await operationStore.commit(snapshot, { reason, actor: state.profile.username || '本地镜像', ...options },
+      () => { for (const [key, value] of entries) localStorage.setItem(key, value); },
+      () => { for (const [key, value] of previous) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {} } });
+    applyBusinessSnapshot(snapshot);
+  } catch (error) {
+    applyBusinessSnapshot(operationStore.snapshot);
+    throw error;
+  } finally {
+    operationSaving = false;
+    buttons.forEach(([button, disabled]) => { if (button.isConnected) button.disabled = disabled; });
   }
 }
-
-function saveCollectionCategories(reason = "分类标签更新") {
-  try {
-    localStorage.setItem(COLLECTION_CATEGORIES_KEY, JSON.stringify(state.collectionCategories));
-    backupAllData(reason);
-    return true;
-  } catch {
-    showToast("本机存储空间不足，分类设置保存失败");
-    return false;
-  }
+async function saveBusiness(reason) {
+  try { await persistBusiness(businessSnapshot(), reason); backupAllData(reason); return true; }
+  catch (error) { showToast(error.message || '保存失败，请检查本机存储空间'); return false; }
 }
+async function saveSavingsData(reason = '储蓄数据更新') {
+  state.savings.currentBalance = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
+  return saveBusiness(reason);
+}
+async function saveCollectionCategories(reason = '分类标签更新') { return saveBusiness(reason); }
 
 function visibleCollectionCategories() {
   return state.collectionCategories.filter((category) => !category.hidden);
@@ -145,37 +165,11 @@ function visibleCollectionCategories() {
 function ensureCollectionCategory(name) {
   const result = MiniProgramData.ensureCategoryConfig(state.collectionCategories, name);
   state.collectionCategories = result.categories;
-  if (result.added) {
-    try { localStorage.setItem(COLLECTION_CATEGORIES_KEY, JSON.stringify(state.collectionCategories)); } catch {}
-  }
   return result;
 }
 
-function saveLifeRecords() {
-  try {
-    localStorage.setItem(LIFE_STORAGE_KEY, JSON.stringify(state.lifeRecords));
-    backupAllData("生活支出更新");
-    return true;
-  } catch {
-    showToast("本机存储空间不足，请删除部分图片后重试");
-    return false;
-  }
-}
-
-function saveRecords(reason = "资料更新") {
-  const payload = JSON.stringify(state.records);
-  const previous = [SCOPED_STORAGE_KEY, PENDING_SYNC_KEY].map((key) => [key, localStorage.getItem(key)]);
-  try {
-    localStorage.setItem(SCOPED_STORAGE_KEY, payload);
-    localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify({ records: imageLightRecords(state.records), reason, savedAt: new Date().toISOString() }));
-    backupAllData(reason);
-    return true;
-  } catch (error) {
-    for (const [key, value] of previous) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {} }
-    showToast("本机存储空间不足，请删除部分图片后重试");
-    return false;
-  }
-}
+async function saveLifeRecords(reason = '生活支出更新') { return saveBusiness(reason); }
+async function saveRecords(reason = '资料更新') { return saveBusiness(reason); }
 
 function getCollectionBackups() {
   const backups = safeParse(localStorage.getItem(BACKUP_KEY), []);
@@ -217,17 +211,20 @@ function addCollectionBackup(reason) {
   }
 }
 
-function buildDataArchive() {
+async function buildDataArchive() {
+  const saved = await operationStore.archive();
   return {
     exportedAt: new Date().toISOString(),
     app: "玩物不丧志",
-    version: 4,
-    records: structuredClone(state.records),
+    version: 5,
+    operationLogs: saved.operationLogs,
+    operationAssets: saved.operationAssets,
+    records: saved.snapshot.records,
     backups: structuredClone(getCollectionBackups()),
-    lifeRecords: structuredClone(state.lifeRecords),
+    lifeRecords: saved.snapshot.lifeRecords,
     lifeCategories: [...LIFE_EXPENSE_CATEGORIES],
-    collectionCategories: structuredClone(state.collectionCategories),
-    savings: structuredClone(state.savings),
+    collectionCategories: saved.snapshot.collectionCategories,
+    savings: saved.snapshot.savings,
   };
 }
 
@@ -435,7 +432,7 @@ function activeNavigationRoute() {
   const parent = (history.state?.wanwuParent || "").replace(/^#\/?/, "").split("?")[0];
   if (PRIMARY_ROUTES.includes(parent)) return parent;
   if (state.route === "life-add") return "life";
-  if (["collection-wall", "test-data-guide"].includes(state.route)) return "profile";
+  if (["collection-wall", "test-data-guide", "operation-logs", "operation-detail"].includes(state.route)) return "profile";
   if (["add", "record-detail"].includes(state.route)) return "collection";
   return "investment";
 }
@@ -460,6 +457,8 @@ function restoreRouteState() {
 
 function goBack() {
   if (history.state?.wanwuParent) { rememberRouteState(); history.back(); }
+  else if (state.route === "operation-detail") navigate("operation-logs");
+  else if (state.route === "operation-logs") navigate("profile");
   else if (["monthly-investment", "investment-records"].includes(state.route)) navigate("dashboard");
   else navigate(state.route === "test-data-guide" ? "profile" : ["preorder-notes", "sale-notes", "investment-calendar", "record-detail"].includes(state.route) ? "investment" : state.addReturnRoute || "collection");
 }
@@ -912,13 +911,13 @@ function profileView() {
         <button id="importBackup" type="button"><i data-lucide="upload"></i><span>合并导入<small>自动去重并保留本机</small></span></button>
         <button id="restorePrevious" type="button"><i data-lucide="history"></i><span>恢复上版<small>恢复最近历史版本</small></span></button>
         <button id="reloadCollectionImages" type="button"><i data-lucide="refresh-cw"></i><span>重新加载图片<small>重试收藏封面</small></span></button>
-        <button id="writeInvestmentTestData" type="button"><i data-lucide="flask-conical"></i><span>写入测试数据<small>临时 · 完整边界场景</small></span></button>
+        <button id="openOperationLogs" type="button" data-go="operation-logs"><i data-lucide="clipboard-list"></i><span>操作日志<small>查看全部变更记录</small></span></button>
       </div>
       <p class="data-backup-status">已自动保存 ${fullBackupCount()} 个版本 · ${state.records.length} 条收藏、${state.lifeRecords.length} 笔支出、${Object.keys(state.savings.months).length} 个月储蓄</p>
       <input id="backupImportFile" type="file" accept="application/json,.json" hidden />
     </div>
     <p class="profile-section-title">测试工具</p>
-    ${MiniInvestmentUI.testToolsMarkup()}
+    <button class="clear-test-data" id="clearTestData" type="button"><span><b>一键清空测试数据</b><small>清空当前设备的收藏与生活记账</small></span><i data-lucide="trash-2"></i></button>
     <p class="profile-section-title">账户与安全</p>
     <div class="account-card"><div><h3>本地资料库</h3><p>支持 JSON 备份与恢复</p></div><a href="../">退出到首页 ›</a></div>
   </section>`;
@@ -1003,10 +1002,10 @@ function render() {
   if (state.route === "life-add") state.editingExpenseId = editId;
   if (state.route !== "savings") state.savingsEditing = false;
   if (state.route !== "collection") startCollectionImageQueue.runToken += 1;
-  pageTitle.textContent = state.route === "add" && state.editingId ? "修改收藏" : TITLES[state.route];
+  pageTitle.textContent = state.route === "add" && state.editingId ? "修改收藏" : state.route === "life-add" && state.editingExpenseId ? "修改支出" : TITLES[state.route];
   const formMode = state.route === "add" || state.route === "life-add";
   const wallMode = state.route === "collection-wall";
-  const secondaryMode = ["preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide"].includes(state.route);
+  const secondaryMode = ["preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail"].includes(state.route);
   shell.classList.toggle("form-mode", formMode);
   shell.classList.toggle("wall-mode", wallMode);
   shell.classList.toggle("secondary-mode", secondaryMode);
@@ -1021,7 +1020,7 @@ function render() {
   tabbar.hidden = false;
   const activeTab = activeNavigationRoute();
   tabbar.querySelectorAll("button").forEach((button) => { button.classList.toggle("active", button.dataset.route === activeTab); if (button.dataset.route === activeTab) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
-  const views = { life: lifeView, dashboard: dashboardView, collection: collectionView, investment: MiniInvestmentUI.boardView, savings: savingsView, profile: profileView, "collection-wall": collectionWallView, add: addView, "life-add": lifeAddView, "preorder-notes": () => MiniInvestmentUI.notesView("preorder"), "sale-notes": () => MiniInvestmentUI.notesView("sale"), "investment-calendar": MiniInvestmentUI.recordsView, "monthly-investment": MiniInvestmentUI.recordsView, "investment-records": MiniInvestmentUI.recordsView, "record-detail": MiniInvestmentUI.detailView, "test-data-guide": MiniInvestmentUI.guideView };
+  const views = { life: lifeView, dashboard: dashboardView, collection: collectionView, investment: MiniInvestmentUI.boardView, savings: savingsView, profile: profileView, "collection-wall": collectionWallView, add: addView, "life-add": lifeAddView, "preorder-notes": () => MiniInvestmentUI.notesView("preorder"), "sale-notes": () => MiniInvestmentUI.notesView("sale"), "investment-calendar": MiniInvestmentUI.recordsView, "monthly-investment": MiniInvestmentUI.recordsView, "investment-records": MiniInvestmentUI.recordsView, "record-detail": MiniInvestmentUI.detailView, "test-data-guide": MiniInvestmentUI.guideView, "operation-logs": MiniOperationUI.listView, "operation-detail": MiniOperationUI.detailView };
   window.WanwuAntDatePicker?.unmountAll(content);
   content.innerHTML = views[state.route]();
   window.WanwuAntDatePicker?.mountAll(content);
@@ -1108,27 +1107,27 @@ function bindCollectionEvents() {
     if (event.key === "Escape") closeManager();
   });
   content.querySelector("#closeCategoryManager")?.focus();
-  content.querySelectorAll("[data-category-move]").forEach((button) => button.addEventListener("click", () => {
+  content.querySelectorAll("[data-category-move]").forEach((button) => button.addEventListener("click", async () => {
     const from = Number(button.dataset.categoryIndex);
     const next = MiniProgramData.moveCategoryConfig(state.collectionCategories, from, Number(button.dataset.categoryMove));
     if (next.every((category, index) => category.name === state.collectionCategories[index]?.name)) return;
     state.collectionCategories = next;
-    saveCollectionCategories("调整分类顺序");
+    await saveCollectionCategories("调整分类顺序");
     render();
   }));
-  content.querySelectorAll("[data-category-visibility]").forEach((button) => button.addEventListener("click", () => {
+  content.querySelectorAll("[data-category-visibility]").forEach((button) => button.addEventListener("click", async () => {
     const index = Number(button.dataset.categoryVisibility);
     const result = MiniProgramData.toggleCategoryVisibility(state.collectionCategories, index);
     if (!result.category) return;
     state.collectionCategories = result.categories;
     if (result.hidden && state.collectionCategory === result.category.name) state.collectionCategory = "全部分类";
-    saveCollectionCategories(result.hidden ? "隐藏分类" : "显示分类");
+    await saveCollectionCategories(result.hidden ? "隐藏分类" : "显示分类");
     render();
   }));
-  content.querySelector("#resetCategories")?.addEventListener("click", () => {
+  content.querySelector("#resetCategories")?.addEventListener("click", async () => {
     state.collectionCategories = MiniProgramData.normalizeCategoryConfig([], state.records, DEFAULT_COLLECTION_CATEGORIES);
     state.collectionCategory = "全部分类";
-    saveCollectionCategories("恢复默认分类");
+    await saveCollectionCategories("恢复默认分类");
     render();
   });
   startCollectionImageQueue();
@@ -1248,7 +1247,7 @@ function bindLifeEvents() {
       if (card.dataset.expenseSource === "collection") {
         navigate("add", { editingId: card.dataset.expenseId.replace(/^collection-/, "") });
       } else {
-        navigate("life-add", { editingExpenseId: card.dataset.expenseId });
+        navigate("life-add", { editingId: card.dataset.expenseId });
       }
     };
     card.addEventListener("click", open);
@@ -1314,7 +1313,7 @@ function bindSavingsEvents() {
   });
 
   const editDialog = content.querySelector("#savingsEditDialog");
-  content.querySelector("#saveSavingsMonth")?.addEventListener("click", () => {
+  content.querySelector("#saveSavingsMonth")?.addEventListener("click", async () => {
     if (currentData.confirmed && !state.savingsEditing) {
       editDialog?.showModal();
       return;
@@ -1328,6 +1327,7 @@ function bindSavingsEvents() {
       return;
     }
 
+    if (currentData.confirmed && MiniOperation.equal({ salary: currentData.salary, actual: currentData.actual ?? null, note: currentData.note || "" }, { salary, actual, note: String(noteInput?.value || "").trim().slice(0, 60) })) return showToast("内容没有变化");
     const previousSavings = structuredClone(state.savings);
     const delta = MiniProgramData.savingsActualDelta(currentData.actual, actual);
     const wasConfirmed = Boolean(currentData.confirmed);
@@ -1369,7 +1369,7 @@ function bindSavingsEvents() {
       createdAt,
     });
     state.savingsEditing = false;
-    if (!saveSavingsData(wasConfirmed ? "修改月度储蓄记录" : "确认月度储蓄记录")) {
+    if (!await saveSavingsData(wasConfirmed ? "修改月度储蓄记录" : "确认月度储蓄记录")) {
       state.savings = previousSavings;
       return;
     }
@@ -1392,7 +1392,7 @@ function bindSavingsEvents() {
 
   const balanceDialog = content.querySelector("#savingsBalanceDialog");
   content.querySelector("#adjustSavingsBalance")?.addEventListener("click", () => balanceDialog?.showModal());
-  content.querySelector("#savingsBalanceForm")?.addEventListener("submit", (event) => {
+  content.querySelector("#savingsBalanceForm")?.addEventListener("submit", async (event) => {
     if (event.submitter?.value === "cancel") return;
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
@@ -1433,7 +1433,7 @@ function bindSavingsEvents() {
       note,
       createdAt,
     });
-    if (!saveSavingsData("手动调整当前存款")) {
+    if (!await saveSavingsData("手动调整当前存款")) {
       state.savings = previousSavings;
       return;
     }
@@ -1637,7 +1637,7 @@ function bindAddEvents() {
   content.querySelector("#clearImage")?.addEventListener("click", () => {
     updateFormImage("", "产品图片已移除，可重新上传。");
   });
-  form.addEventListener("submit", (event) => {
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(form);
     const name = String(data.get("name") || "").trim();
@@ -1696,7 +1696,7 @@ function bindAddEvents() {
     prepared.category = categoryResult.name || "高达模型";
     const previousRecords = state.records;
     state.records = existing ? state.records.map((record) => String(record.id) === String(existing.id) ? prepared : record) : [prepared, ...state.records];
-    if (!saveRecords(existing ? "修改收藏" : "新增收藏")) { state.records = previousRecords; return; }
+    if (!await saveRecords(existing ? "修改收藏" : "新增收藏")) { state.records = previousRecords; return; }
     state.editingId = "";
     state.uploadImage = "";
     showToast(categoryResult.added
@@ -1705,12 +1705,12 @@ function bindAddEvents() {
     if (existing && state.addReturnRoute === "record-detail") goBack();
     else navigate(state.addReturnRoute === "life" ? "life" : "collection");
   });
-  content.querySelector("#deleteRecord")?.addEventListener("click", () => {
+  content.querySelector("#deleteRecord")?.addEventListener("click", async () => {
     const existing = state.records.find((record) => String(record.id) === String(state.editingId));
     if (!existing || !confirm(`确定删除「${existing.name}」吗？`)) return;
     const previousRecords = state.records;
     state.records = state.records.filter((record) => String(record.id) !== String(existing.id));
-    if (!saveRecords("删除收藏")) { state.records = previousRecords; return; }
+    if (!await saveRecords("删除收藏")) { state.records = previousRecords; return; }
     state.editingId = "";
     state.uploadImage = "";
     showToast("收藏已删除");
@@ -1742,7 +1742,7 @@ function bindLifeAddEvents() {
       showToast("图片压缩完成");
     } catch (error) { showToast(error.message || "图片处理失败"); }
   });
-  form.addEventListener("submit", (event) => {
+  form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const data = new FormData(form);
     const name = String(data.get("name") || "").trim();
@@ -1765,18 +1765,18 @@ function bindLifeAddEvents() {
     };
     if (existing) state.lifeRecords = state.lifeRecords.map((record) => String(record.id) === String(existing.id) ? next : record);
     else state.lifeRecords.unshift(next);
-    if (!saveLifeRecords()) return;
+    if (!await saveLifeRecords(existing ? "修改生活支出" : "新增生活支出")) return;
     state.lifeYear = Number(next.date.slice(0, 4)) || state.lifeYear;
     state.editingExpenseId = "";
     state.lifeUploadImage = "";
     showToast(existing ? "支出已更新" : "支出已保存");
     navigate("life");
   });
-  content.querySelector("#deleteExpense")?.addEventListener("click", () => {
+  content.querySelector("#deleteExpense")?.addEventListener("click", async () => {
     const existing = state.lifeRecords.find((record) => String(record.id) === String(state.editingExpenseId));
     if (!existing || !confirm(`确定删除「${existing.name}」吗？`)) return;
     state.lifeRecords = state.lifeRecords.filter((record) => String(record.id) !== String(existing.id));
-    if (!saveLifeRecords()) return;
+    if (!await saveLifeRecords("删除生活支出")) return;
     state.editingExpenseId = "";
     state.lifeUploadImage = "";
     showToast("支出已删除");
@@ -1799,14 +1799,9 @@ function isValidImportedExpense(record) {
   );
 }
 
-function persistAllData(records, lifeRecords, reason, collectionCategories = state.collectionCategories, savings = state.savings) {
-  const entries = [[SCOPED_STORAGE_KEY, JSON.stringify(records)], [STORAGE_KEY, JSON.stringify(imageLightRecords(records))], [LIFE_STORAGE_KEY, JSON.stringify(lifeRecords)], [COLLECTION_CATEGORIES_KEY, JSON.stringify(collectionCategories)], [SAVINGS_STORAGE_KEY, JSON.stringify(savings)], [PENDING_SYNC_KEY, JSON.stringify({ records: imageLightRecords(records), reason, savedAt: new Date().toISOString() })]];
-  const previous = entries.map(([key]) => [key, localStorage.getItem(key)]);
-  try { for (const [key, value] of entries) localStorage.setItem(key, value); }
-  catch (error) {
-    for (const [key, value] of previous) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {} }
-    throw error;
-  }
+async function persistAllData(records, lifeRecords, reason, collectionCategories = state.collectionCategories, savings = state.savings, options = {}) {
+  const mode = reason === '合并导入' ? 'import' : reason === '恢复上版' ? 'restore' : reason === '清空测试数据' ? 'clear' : undefined;
+  return persistBusiness({ records: structuredClone(records), lifeRecords: structuredClone(lifeRecords), collectionCategories: structuredClone(collectionCategories), savings: structuredClone(savings) }, reason, { mode, ...options });
 }
 
 function importedCategoryConfig(archive, records) {
@@ -1822,10 +1817,11 @@ function importedCategoryConfig(archive, records) {
 }
 
 async function importBackupFile(file) {
-  if (file.size > 25 * 1024 * 1024) return showToast("备份文件不能超过 25MB");
+  if (file.size > 100 * 1024 * 1024) return showToast("备份文件不能超过 100MB");
   try {
     const archive = JSON.parse(await file.text());
-    const importedRecords = Array.isArray(archive) ? archive : archive?.records;
+    const importedEvents = MiniOperation.validateEvents(archive.operationLogs || MiniOperation.legacy({ records: archive.records || [], savings: archive.savings || {} }));
+    const importedRecords = Array.isArray(archive) ? archive : archive?.records || (Array.isArray(archive.operationLogs) ? structuredClone(state.records) : null);
     const hasLifeRecords = !Array.isArray(archive) && Object.prototype.hasOwnProperty.call(archive || {}, "lifeRecords");
     const hasSavings = !Array.isArray(archive) && Object.prototype.hasOwnProperty.call(archive || {}, "savings");
     const importedLifeRecords = hasLifeRecords ? archive.lifeRecords : state.lifeRecords;
@@ -1846,7 +1842,7 @@ async function importBackupFile(file) {
     const message = `将以合并方式导入，不会清空本机数据。\n\n收藏：新增 ${collectionMerge.added} 条、更新 ${collectionMerge.updated} 条、跳过重复 ${collectionMerge.duplicates} 条\n生活支出：新增 ${lifeMerge.added} 笔、更新 ${lifeMerge.updated} 笔、跳过重复 ${lifeMerge.duplicates} 笔\n储蓄：${hasSavings ? `使用备份中的 ${Object.keys(importedSavings.months).length} 个月记录` : "保留本机数据"}\n分类标签：新增 ${addedCategories} 个\n\n导入前会自动备份，确认继续吗？`;
     if (!window.confirm(message)) return;
 
-    const beforeArchive = buildDataArchive();
+    const beforeArchive = await buildDataArchive();
     const stamp = new Date().toISOString().replaceAll(":", "-").slice(0, 19);
     downloadArchive(beforeArchive, `hangar07-auto-backup-before-import-${stamp}.json`);
     if (!backupAllData("导入前自动备份")) {
@@ -1865,7 +1861,7 @@ async function importBackupFile(file) {
       state.savings = importedSavings;
       state.loadedImageIds.clear();
       state.failedImageIds.clear();
-      persistAllData(state.records, state.lifeRecords, "合并导入", state.collectionCategories, state.savings);
+      await persistAllData(state.records, state.lifeRecords, "合并导入", state.collectionCategories, state.savings, { importedEvents, importedAssets: archive.operationAssets || [] });
       addCollectionBackup("合并导入");
       backupAllData("合并导入");
     } catch (error) {
@@ -1873,7 +1869,7 @@ async function importBackupFile(file) {
       state.lifeRecords = previousLifeRecords;
       state.collectionCategories = previousCategories;
       state.savings = previousSavings;
-      persistAllData(previousRecords, previousLifeRecords, "导入失败自动还原", previousCategories, previousSavings);
+      applyBusinessSnapshot(operationStore.snapshot);
       throw error;
     }
 
@@ -1890,7 +1886,7 @@ async function importBackupFile(file) {
 
 async function copyBackupToClipboard() {
   backupAllData("复制备份");
-  const contentText = JSON.stringify(buildDataArchive(), null, 2);
+  const contentText = JSON.stringify(await buildDataArchive(), null, 2);
   try {
     await navigator.clipboard.writeText(contentText);
   } catch {
@@ -1923,7 +1919,7 @@ function findPreviousDataSnapshot() {
   return null;
 }
 
-function restorePreviousData() {
+async function restorePreviousData() {
   const snapshot = findPreviousDataSnapshot();
   if (!snapshot) return showToast("暂时没有可以恢复的历史版本");
   if (!snapshot.records.every(isValidImportedRecord) || !snapshot.lifeRecords.every(isValidImportedExpense)) {
@@ -1940,7 +1936,7 @@ function restorePreviousData() {
     state.lifeRecords = structuredClone(snapshot.lifeRecords);
     state.collectionCategories = MiniProgramData.normalizeCategoryConfig(snapshot.collectionCategories, state.records, DEFAULT_COLLECTION_CATEGORIES);
     state.savings = MiniProgramData.normalizeSavingsData(snapshot.savings || state.savings);
-    persistAllData(state.records, state.lifeRecords, "恢复上版", state.collectionCategories, state.savings);
+    await persistAllData(state.records, state.lifeRecords, "恢复上版", state.collectionCategories, state.savings, { note: "通过资料保险箱恢复最近历史版本" });
     addCollectionBackup("恢复上版");
     backupAllData("恢复上版");
     const collectionYears = state.records.map(yearOf).filter(Number.isFinite);
@@ -1954,7 +1950,7 @@ function restorePreviousData() {
     state.lifeRecords = previousLifeRecords;
     state.collectionCategories = previousCategories;
     state.savings = previousSavings;
-    try { persistAllData(previousRecords, previousLifeRecords, "恢复失败自动还原", previousCategories, previousSavings); } catch {}
+    applyBusinessSnapshot(operationStore.snapshot);
     showToast("恢复失败，当前数据未改变");
   }
 }
@@ -1965,9 +1961,9 @@ function bindProfileEvents() {
     localStorage.setItem(SAVINGS_PRIVACY_KEY, String(state.savingsBalanceHidden));
     render();
   });
-  content.querySelector("#exportBackup")?.addEventListener("click", () => {
+  content.querySelector("#exportBackup")?.addEventListener("click", async () => {
     backupAllData("手动导出");
-    downloadArchive(buildDataArchive(), `hangar07-backup-${todayValue()}.json`);
+    downloadArchive(await buildDataArchive(), `hangar07-backup-${todayValue()}.json`);
     showToast(`已导出完整数据，包含 ${Object.keys(state.savings.months).length} 个月储蓄记录`);
   });
   content.querySelector("#copyBackup")?.addEventListener("click", async () => {
@@ -1989,7 +1985,35 @@ function bindProfileEvents() {
     showToast(`正在重试 ${state.failedImageIds.size} 张失败图片`);
     navigate("collection");
   });
-
+  content.querySelector("#clearTestData")?.addEventListener("click", async () => {
+    if (!state.records.length && !state.lifeRecords.length) return showToast("当前没有可清空的测试数据");
+    if (!window.confirm("确定清空当前设备的全部收藏与生活记账吗？清空前会自动保存本机备份，储蓄记录继续保留。")) return;
+    if (!backupAllData("清空测试数据前自动备份")) return showToast("本机备份空间不足，已取消清空");
+    const previousRecords = state.records;
+    const previousLifeRecords = state.lifeRecords;
+    const previousCategories = state.collectionCategories;
+    const categories = DEFAULT_COLLECTION_CATEGORIES.map((name) => ({ name, hidden: false }));
+    try {
+      await persistAllData([], [], "清空测试数据", categories, state.savings);
+      state.records = [];
+      state.lifeRecords = [];
+      state.collectionCategories = categories;
+      state.collectionStatus = "全部";
+      state.collectionCategory = "全部分类";
+      state.loadedImageIds.clear();
+      state.failedImageIds.clear();
+      startCollectionImageQueue.runToken += 1;
+      state.selectedYear = new Date().getFullYear();
+      state.lifeYear = new Date().getFullYear();
+      showToast("收藏与生活记账已清空");
+      render();
+    } catch {
+      state.records = previousRecords;
+      state.lifeRecords = previousLifeRecords;
+      state.collectionCategories = previousCategories;
+      showToast("清空失败：本机存储不可用，当前数据未改变");
+    }
+  });
 }
 
 function startWallLoading() {
@@ -2243,6 +2267,7 @@ function bindCollectionWallEvents() {
 function bindViewEvents() {
   bindCommonButtons();
   MiniInvestmentUI.bind();
+  MiniOperationUI.bind();
   if (state.route === "life") bindLifeEvents();
   if (state.route === "savings") bindSavingsEvents();
   if (state.route === "collection") bindCollectionEvents();
@@ -2281,13 +2306,24 @@ content.addEventListener("scroll", () => {
   scrollIndicatorTimer = window.setTimeout(() => content.classList.remove("is-scrolling"), 550);
 }, { passive: true });
 
-state.records = loadRecords().map(MiniInvestment.normalizeRecord);
-state.lifeRecords = loadLifeRecords();
-state.collectionCategories = loadCollectionCategories(state.records);
-state.savings = loadSavingsData();
-state.selectedYear = [...new Set([new Date().getFullYear(), ...state.records.map(yearOf)])].sort((a, b) => b - a)[0];
-if (!location.hash) history.replaceState(null, "", "#/dashboard");
-restoreRouteState();
-hydrateProfileSnapshot();
-if ("requestIdleCallback" in window) window.requestIdleCallback(compactLegacyStorageOnce, { timeout: 3000 });
-else window.setTimeout(compactLegacyStorageOnce, 1200);
+document.addEventListener('submit', event => { if (operationSaving) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
+document.addEventListener('click', event => { if (operationSaving && event.target.closest('button,a,[role=button]')) { event.preventDefault(); event.stopImmediatePropagation(); showToast('正在保存，请稍候'); } }, true);
+window.wanwuReady = (async () => {
+  state.records = loadRecords().map(MiniInvestment.normalizeRecord);
+  state.lifeRecords = loadLifeRecords();
+  state.collectionCategories = loadCollectionCategories(state.records);
+  state.savings = loadSavingsData();
+  // Use the original timestamps for migration; legacy normalizers may fill
+  // missing UI dates, which are not evidence of when an operation occurred.
+  applyBusinessSnapshot(await operationStore.open(businessSnapshot(), { records: loadRecords(), savings: safeParse(localStorage.getItem(SAVINGS_STORAGE_KEY), {}) }));
+  try { for (const [key, value] of compatibilityEntries(businessSnapshot(), '本机数据加载')) localStorage.setItem(key, value); } catch {}
+  state.selectedYear = [...new Set([new Date().getFullYear(), ...state.records.map(yearOf)])].sort((a, b) => b - a)[0];
+  if (!location.hash) history.replaceState(null, '', '#/dashboard');
+  restoreRouteState();
+  hydrateProfileSnapshot();
+  if ('requestIdleCallback' in window) window.requestIdleCallback(compactLegacyStorageOnce, { timeout: 3000 });
+  else window.setTimeout(compactLegacyStorageOnce, 1200);
+})().catch(error => {
+  content.innerHTML = `<section class="page"><div class="empty-state"><p>${escapeHtml(error.message)}</p><button type="button" id="retryOperationStorage">重新加载</button></div></section>`;
+  content.querySelector('#retryOperationStorage').onclick = () => location.reload();
+});

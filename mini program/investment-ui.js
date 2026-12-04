@@ -240,10 +240,10 @@
     const excess = I.cents(entry.excessAmount);
     return `<div class="inv-payment-block"><div class="inv-payment-history"><span>${formatDate(entry.date)} · ${entry.type === "balance" ? "补款" : entry.type === "deposit" ? "定金" : "购买付款"}</span><strong>${amount(I.cents(entry.amount))}</strong></div>${excess > 0 ? `<div class="inv-payment-extra"><b>超出当期待补金额 ${amount(excess)}</b><p>补款前待补 ${amount(I.cents(entry.expectedDueAmount))}</p><p>说明：${escapeHtml(explanation)}</p></div>` : explanation ? `<p class="inv-footnote">说明：${escapeHtml(explanation)}</p>` : ""}</div>`;
   }
-  function commitRecord(next, reason) {
+  async function commitRecord(next, reason) {
     const previous = state.records;
     state.records = state.records.map((record) => String(record.id) === String(next.id) ? I.normalizeRecord(next) : record);
-    if (!saveRecords(reason)) { state.records = previous; return false; }
+    if (!await saveRecords(reason)) { state.records = previous; return false; }
     refresh();
     return true;
   }
@@ -277,11 +277,11 @@
     if (action === "payment" || action === "settle") {
       const settle = action === "settle";
       if (I.totalCents(record) == null) return showToast("商品总价待定，请在详情编辑并确认总价");
-      const paymentDialog = showDialog(settle ? "确认补款完成" : "记录实际补款", `${name}<p>${settle ? `剩余待补 ${amount(I.dueCents(record))}，本次至少补齐剩余款项，完成后转为待到货。` : `剩余待补 ${amount(I.dueCents(record))}，支持分次记录。`}</p><label>本次补款金额<input name="amount" type="number" min="${settle ? I.dueCents(record) / 100 : "0.01"}" step="0.01" required value="${I.dueCents(record) / 100}" /></label><div class="inv-payment-overage" role="status" aria-live="polite" hidden></div><label>实际补款日期<input name="date" type="date" required max="${I.today()}" min="${record.purchaseDate || "1900-01-01"}" value="${I.today()}" /></label><label>补款说明 <small data-explanation-label>选填，超额时必填</small><textarea name="explanation" maxlength="800" placeholder="例如：运费、商品差价或其他补付原因"></textarea></label><p class="inv-footnote">说明会随付款记录保存，供后续操作日志展示。</p>`, (data) => {
+      const paymentDialog = showDialog(settle ? "确认补款完成" : "记录实际补款", `${name}<p>${settle ? `剩余待补 ${amount(I.dueCents(record))}，本次至少补齐剩余款项，完成后转为待到货。` : `剩余待补 ${amount(I.dueCents(record))}，支持分次记录。`}</p><label>本次补款金额<input name="amount" type="number" min="${settle ? I.dueCents(record) / 100 : "0.01"}" step="0.01" required value="${I.dueCents(record) / 100}" /></label><div class="inv-payment-overage" role="status" aria-live="polite" hidden></div><label>实际补款日期<input name="date" type="date" required max="${I.today()}" min="${record.purchaseDate || "1900-01-01"}" value="${I.today()}" /></label><label>补款说明 <small data-explanation-label>选填，超额时必填</small><textarea name="explanation" maxlength="800" placeholder="例如：运费、商品差价或其他补付原因"></textarea></label><p class="inv-footnote">说明会随付款记录保存，供后续操作日志展示。</p>`, async (data) => {
         const latest = state.records.find((item) => item.id === record.id);
         if (settle && I.cents(data.get("amount")) < I.dueCents(latest)) throw new Error("补款完成需要补齐剩余款项，分次补款请到详情记录");
         const next = I.recordPayment(latest, { id: operationId, amount: data.get("amount"), date: data.get("date"), explanation: data.get("explanation"), operator: state.profile.username || "本地镜像" });
-        if (!commitRecord(next, "记录实际补款")) throw new Error("保存失败，原数据已保留，请重试");
+        if (!await commitRecord(next, "记录实际补款")) throw new Error("保存失败，原数据已保留，请重试");
         const paymentMonth = String(data.get("date")).slice(0, 7);
         const parentMonth = new URLSearchParams(history.state?.wanwuParent?.split("?")[1] || "").get("month");
         const currentMonth = state.route === "investment-records" ? view().monthlyMonth : I.dateValue(`${parentMonth}-01`) ? parentMonth : I.today().slice(0, 7);
@@ -317,54 +317,42 @@
       updateOverage();
       if (settle) paymentDialog.querySelector("button[type=submit]").textContent = "确认补款完成";
     } else if (action === "arrival") {
-      showDialog("确认到货", `${name}<p>确认后藏品正式入库，购买与补款日期继续保留。</p><label>实际到货日期<input name="date" type="date" required max="${I.today()}" value="${I.today()}" /></label>`, (data) => {
-        if (!commitRecord(I.completeArrival(state.records.find((item) => item.id === record.id), data.get("date")), "确认预定到货")) throw new Error("保存失败，请重试");
+      showDialog("确认到货", `${name}<p>确认后藏品正式入库，购买与补款日期继续保留。</p><label>实际到货日期<input name="date" type="date" required max="${I.today()}" value="${I.today()}" /></label>`, async (data) => {
+        if (!await commitRecord(I.completeArrival(state.records.find((item) => item.id === record.id), data.get("date")), "确认预定到货")) throw new Error("保存失败，请重试");
         showToast("已确认到货，藏品正式入库");
       });
     } else if (action === "sale") {
       const sale = record.sale || {};
-      showDialog(sale.status ? "管理闲鱼待卖" : "加入闲鱼待卖", `${name}<p>本条共 ${quantity(record)} 件，按整条登记出售；部分出售请先拆分收藏记录。</p><label>售卖状态<select name="status">${[["planned", "待上架"], ["listed", "已上架"], ["paused", "暂停出售"], ["sold", "登记售出"], ["cancelled", "取消待卖"]].map(([value, title]) => `<option value="${value}" ${sale.status === value ? "selected" : ""}>${title}</option>`).join("")}</select></label><div class="inv-modal-two"><label>计划售价 / 挂价<input name="targetPrice" type="number" min="0" step="0.01" value="${sale.targetPrice ?? ""}" placeholder="可暂不填写" /></label><label>计划上架日期<input name="plannedDate" type="date" value="${sale.plannedDate || ""}" /></label></div><label>实际上架日期<input name="listedDate" type="date" max="${I.today()}" value="${sale.listedDate || I.today()}" /></label><label>闲鱼商品链接<input name="url" type="url" value="${escapeHtml(sale.url || "")}" placeholder="https://…" /></label><label>售卖备注<textarea name="note" maxlength="800">${escapeHtml(sale.note || "")}</textarea></label><div class="inv-modal-two"><label>实际成交价（售出时必填）<input name="soldPrice" type="number" min="0" step="0.01" value="${record.soldPrice ?? ""}" /></label><label>售出日期<input name="soldDate" type="date" max="${I.today()}" value="${record.soldDate || I.today()}" /></label></div>`, (data) => {
-        if (!commitRecord(I.updateSale(state.records.find((item) => item.id === record.id), Object.fromEntries(data)), "更新闲鱼待卖")) throw new Error("保存失败，请重试");
+      showDialog(sale.status ? "管理闲鱼待卖" : "加入闲鱼待卖", `${name}<p>本条共 ${quantity(record)} 件，按整条登记出售；部分出售请先拆分收藏记录。</p><label>售卖状态<select name="status">${[["planned", "待上架"], ["listed", "已上架"], ["paused", "暂停出售"], ["sold", "登记售出"], ["cancelled", "取消待卖"]].map(([value, title]) => `<option value="${value}" ${sale.status === value ? "selected" : ""}>${title}</option>`).join("")}</select></label><div class="inv-modal-two"><label>计划售价 / 挂价<input name="targetPrice" type="number" min="0" step="0.01" value="${sale.targetPrice ?? ""}" placeholder="可暂不填写" /></label><label>计划上架日期<input name="plannedDate" type="date" value="${sale.plannedDate || ""}" /></label></div><label>实际上架日期<input name="listedDate" type="date" max="${I.today()}" value="${sale.listedDate || I.today()}" /></label><label>闲鱼商品链接<input name="url" type="url" value="${escapeHtml(sale.url || "")}" placeholder="https://…" /></label><label>售卖备注<textarea name="note" maxlength="800">${escapeHtml(sale.note || "")}</textarea></label><div class="inv-modal-two"><label>实际成交价（售出时必填）<input name="soldPrice" type="number" min="0" step="0.01" value="${record.soldPrice ?? ""}" /></label><label>售出日期<input name="soldDate" type="date" max="${I.today()}" value="${record.soldDate || I.today()}" /></label></div>`, async (data) => {
+        if (!await commitRecord(I.updateSale(state.records.find((item) => item.id === record.id), Object.fromEntries(data)), "更新闲鱼待卖")) throw new Error("保存失败，请重试");
         showToast(data.get("status") === "sold" ? "已登记售出，收藏盈亏已更新" : "待卖资料已更新");
       });
     }
   }
-  function checkpoint() {
+  async function checkpoint() {
     const existing = safeParse(localStorage.getItem(CHECKPOINT_KEY), null);
     if (existing) return existing;
     const keys = [STORAGE_KEY, SCOPED_STORAGE_KEY, BACKUP_KEY, PENDING_SYNC_KEY, LIFE_STORAGE_KEY, FULL_BACKUP_KEY, COLLECTION_CATEGORIES_KEY, SAVINGS_STORAGE_KEY, SAVINGS_PRIVACY_KEY, STORAGE_COMPACTED_KEY];
-    const snapshot = { createdAt: new Date().toISOString(), raw: Object.fromEntries(keys.map((key) => [key, localStorage.getItem(key)])), archive: buildDataArchive() };
+    const snapshot = { createdAt: new Date().toISOString(), raw: Object.fromEntries(keys.map((key) => [key, localStorage.getItem(key)])), archive: await buildDataArchive() };
     localStorage.setItem(CHECKPOINT_KEY, JSON.stringify(snapshot));
     return snapshot;
   }
-  function persistFixtureRecords(records, categories, reason) {
-    const entries = [[SCOPED_STORAGE_KEY, JSON.stringify(records)], [STORAGE_KEY, JSON.stringify(imageLightRecords(records))], [COLLECTION_CATEGORIES_KEY, JSON.stringify(categories)], [PENDING_SYNC_KEY, JSON.stringify({ records: imageLightRecords(records), reason, savedAt: new Date().toISOString() })]];
-    const previous = entries.map(([key]) => [key, localStorage.getItem(key)]);
-    try { for (const [key, value] of entries) localStorage.setItem(key, value); }
-    catch (error) { for (const [key, value] of previous) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {} } throw error; }
+  async function persistFixtureRecords(records, categories, reason) {
+    return persistAllData(records, state.lifeRecords, reason, categories, state.savings, { mode: 'fixture' });
   }
-  function restoreOriginal() {
+  async function restoreOriginal() {
     const saved = safeParse(localStorage.getItem(CHECKPOINT_KEY), null);
-    if (!saved?.raw) return showToast("没有写入测试数据前的备份");
-    if (!confirm("恢复首次写入测试数据前的全部本机数据吗？测试期间的修改将由导出备份保留。")) return;
-    const current = Object.fromEntries(Object.keys(saved.raw).map((key) => [key, localStorage.getItem(key)]));
-    downloadArchive(buildDataArchive(), `wanwu-before-test-restore-${I.today()}.json`);
+    if (!saved?.archive) return showToast('没有写入测试数据前的备份');
+    if (!confirm('恢复首次写入测试数据前的全部本机数据吗？测试期间的修改将由导出备份保留。')) return;
+    downloadArchive(await buildDataArchive(), `wanwu-before-test-restore-${I.today()}.json`);
     try {
-      for (const [key, value] of Object.entries(saved.raw)) value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value);
-      localStorage.removeItem(RUN_KEY);
-      localStorage.removeItem(CHECKPOINT_KEY);
-      state.records = loadRecords().map(I.normalizeRecord);
-      state.lifeRecords = loadLifeRecords();
-      state.collectionCategories = loadCollectionCategories(state.records);
-      state.savings = loadSavingsData();
-      refresh();
-      showToast("已恢复写入测试数据前的原始资料");
-    } catch {
-      for (const [key, value] of Object.entries(current)) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {} }
-      showToast("恢复失败，已保留当前数据和独立备份");
-    }
+      const archive = saved.archive;
+      await persistAllData(archive.records.map(I.normalizeRecord), archive.lifeRecords, '恢复测试前资料', archive.collectionCategories, MiniProgramData.normalizeSavingsData(archive.savings), { mode: 'fixture' });
+      localStorage.removeItem(RUN_KEY); localStorage.removeItem(CHECKPOINT_KEY);
+      refresh(); showToast('已恢复写入测试数据前的原始资料');
+    } catch (error) { showToast(error.message || '恢复失败，已保留当前数据和独立备份'); }
   }
-  function clearFixtures() {
+  async function clearFixtures() {
     const run = safeParse(localStorage.getItem(RUN_KEY), null);
     if (run?.isolated) return restoreOriginal();
     const count = state.records.filter(F.isFixture).length;
@@ -373,18 +361,18 @@
     if (!backupAllData("清理投资测试数据前备份")) return showToast("备份空间不足，已取消清理");
     const previous = state.records;
     state.records = state.records.filter((record) => !F.isFixture(record));
-    if (!saveRecords("清理投资测试数据")) { state.records = previous; return; }
+    if (!await saveRecords("清理投资测试数据")) { state.records = previous; return; }
     localStorage.removeItem(RUN_KEY);
     refresh();
     showToast(`已清理 ${count} 条测试数据`);
   }
   function writeTestDialog() {
-    const current = showDialog("写入投资测试数据", `<p>测试记录带有“测试”编号。重复写入会替换上次样本，首次写入前保留独立完整备份。</p><label>场景套餐<select name="suite">${F.suites.map((suite) => `<option value="${suite.id}">${suite.name}</option>`).join("")}</select></label><label>测试基准日期<input name="baseDate" type="date" required max="${I.today()}" value="${I.today()}" /></label><label>写入方式<select name="mode"><option value="merge">合并写入，保留已有收藏</option><option value="isolated">隔离测试，暂存原收藏后使用纯测试样本</option></select></label><div class="inv-fixture-preview"></div><p class="inv-footnote">空状态请选择隔离测试。生活记账与储蓄不会被测试样本改写。</p>`, (data) => {
+    const current = showDialog("写入投资测试数据", `<p>测试记录带有“测试”编号。重复写入会替换上次样本，首次写入前保留独立完整备份。</p><label>场景套餐<select name="suite">${F.suites.map((suite) => `<option value="${suite.id}">${suite.name}</option>`).join("")}</select></label><label>测试基准日期<input name="baseDate" type="date" required max="${I.today()}" value="${I.today()}" /></label><label>写入方式<select name="mode"><option value="merge">合并写入，保留已有收藏</option><option value="isolated">隔离测试，暂存原收藏后使用纯测试样本</option></select></label><div class="inv-fixture-preview"></div><p class="inv-footnote">空状态请选择隔离测试。生活记账与储蓄不会被测试样本改写。</p>`, async (data) => {
       const fixture = F.create(data.get("baseDate"), data.get("suite"));
       const isolated = data.get("mode") === "isolated";
       if (fixture.suite === "empty" && !isolated) throw new Error("空状态场景请选择隔离测试，以便看到纯空页面");
       let saved;
-      try { saved = checkpoint(); } catch { throw new Error("独立备份保存失败，已取消测试数据写入"); }
+      try { saved = await checkpoint(); } catch { throw new Error("独立备份保存失败，已取消测试数据写入"); }
       const run = safeParse(localStorage.getItem(RUN_KEY), null);
       const source = run?.isolated ? saved.archive.records : state.records;
       const next = F.apply(source, fixture, isolated).map(I.normalizeRecord);
@@ -393,12 +381,12 @@
       state.records = next;
       state.collectionCategories = MiniProgramData.normalizeCategoryConfig(state.collectionCategories, next, DEFAULT_COLLECTION_CATEGORIES);
       try {
-        persistFixtureRecords(next, state.collectionCategories, "写入投资测试数据");
+        await persistFixtureRecords(next, state.collectionCategories, "写入投资测试数据");
         localStorage.setItem(RUN_KEY, JSON.stringify({ namespace: F.namespace, suite: fixture.suite, baseDate: fixture.baseDate, count: fixture.records.length, isolated, createdAt: new Date().toISOString() }));
       } catch {
         state.records = previous;
         state.collectionCategories = previousCategories;
-        try { persistFixtureRecords(previous, previousCategories, "测试写入失败还原"); } catch {}
+        applyBusinessSnapshot(operationStore.snapshot);
         throw new Error("写入失败，已还原当前数据，独立备份仍保留");
       }
       backupAllData("写入投资测试数据");
@@ -421,7 +409,7 @@
   function testToolsMarkup() {
     const count = state.records.filter(F.isFixture).length;
     const hasCheckpoint = localStorage.getItem(CHECKPOINT_KEY) != null;
-    return `<div class="inv-test-tools"><p>当前 ${count} 条投资测试记录${hasCheckpoint ? " · 已保留写入前独立备份" : ""}</p><button class="inv-outline-button" type="button" id="clearTestData">清理带标记的测试数据</button><button class="inv-outline-button" type="button" id="restoreInvestmentTestData" ${hasCheckpoint ? "" : "disabled"}>恢复写入测试前数据</button><button class="inv-outline-button" type="button" data-go="test-data-guide">查看测试数据方案</button><button class="inv-outline-button" type="button" id="exportInvestmentFixtures">导出完整测试样本 JSON</button></div>`;
+    return `<div class="inv-test-tools"><p>当前 ${count} 条投资测试记录${hasCheckpoint ? " · 已保留写入前独立备份" : ""}</p><button class="inv-outline-button" type="button" id="clearInvestmentTestData">清理带标记的测试数据</button><button class="inv-outline-button" type="button" id="restoreInvestmentTestData" ${hasCheckpoint ? "" : "disabled"}>恢复写入测试前数据</button><button class="inv-outline-button" type="button" data-go="test-data-guide">查看测试数据方案</button><button class="inv-outline-button" type="button" id="exportInvestmentFixtures">导出完整测试样本 JSON</button></div>`;
   }
   function guideView() {
     const fixture = F.create(I.today());
@@ -486,10 +474,10 @@
     content.querySelector("[data-inv-add-sale]")?.addEventListener("click", () => {
       const records = state.records.filter((record) => record.status === "已入库" && !["planned", "listed"].includes(record.sale?.status));
       if (!records.length) return showToast("暂无可加入待卖的已入库藏品");
-      showDialog("选择待卖藏品", `<label>已入库藏品<select name="id">${records.map((record) => `<option value="${escapeHtml(record.id)}">${escapeHtml(record.name)}</option>`).join("")}</select></label>`, (data) => { closeDialog(); openAction(data.get("id"), "sale"); return false; });
+      showDialog("选择待卖藏品", `<label>已入库藏品<select name="id">${records.map((record) => `<option value="${escapeHtml(record.id)}">${escapeHtml(record.name)}</option>`).join("")}</select></label>`, async (data) => { closeDialog(); openAction(data.get("id"), "sale"); return false; });
     });
     content.querySelector("#writeInvestmentTestData")?.addEventListener("click", writeTestDialog);
-    content.querySelector("#clearTestData")?.addEventListener("click", clearFixtures);
+    content.querySelector("#clearInvestmentTestData")?.addEventListener("click", clearFixtures);
     content.querySelector("#restoreInvestmentTestData")?.addEventListener("click", restoreOriginal);
     content.querySelector("#exportInvestmentFixtures")?.addEventListener("click", () => { const fixture = F.create(I.today()); downloadArchive({ app: "玩物不丧志", version: 4, records: fixture.records, testManifest: fixture.manifest }, `wanwu-investment-fixtures-${fixture.baseDate}.json`); showToast(`已导出 ${fixture.records.length} 条完整测试样本`); });
     content.querySelectorAll("[data-inv-cover]").forEach((image) => image.addEventListener("error", () => { const parent = image.parentElement; image.remove(); parent.insertAdjacentHTML("beforeend", '<span class="inv-image-fallback">暂无封面</span>'); }, { once: true }));

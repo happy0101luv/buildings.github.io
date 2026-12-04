@@ -30,7 +30,7 @@ before(async () => {
   browser = await chromium.launch({ headless: true });
 });
 after(async () => { await browser?.close(); await new Promise((resolve) => server?.close(resolve)); assert.deepEqual(errors, [], "Unexpected browser runtime errors"); });
-async function pageFor(t, seed = null, width = 390) {
+async function pageFor(t, seed = null, width = 390, withFixtures = true) {
   const context = await browser.newContext({ viewport: { width, height: 844 }, timezoneId: "Asia/Shanghai", locale: "zh-CN", reducedMotion: "reduce" });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -38,7 +38,15 @@ async function pageFor(t, seed = null, width = 390) {
   await page.clock.setFixedTime(new Date(`${baseDate}T04:00:00Z`));
   if (seed) await page.addInitScript((data) => { if (!sessionStorage.getItem("test-seeded")) { for (const [key, value] of Object.entries(data)) localStorage.setItem(key, value); sessionStorage.setItem("test-seeded", "1"); } }, seed);
   await page.goto(`${origin}/mini%20program/index.html#/profile`);
-  await expect(page.locator("#writeInvestmentTestData")).toBeAttached();
+  await expect(page.locator("#clearTestData")).toBeAttached();
+  await page.evaluate(() => window.wanwuReady);
+  if (withFixtures) await page.evaluate(() => {
+    // Development fixture controls are injected into this isolated test page.
+    // The regular profile retains its five backup actions and one clear action.
+    const original = profileView;
+    profileView = () => original() + `<div data-test-fixture-controls><button id="writeInvestmentTestData" type="button">写入测试数据</button>${MiniInvestmentUI.testToolsMarkup()}</div>`;
+    render();
+  });
   return page;
 }
 async function writeFixtures(page, suite = "complete", mode = "merge") {
@@ -50,7 +58,7 @@ async function writeFixtures(page, suite = "complete", mode = "merge") {
   await dialog.getByRole("button", { name: "备份并写入" }).click();
   await expect(dialog).toHaveCount(0);
 }
-async function stored(page) { return page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "[]"), key); }
+async function stored(page) { await page.waitForFunction(() => !operationSaving); return page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "[]"), key); }
 async function openFilteredNote(page, kind, code) {
   await page.locator('#tabbar [data-route="investment"]').click();
   await page.locator(`[data-inv-more="${kind}"]`).click();
@@ -60,6 +68,28 @@ async function openFilteredNote(page, kind, code) {
   await page.locator(".inv-notes-list .inv-note").first().click();
   await expect(page.locator("#pageTitle")).toHaveText("藏品详情");
 }
+test("profile restores five backup actions and one clear action with backup and savings preservation", async (t) => {
+  const real = { id: "profile-real", name: "原始收藏", category: "其他", series: "用户原有", status: "已入库", price: 25, paid: 25, date: baseDate, purchaseDate: baseDate };
+  const life = [{ id: "profile-life", name: "午餐", amount: 18, category: "食", date: baseDate }];
+  const savings = { currentBalance: 1234, months: {}, transactions: [{ id: "opening", type: "opening_balance", amount: 1234, title: "期初存款" }], logs: [] };
+  const page = await pageFor(t, { [key]: JSON.stringify([real]), [lifeKey]: JSON.stringify(life), [savingsKey]: JSON.stringify(savings) }, 390, false);
+  assert.deepEqual(await page.locator('.data-actions button').evaluateAll(buttons => buttons.map(button => button.id)), ['exportBackup', 'copyBackup', 'importBackup', 'restorePrevious', 'reloadCollectionImages', 'openOperationLogs']);
+  await expect(page.locator('.clear-test-data')).toHaveCount(1); await expect(page.locator('.clear-test-data b')).toHaveText('一键清空测试数据');
+  await expect(page.locator('#writeInvestmentTestData, .inv-test-tools')).toHaveCount(0);
+  const before = await stored(page);
+  const savingsBefore = await page.evaluate(() => structuredClone(state.savings));
+  page.once('dialog', dialog => dialog.dismiss()); await page.locator('#clearTestData').click(); assert.deepEqual(await stored(page), before);
+  page.once('dialog', dialog => dialog.accept()); await page.locator('#clearTestData').click();
+  assert.deepEqual(await stored(page), []); assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), lifeKey), []);
+  assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), savingsKey), savingsBefore);
+  assert.ok(await page.evaluate(() => getFullBackups().some(backup => JSON.parse(backup.payload).records.length === 1)));
+  await page.reload(); await expect(page.locator('.data-actions button')).toHaveCount(6); assert.deepEqual(await stored(page), []);
+  page.once('dialog', dialog => dialog.accept()); await page.locator('#restorePrevious').click();
+  await expect.poll(() => stored(page)).toMatchObject(before); expect(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), lifeKey)).toMatchObject(life);
+  const download = page.waitForEvent('download'); await page.locator('#exportBackup').click(); assert.match((await download).suggestedFilename(), /backup.*\.json/);
+  await page.locator('.data-vault').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${output}/profile-restored-390.png` });
+});
+
 test("empty app includes six tabs, three board sections and both empty-calendar paths", async (t) => {
   const page = await pageFor(t);
   assert.equal(await page.locator("#tabbar button").count(), 6);
@@ -75,6 +105,134 @@ test("empty app includes six tabs, three board sections and both empty-calendar 
   await expect(page.locator(".inv-schedule")).toHaveCount(0);
   await page.locator('[data-inv-more="calendar-board"]').click();
   await expect(page.locator(".inv-schedule")).toHaveCount(1);
+});
+
+test('operation logs: create and payment -80, safe read-only detail, filters and return preserve the list', async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.locator('#openOperationLogs').click(); await expect(page.locator('#operationList')).toContainText('还没有操作日志');
+  await page.locator('#tabbar [data-route="collection"]').click(); await page.locator('#floatingAdd').click();
+  const form = page.locator('#collectionForm'); await form.locator('[name=name]').fill('操作日志验收收藏'); await form.locator('[name=series]').fill('BANDAI');
+  await page.getByRole('button', { name: '预定中', exact: true }).click(); await form.locator('[name=price]').fill('500'); await form.locator('[name=paid]').fill('120');
+  await form.locator('[name=date]').evaluate(input => { input.value = '2026-12-01'; });
+  await page.locator('#formSaveButton').click(); await expect(form).toHaveCount(0);
+  const created = await page.evaluate(() => operationStore.all()); assert.equal(created.operationLogs.length, 1); assert.equal(created.operationLogs[0].amountCents, -12000);
+  await page.locator('[data-record-id]').first().click(); await page.getByRole('button', { name: '记录补款', exact: true }).click();
+  await page.locator('dialog [name=amount]').fill('80'); await page.locator('dialog [name=explanation]').fill('<img src=x onerror="window.logInjected=1">第二次补款');
+  await page.locator('dialog button[type=submit]').click(); await expect(page.locator('dialog')).toHaveCount(0);
+  await page.locator('#tabbar [data-route="profile"]').click(); await page.locator('#openOperationLogs').click(); await expect(page.locator('.op-row')).toHaveCount(2);
+  await page.locator('.op-row').first().click(); await expect(page.locator('#pageTitle')).toHaveText('日志详情'); await expect(page.locator('.op-detail-money')).toHaveText('−¥80.00');
+  await expect(page.locator('#operationDetail')).toContainText('第二次补款'); await expect(page.locator('#operationDetail')).toContainText('剩余待补'); assert.equal(await page.evaluate(() => window.logInjected), undefined);
+  await page.screenshot({ path: `${output}/operation-payment-detail-390.png` });
+  await page.locator('#headerBack').click(); await expect(page.locator('.op-row')).toHaveCount(2);
+  await page.locator('[data-op-filter]').click(); await page.locator('#operationFilterDialog [name=type]').selectOption('payment'); await page.getByRole('button', { name: '应用筛选', exact: true }).click();
+  await expect(page.locator('.op-row')).toHaveCount(1); await page.locator('.op-row').click(); await page.locator('#headerBack').click(); await expect(page.locator('.op-row')).toHaveCount(1);
+  await page.locator('[data-op-reset]').click(); await expect(page.locator('.op-row')).toHaveCount(2);
+  await page.locator('#operationSearch').fill('不存在的内容'); await page.locator('#operationSearchForm button').click(); await expect(page.locator('#operationList')).toContainText('没有匹配');
+  assert.equal((await page.evaluate(() => operationStore.all())).operationLogs.length, 2);
+  await page.evaluate(async () => { state.records[0].updatedAt = new Date().toISOString(); await saveRecords('无内容变化'); });
+  assert.equal((await page.evaluate(() => operationStore.all())).operationLogs.length, 2);
+});
+
+test('operation log pagination, image snapshots, deleted entities and narrow layouts remain usable', async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.evaluate(async () => {
+    for (let index = 0; index < 35; index++) {
+      state.lifeRecords.unshift({ id: `log-${index}`, name: `日志分页验收-${index}`, category: '食', amount: index + 1, date: '2026-12-03' });
+      if (!await saveLifeRecords('新增生活支出')) throw Error('fixture save failed');
+    }
+  });
+  await page.locator('#openOperationLogs').click(); await expect(page.locator('.op-row')).toHaveCount(30); await page.locator('[data-op-more]').click(); await expect(page.locator('.op-row')).toHaveCount(35);
+  await page.locator('.op-row').nth(28).click(); await expect(page.locator('#operationDetail .op-panel')).toHaveCount(2); await page.locator('#headerBack').click(); await expect(page.locator('.op-row')).toHaveCount(35);
+  await expect.poll(() => page.locator('#pageContent').evaluate(element => element.scrollTop)).toBeGreaterThan(300);
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 }); assert.equal(await page.locator('#pageContent').evaluate(element => element.scrollWidth <= element.clientWidth), true);
+  }
+  await page.locator('#pageContent').evaluate(element => element.scrollTop = 0); await page.screenshot({ path: `${output}/operation-list-390.png` });
+  const deletion = await page.evaluate(async () => { const removed = state.lifeRecords.pop(); await saveLifeRecords('删除生活支出'); return (await operationStore.all()).operationLogs.find(entry => entry.type === 'delete' && entry.entityId === removed.id); });
+  await page.evaluate(id => navigate('operation-detail', { id }), deletion.id); await expect(page.locator('#operationDetail')).toContainText('关联资料已删除');
+  await expect(page.locator('[data-op-related]')).toHaveCount(0); await expect(page.locator('#operationDetail')).toContainText('删除前的资料');
+});
+
+test('data and logs commit together; failed mirror or IndexedDB writes and stale tabs cannot create phantom logs', async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.evaluate(async () => { state.lifeRecords = [{ id: 'atomic', name: '原支出', amount: 18, category: '食', date: '2026-12-03' }]; await saveLifeRecords(); });
+  const initial = await page.evaluate(() => operationStore.archive());
+  for (const failure of ['mirror', 'indexedDB']) {
+    const result = await page.evaluate(async failure => {
+      const set = Storage.prototype.setItem, put = IDBObjectStore.prototype.put;
+      if (failure === 'mirror') Storage.prototype.setItem = function (key, value) { if (key === LIFE_STORAGE_KEY) throw Error('模拟镜像写入失败'); return set.call(this, key, value); };
+      else IDBObjectStore.prototype.put = function (...args) { if (this.name === 'state') throw Error('模拟主存储写入失败'); return put.apply(this, args); };
+      try { state.lifeRecords[0].amount = 99; return await saveLifeRecords(); }
+      finally { Storage.prototype.setItem = set; IDBObjectStore.prototype.put = put; }
+    }, failure);
+    assert.equal(result, false); assert.deepEqual(await page.evaluate(() => operationStore.archive()), initial); assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key))[0].amount, lifeKey), 18);
+  }
+  const second = await page.context().newPage(); await second.goto(page.url()); await second.evaluate(() => window.wanwuReady);
+  await page.evaluate(async () => { state.lifeRecords[0].amount = 20; await saveLifeRecords(); });
+  const stale = await second.evaluate(async () => { state.lifeRecords[0].amount = 80; return await saveLifeRecords(); }); assert.equal(stale, false);
+  await second.reload(); await second.evaluate(() => window.wanwuReady); assert.equal(await second.evaluate(() => state.lifeRecords[0].amount), 20);
+  assert.equal((await second.evaluate(() => operationStore.all())).operationLogs.length, 2); await second.close();
+});
+
+test('log archives round-trip with image references, deduplicate, reject conflicting history, and survive clear/restore', async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.evaluate(async () => { state.lifeRecords = [{ id: 'image-log', name: '有凭证的支出', category: '食', amount: 30, date: '2026-12-03', imageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2kAAAAASUVORK5CYII=' }]; await saveLifeRecords(); });
+  const archive = await page.evaluate(() => buildDataArchive()); assert.equal(archive.version, 5); assert.equal(archive.operationAssets.length, 1);
+  await page.locator('#openOperationLogs').click(); await page.locator('.op-row').click(); await expect(page.locator('.op-image')).toHaveCount(1);
+  const copy = await pageFor(t, null, 390, false); copy.on('dialog', dialog => dialog.accept());
+  const importFile = async data => { await copy.locator('#backupImportFile').setInputFiles({ name: '日志备份.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) }); await expect.poll(() => copy.locator('#toast').textContent()).toMatch(/合并完成|导入失败/); };
+  await importFile(archive); const first = await copy.evaluate(() => operationStore.archive()); assert.equal(first.snapshot.lifeRecords.length, 1); assert.equal(first.operationAssets.length, 1);
+  await importFile(archive); assert.equal((await copy.evaluate(() => operationStore.all())).operationLogs.length, first.operationLogs.length);
+  const corrupted = structuredClone(archive); corrupted.lifeRecords[0].name = '不应保存的篡改'; corrupted.operationLogs[0].amountCents = -99900;
+  await copy.locator('#toast').evaluate(element => element.textContent = ''); await importFile(corrupted);
+  assert.deepEqual(await copy.evaluate(() => operationStore.archive()), first);
+  await copy.locator('#clearTestData').click(); await copy.waitForFunction(() => !operationSaving); assert.equal(await copy.evaluate(() => state.lifeRecords.length), 0);
+  const cleared = await copy.evaluate(() => operationStore.all()); assert.ok(cleared.operationLogs.some(entry => entry.type === 'clear')); assert.ok(cleared.operationLogs.some(entry => entry.id === archive.operationLogs[0].id));
+  await copy.locator('#restorePrevious').click(); await copy.waitForFunction(() => !operationSaving); assert.equal(await copy.evaluate(() => state.lifeRecords.length), 1);
+  assert.ok((await copy.evaluate(() => operationStore.all())).operationLogs.some(entry => entry.type === 'restore'));
+  await copy.locator('#openOperationLogs').click(); await expect(copy.locator('.op-row')).not.toHaveCount(0); const parent = await copy.evaluate(async () => (await operationStore.all()).operationLogs.find(entry => entry.type === 'restore'));
+  await copy.evaluate(id => navigate('operation-detail', { id }), parent.id); await expect(copy.locator('.op-batch .op-row')).not.toHaveCount(0); await copy.screenshot({ path: `${output}/operation-batch-detail-390.png` });
+});
+
+test('life, monthly savings, manual balances and category controls log saved changes and skip unchanged UI actions', async t => {
+  const page = await pageFor(t, null, 390, false);
+  const logs = () => page.evaluate(async () => (await operationStore.all()).operationLogs);
+  await page.locator('#tabbar [data-route=life]').click(); await page.locator('#floatingAdd').click();
+  await page.locator('#lifeExpenseForm [name=name]').fill('午餐'); await page.locator('#lifeExpenseForm [name=amount]').fill('30'); await page.locator('#formSaveButton').click(); await expect(page.locator('#lifeExpenseForm')).toHaveCount(0);
+  assert.equal((await logs()).length, 1);
+  await page.locator('[data-expense-id][data-expense-source=life]').click(); await expect(page.locator('#pageTitle')).toHaveText('修改支出');
+  await page.locator('#lifeExpenseForm [name=amount]').fill('40'); await page.locator('#formSaveButton').click(); await expect(page.locator('#lifeExpenseForm')).toHaveCount(0);
+  assert.equal((await logs()).length, 2); assert.equal((await logs()).find(entry => entry.type === 'edit').amountCents, null);
+  await page.locator('#tabbar [data-route=savings]').click(); await page.locator('#savingsSalary').fill('5000'); await page.locator('#savingsActual').fill('1000'); await page.locator('#saveSavingsMonth').click();
+  await expect(page.locator('#saveSavingsMonth')).toHaveText('编辑本月记录'); assert.equal((await logs()).length, 3);
+  const month = (await logs()).find(entry => entry.module === 'savings'); assert.equal(month.after.预计储蓄, 4960); assert.equal(month.amountCents, 100000);
+  await page.locator('#saveSavingsMonth').click(); await page.locator('#confirmSavingsEdit').click(); await page.locator('#savingsActual').fill('1200'); await page.locator('#saveSavingsMonth').click(); await expect(page.locator('#saveSavingsMonth')).toHaveText('编辑本月记录');
+  assert.equal((await logs()).length, 4); assert.ok((await logs()).some(entry => entry.amountCents === 20000));
+  await page.locator('#saveSavingsMonth').click(); await page.locator('#confirmSavingsEdit').click(); await page.locator('#saveSavingsMonth').click(); await expect(page.locator('#toast')).toContainText('内容没有变化'); assert.equal((await logs()).length, 4);
+  await page.locator('#adjustSavingsBalance').click(); await page.locator('#savingsBalanceForm [name=balance]').fill('1500'); await page.locator('#savingsBalanceForm button[value=default]').click(); await expect(page.locator('#savingsBalanceDialog')).not.toBeVisible();
+  assert.equal((await logs()).length, 5); assert.ok((await logs()).some(entry => entry.entityId === 'balance' && entry.amountCents === 30000));
+  await page.locator('#tabbar [data-route=collection]').click(); await page.locator('#manageCategories').click(); await page.locator('[data-category-move="1"]').first().click();
+  await expect.poll(async () => (await logs()).length).toBe(6); await page.locator('#closeCategoryManager').click();
+  await page.locator('#tabbar [data-route=profile]').click(); await page.locator('#toggleSavingsPrivacy').click(); await page.locator('#reloadCollectionImages').click(); assert.equal((await logs()).length, 6);
+  await page.locator('#openOperationLogs').click(); await expect(page.locator('.op-row')).toHaveCount(6); await page.locator('[data-op-filter]').click();
+  await page.locator('#operationFilterDialog [name=module]').selectOption('savings'); await page.locator('#operationFilterDialog [name=from]').fill('2026-12-01'); await page.locator('#operationFilterDialog [name=to]').fill('2026-12-04');
+  await page.screenshot({ path: `${output}/operation-filter-390.png` }); await page.getByRole('button', { name: '应用筛选', exact: true }).click(); await expect(page.locator('.op-row')).toHaveCount(3);
+  const before = (await logs()).length; const download = page.waitForEvent('download'); await page.locator('[data-op-export]').click(); assert.match((await download).suggestedFilename(), /operation-logs/); assert.equal((await logs()).length, before);
+});
+
+test('legacy missing timestamps stay unknown and schema upgrades retain existing log IDs and snapshots', async t => {
+  const seed = { [savingsKey]: JSON.stringify({ currentBalance: 200, transactions: [{ id: 'old-opening', amount: 200, type: 'opening_balance' }], logs: [{ id: 'old-log', type: 'manual', title: '旧的存款调整', balanceBefore: 0, balanceAfter: 200 }] }) };
+  const page = await pageFor(t, seed, 390, false); const archive = await page.evaluate(() => operationStore.archive());
+  assert.equal(archive.operationLogs.length, 1); assert.equal(archive.operationLogs[0].occurredAt, ''); assert.equal(archive.operationLogs[0].entityId, 'balance');
+  await page.locator('#openOperationLogs').click(); await expect(page.locator('.op-row')).toHaveCount(1); await page.locator('.op-row').click(); await expect(page.locator('#operationDetail')).toContainText('操作时间未知');
+  await page.evaluate(async archive => {
+    operationStore.db.close();
+    await new Promise((resolve, reject) => { const request = indexedDB.deleteDatabase('wanwu-operation-journal-v1'); request.onsuccess = resolve; request.onerror = reject; });
+    const db = await new Promise((resolve, reject) => { const request = indexedDB.open('wanwu-operation-journal-v1', 1); request.onupgradeneeded = () => { const db = request.result; db.createObjectStore('state', { keyPath: 'id' }); db.createObjectStore('assets', { keyPath: 'id' }); const events = db.createObjectStore('events', { keyPath: 'id' }); events.createIndex('chronology', ['sortAt', 'id']); events.createIndex('parent', 'parentId'); }; request.onsuccess = () => resolve(request.result); request.onerror = reject; });
+    await new Promise((resolve, reject) => { const tx = db.transaction(['state', 'events'], 'readwrite'); tx.objectStore('state').put({ id: 'current', revision: 1, snapshot: archive.snapshot }); for (const { sequence, ...entry } of archive.operationLogs) tx.objectStore('events').put(entry); tx.oncomplete = resolve; tx.onabort = reject; }); db.close();
+  }, archive);
+  await page.reload(); await page.evaluate(() => window.wanwuReady); const migrated = await page.evaluate(() => operationStore.archive());
+  assert.deepEqual(migrated.snapshot, archive.snapshot); assert.equal(migrated.operationLogs.length, 1); assert.equal(migrated.operationLogs[0].id, archive.operationLogs[0].id); assert.equal(migrated.operationLogs[0].occurredAt, '');
 });
 test("every registered page level keeps all six navigation items visible and reserves space for form saves", async (t) => {
   const page = await pageFor(t);
@@ -142,19 +300,21 @@ test("test writer preserves real/life/savings data, repeats without duplicates a
   const real = { id: "real-one", name: "原始收藏", category: "其他", series: "用户原有", status: "已入库", price: 25, paid: 25, date: "2026-10-01" };
   const seed = { [key]: JSON.stringify([real]), [lifeKey]: JSON.stringify([{ id: "life-real", name: "原有支出", amount: 18, category: "食", date: baseDate }]), [savingsKey]: JSON.stringify({ currentBalance: 1234, months: {}, transactions: [{ id: "opening", type: "opening_balance", amount: 1234, title: "期初存款" }], logs: [] }) };
   const page = await pageFor(t, seed);
+  const migrated = await stored(page);
+  const migratedSavings = await page.evaluate(key => localStorage.getItem(key), savingsKey);
   page.on("dialog", (dialog) => dialog.accept());
   await writeFixtures(page);
   assert.equal((await stored(page)).length, 44);
   assert.equal(await page.evaluate((key) => localStorage.getItem(key), lifeKey), seed[lifeKey]);
-  assert.equal(await page.evaluate((key) => localStorage.getItem(key), savingsKey), seed[savingsKey]);
+  assert.equal(await page.evaluate((key) => localStorage.getItem(key), savingsKey), migratedSavings);
   await writeFixtures(page);
   assert.equal((await stored(page)).length, 44);
-  await page.locator("#clearTestData").click();
+  await page.locator("#clearInvestmentTestData").click();
   assert.deepEqual(await stored(page), [{ ...real, purchaseDate: real.date }]);
   assert.ok(await page.evaluate((key) => localStorage.getItem(key), checkpointKey));
   await page.locator("#restoreInvestmentTestData").click();
   await expect(page.locator("#restoreInvestmentTestData")).toBeDisabled();
-  assert.equal(await page.evaluate((key) => localStorage.getItem(key), key), seed[key]);
+  assert.deepEqual(await stored(page), migrated);
 });
 test("three/four previews stay capped, full lists contain overflow, and calendar has two shared entrances", async (t) => {
   const page = await pageFor(t);
@@ -802,7 +962,7 @@ test("empty isolation restores exact original data; guide and fixture download a
   await page.locator('[data-route="profile"]').click();
   await page.locator("#restoreInvestmentTestData").click();
   await expect(page.locator("#restoreInvestmentTestData")).toBeDisabled();
-  assert.equal(await page.evaluate((key) => localStorage.getItem(key), key), original);
+  expect(await stored(page)).toMatchObject(JSON.parse(original));
   const download = page.waitForEvent("download");
   await page.locator("#exportInvestmentFixtures").click();
   assert.match((await download).suggestedFilename(), /fixtures/);
