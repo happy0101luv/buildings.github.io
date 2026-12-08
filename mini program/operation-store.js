@@ -7,6 +7,7 @@
   const text = value => String(value ?? '');
   const uuid = () => crypto.randomUUID();
   const I = () => scope.MiniInvestment;
+  const MAX_NEW_EXPENSE_CENTS = 1e12;
   const modules = { collection: '收藏与预定', life: '生活记账', savings: '储蓄', categories: '分类管理', data: '数据管理' };
   const types = { create: '新增', edit: '修改', delete: '删除', payment: '补款', arrival: '到货', sale: '售出', category: '分类变更', saving: '储蓄变更', import: '合并导入', restore: '恢复上版', clear: '清空数据' };
   const image = value => text(value).replace(/^\.\/assets\//, '../assets/').replace(/^\/assets\//, '../assets/');
@@ -14,7 +15,9 @@
   function estimate(snapshot, key, salary) {
     if (salary == null) return null;
     const manual = (snapshot.lifeRecords || []).filter(row => String(row.date || '').startsWith(key)).reduce((sum, row) => sum + cents(row.amount), 0);
-    const collections = (snapshot.records || []).reduce((sum, record) => sum + (record.paymentLedgerVersion === 1 ? I().cashEvents([record]).filter(entry => entry.date.startsWith(key)).reduce((paid, entry) => paid + entry.cents, 0) : String(record.purchaseDate || '').startsWith(key) ? I().paidCents(record) : 0), 0);
+    const records = snapshot.records || [];
+    const legacy = records.map(I().legacyExpense).filter(entry => entry.date.startsWith(key)).reduce((sum, entry) => sum + entry.cents, 0);
+    const collections = I().paidInPeriodCents(records, key) + legacy;
     return (cents(salary) - manual - collections) / 100;
   }
   function collection(record) {
@@ -54,7 +57,7 @@
         let type = !a ? 'create' : !b ? 'delete' : 'edit'; let title = `${types[type]}${module === 'collection' ? (b?.status === '预定中' ? '预定收藏' : '收藏') : '生活支出'}`;
         let money = null; let businessDate = b?.purchaseDate || b?.date || a?.purchaseDate || a?.date || ''; let note = b?.note || a?.note || '';
         const newPayments = (b?.payments || []).filter(entry => !(a?.payments || []).some(previous => previous.id === entry.id));
-        if (a && b && newPayments.length && meta.mode !== 'import' && meta.mode !== 'restore') {
+        if (a && b && newPayments.length && !meta.correctPurchasePrice && meta.mode !== 'import' && meta.mode !== 'restore') {
           type = 'payment'; title = newPayments.every(entry => entry.type === 'balance') ? '预定补款' : '记录付款';
           money = -newPayments.reduce((sum, entry) => sum + cents(entry.amount), 0); businessDate = newPayments.at(-1).date; note = newPayments.map(entry => entry.explanation).filter(Boolean).join('；');
         } else if (a && b && a.status === '预定中' && b.status === '已入库') { type = 'arrival'; title = '确认到货'; businessDate = b.arrivalCompletedDate || businessDate; }
@@ -76,7 +79,8 @@
       if (current) current.预计储蓄 = estimate(after, key, nextMonths[key].salary);
       diff = changes(prev, current);
       monthlyChanges++;
-      const delta = cents(nextMonths[key]?.actual) - cents(oldMonths[key]?.actual);
+      const delta = (nextMonths[key]?.confirmed ? cents(nextMonths[key].actual) : 0)
+        - (oldMonths[key]?.confirmed ? cents(oldMonths[key].actual) : 0);
       const entry = (nextSavings.logs || []).find(log => log.month === key && !(oldSavings.logs || []).some(old => old.id === log.id));
       emit({ ...(!meta.mode && entry ? { id: `savings:${entry.id}` } : {}), module: 'savings', type: 'saving', title: !oldMonths[key]?.confirmed && nextMonths[key]?.confirmed ? '确认月度储蓄' : '修改月度储蓄', entityId: key, entityName: `${key} 月度记录`, businessDate: '', amountCents: meta.mode ? null : delta || null, before: prev, after: current, changes: [...diff, ...(delta ? [{ field: '当前存款', before: oldSavings.currentBalance, after: nextSavings.currentBalance }] : [])], note: nextMonths[key]?.note || '' });
     }
@@ -127,7 +131,7 @@
     const ids = new Set();
     return rows.map(row => {
       if (!row || typeof row.id !== 'string' || !row.id || row.id.length > 250 || ids.has(row.id) || !modules[row.module] || !types[row.type] || !validDate(row.occurredAt) || !Array.isArray(row.changes) || row.changes.length > 200 || row.changes.some(change => !change || typeof change.field !== 'string') || JSON.stringify(row).length > 1_000_000 || ['title', 'entityName', 'actor', 'entityId', 'note', 'businessDate', 'parentId'].some(key => row[key] != null && typeof row[key] !== 'string')) throw Error('日志备份包含无效或重复记录');
-      if (row.amountCents != null && (!Number.isSafeInteger(row.amountCents) || Math.abs(row.amountCents) > 1e12)) throw Error('日志金额无效');
+      if (row.amountCents != null && !Number.isSafeInteger(row.amountCents)) throw Error('日志金额无效');
       if (row.childCount != null && (!Number.isSafeInteger(row.childCount) || row.childCount < 0 || row.childCount > 100_000)) throw Error('日志批量明细数量无效');
       if (row.parentId && row.parentId.length > 250) throw Error('日志所属批次编号无效');
       ids.add(row.id);
@@ -152,7 +156,7 @@
     return { events: await Promise.all(events.map(event => visit(event))), assets: [...assets.values()] };
   }
   class Store {
-    constructor(name = 'wanwu-operation-journal-v1') { this.name = name; this.db = null; this.revision = 0; this.snapshot = null; this.busy = false; }
+    constructor(name = 'wanwu-operation-journal-v1') { this.name = name; this.db = null; this.revision = 0; this.snapshot = null; this.backups = []; this.busy = false; }
     async open(initial, original = initial) {
       this.db = await new Promise((resolve, reject) => {
         const request = indexedDB.open(this.name, 2);
@@ -171,13 +175,13 @@
         request.onblocked = () => reject(Error('日志存储正在升级，请关闭其他页面后重试'));
       });
       const found = await this.getState();
-      if (found) { this.snapshot = clone(found.snapshot); this.revision = found.revision; return clone(found.snapshot); }
+      if (found) { this.snapshot = clone(found.snapshot); this.revision = found.revision; this.backups = found.backups || []; return clone(found.snapshot); }
       const history = await prepare(legacy(original));
       await new Promise((resolve, reject) => {
         const tx = this.db.transaction(['state', 'events', 'assets'], 'readwrite');
         const request = tx.objectStore('state').get('current');
         request.onsuccess = () => {
-          if (request.result) { this.snapshot = request.result.snapshot; this.revision = request.result.revision; return; }
+          if (request.result) { this.snapshot = request.result.snapshot; this.revision = request.result.revision; this.backups = request.result.backups || []; return; }
           this.snapshot = clone(initial); this.revision = 1;
           tx.objectStore('state').add({ id: 'current', revision: 1, snapshot: this.snapshot });
           history.events.forEach(event => tx.objectStore('events').put({ ...event, sequence: 0 })); history.assets.forEach(asset => tx.objectStore('assets').put(asset));
@@ -186,33 +190,55 @@
       });
       return clone(this.snapshot);
     }
-    getState() { return new Promise((resolve, reject) => { const request = this.db.transaction('state').objectStore('state').get('current'); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
+    getState(id = 'current') { return new Promise((resolve, reject) => { const request = this.db.transaction('state').objectStore('state').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
+    saveAvatar(src) {
+      return new Promise((resolve, reject) => {
+        const tx = this.db.transaction('state', 'readwrite');
+        tx.objectStore('state').put({ id: 'profile-avatar', src });
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(Error('头像保存失败，请检查本机存储空间'));
+      });
+    }
     async commit(next, meta = {}, mirror = () => {}, undoMirror = () => {}) {
       if (!this.db) throw Error('数据存储尚未就绪，请刷新重试');
       if (this.busy) throw Error('正在保存上一项修改，请稍后重试'); this.busy = true;
       try {
         const prepared = await prepare(derive(this.snapshot, next, meta)); const incoming = validateEvents(meta.importedEvents || []); const importedAssets = meta.importedAssets || [];
+        const snapshotChanged = prepared.events.length > 0 || !equal(this.snapshot, next);
         if (!Array.isArray(importedAssets) || importedAssets.some(asset => !asset || !/^[a-f0-9]{64}$/.test(asset.id) || typeof asset.src !== 'string' || asset.src.length > 400_000 || !/^(?:data:image\/(?:jpeg|png|webp);base64,|https?:\/\/|\.\.\/assets\/)/i.test(asset.src))) throw Error('日志图片备份格式无效');
         for (const asset of importedAssets) {
           const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(asset.src)))).map(byte => byte.toString(16).padStart(2, '0')).join('');
           if (digest !== asset.id) throw Error('日志图片校验失败，已取消导入');
         }
-        let mirrored = false; let failure = null;
+        let mirrored = false; let failure = null; let backups = this.backups;
         await new Promise((resolve, reject) => {
           const tx = this.db.transaction(['state', 'events', 'assets'], 'readwrite'); const events = tx.objectStore('events');
-          const request = tx.objectStore('state').get('current');
+          const stateStore = tx.objectStore('state');
+          const request = stateStore.get('current');
           request.onsuccess = () => {
             try {
-              if (request.result.revision !== this.revision) throw Error('其他页面已更新资料，请刷新后再保存；本次修改尚未提交');
+              if (request.result.revision !== this.revision) {
+                const error = Error('其他页面已更新资料，请刷新后再保存；本次修改尚未提交');
+                error.code = 'STALE_REVISION';
+                throw error;
+              }
               const lastSequence = request.result.lastSequence || 0;
               prepared.events.forEach((event, index) => { event.sequence = lastSequence + index + 1; });
               const all = new Map([...incoming.map(event => ({ ...event, sequence: Number.isSafeInteger(event.sequence) ? event.sequence : 0 })), ...prepared.events].map(event => [event.id, event]));
               let remaining = all.size; const write = () => {
                 try {
-                  // Compatibility keys are recoverable mirrors. The IndexedDB
-                  // state and append-only events commit together in this tx.
-                  mirrored = true; mirror();
-                  tx.objectStore('state').put({ id: 'current', revision: this.revision + 1, lastSequence: lastSequence + prepared.events.length, snapshot: clone(next) });
+                  if (snapshotChanged) { mirrored = true; mirror(); }
+                  if (prepared.events.length) {
+                    const id = `backup:${this.revision}`;
+                    const previous = request.result.backups || [];
+                    const backup = { id, createdAt: new Date().toISOString() };
+                    const retained = previous.filter(entry => entry.id !== meta.restoreBackupId).slice(0, 4);
+                    backups = [backup, ...retained];
+                    stateStore.put({ id, snapshot: request.result.snapshot });
+                    const retainedIds = new Set(retained.map(entry => entry.id));
+                    previous.forEach(entry => { if (!retainedIds.has(entry.id)) stateStore.delete(entry.id); });
+                  }
+                  if (snapshotChanged) stateStore.put({ id: 'current', revision: this.revision + 1, lastSequence: lastSequence + prepared.events.length, snapshot: next, backups });
                   [...importedAssets, ...prepared.assets].forEach(asset => tx.objectStore('assets').put(asset));
                 } catch (error) { failure = error; tx.abort(); }
               };
@@ -230,7 +256,12 @@
           tx.oncomplete = resolve;
           tx.onabort = () => { if (mirrored) undoMirror(); reject(failure || Error('保存失败，业务数据与日志均未提交，请检查本机存储空间')); };
         });
-        this.snapshot = clone(next); this.revision++; return prepared.events;
+        if (snapshotChanged) {
+          this.snapshot = clone(next);
+          this.backups = backups;
+          this.revision++;
+        }
+        return prepared.events;
       } finally { this.busy = false; }
     }
     get(id) { return new Promise((resolve, reject) => { const request = this.db.transaction('events').objectStore('events').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
@@ -246,13 +277,15 @@
     async all() { const { operationLogs, operationAssets } = await this.archive(); return { operationLogs, operationAssets }; }
     asset(id) { return new Promise(resolve => { const request = this.db.transaction('assets').objectStore('assets').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => resolve(null); }); }
     list(filter = {}) {
+      const query = String(filter.query || '').trim().toLocaleLowerCase();
+      const includeBatchDetails = Boolean(query || filter.module || filter.type);
       return new Promise((resolve, reject) => {
         const rows = []; const request = this.db.transaction('events').objectStore('events').index('chronology').openCursor(null, 'prev');
         request.onsuccess = () => {
           const cursor = request.result; if (!cursor) return resolve({ rows, more: false }); const row = cursor.value;
           const date = (row.occurredAt ? new Date(row.occurredAt).toLocaleDateString('sv-SE') : row.businessDate || '').slice(0, 10);
           const search = `${row.title} ${row.entityName} ${row.note || ''} ${row.changes.map(describe).join(' ')}`.toLocaleLowerCase();
-          if ((!row.parentId || filter.module) && (!filter.module || row.module === filter.module) && (!filter.type || row.type === filter.type) && (!filter.from || date && date >= filter.from) && (!filter.to || date && date <= filter.to) && (!filter.query || search.includes(filter.query.trim().toLocaleLowerCase()))) {
+          if ((!row.parentId || includeBatchDetails) && (!filter.module || row.module === filter.module) && (!filter.type || row.type === filter.type) && (!filter.from || date && date >= filter.from) && (!filter.to || date && date <= filter.to) && (!query || search.includes(query))) {
             if (rows.length >= (filter.limit || 30)) return resolve({ rows, more: true }); rows.push(row);
           }
           cursor.continue();
@@ -262,5 +295,5 @@
     }
     children(parentId, limit = 30) { return new Promise((resolve, reject) => { const rows = []; const request = this.db.transaction('events').objectStore('events').index('parent').openCursor(IDBKeyRange.only(parentId)); request.onsuccess = () => { const cursor = request.result; if (!cursor || rows.length >= limit) return resolve({ rows, more: Boolean(cursor) }); rows.push(cursor.value); cursor.continue(); }; request.onerror = () => reject(request.error); }); }
   }
-  scope.MiniOperation = { Store, derive, legacy, changes, collection, life, month, stable, equal, modules, types, validateEvents };
+  scope.MiniOperation = { MAX_NEW_EXPENSE_CENTS, Store, derive, legacy, changes, collection, life, month, stable, equal, modules, types, validateEvents };
 })(typeof window === 'undefined' ? globalThis : window);

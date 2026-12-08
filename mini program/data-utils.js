@@ -5,6 +5,67 @@
     return String(value ?? "").trim().replace(/\s+/g, " ").toLocaleLowerCase("zh-CN");
   }
 
+  function categoryKey(value) {
+    return normalizedText(String(value ?? "").normalize("NFKC"));
+  }
+
+  const collectionDetailFields = ["name", "series", "category", "quantity", "note", "imageUrl", "catalogCoverImage"];
+  const collectionLogFields = { name: "名称", series: "厂牌与系列", category: "分类", quantity: "数量", note: "备注", imageUrl: "封面", catalogCoverImage: "封面" };
+
+  function collectionFieldValue(record, field) {
+    return field === "quantity" ? Number(record[field] || 1) : String(record[field] ?? "");
+  }
+
+  function trackCollectionEdit(record, previous) {
+    if (!previous) return record;
+    const time = record.updatedAt;
+    const fields = { ...previous.fieldUpdatedAt };
+    for (const field of collectionDetailFields) {
+      fields[field] = collectionFieldValue(record, field) === collectionFieldValue(previous, field)
+        ? fields[field] ?? previous.updatedAt ?? previous.createdAt ?? ""
+        : time;
+    }
+    if (globalScope.MiniInvestment.canCorrectPurchasePrice(previous)
+      && globalScope.MiniInvestment.canCorrectPurchasePrice(record)
+      && globalScope.MiniInvestment.totalCents(record) !== globalScope.MiniInvestment.totalCents(previous)) {
+      fields.purchasePrice = time;
+    }
+    return { ...record, fieldUpdatedAt: fields };
+  }
+
+  function recoverCollectionEditTimes(records, events, conflictingIds) {
+    if (!conflictingIds.size || !events.length) return records;
+    const history = new Map();
+    for (const event of events) {
+      const time = Date.parse(event.occurredAt);
+      if (event.module !== "collection" || event.source !== "manual" || !["create", "edit"].includes(event.type) || !Number.isFinite(time)) continue;
+      const key = String(event.entityId);
+      if (!conflictingIds.has(key)) continue;
+      if (!history.has(key)) history.set(key, []);
+      history.get(key).push(event);
+    }
+    return records.map(record => {
+      if (record.fieldUpdatedAt || !history.has(String(record.id))) return record;
+      const edits = history.get(String(record.id)).sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt) || (b.sequence || 0) - (a.sequence || 0));
+      // A restore may put an older record back under newer journal entries.
+      const latest = edits[0];
+      if (latest.type !== "edit" || Math.abs(Date.parse(latest.occurredAt) - updatedTime(record)) > 1000) return record;
+      const createdAt = record.createdAt || edits.find(event => event.type === "create")?.occurredAt || "";
+      const fieldUpdatedAt = {};
+      for (const field of collectionDetailFields) {
+        const entry = edits.find(event => event.changes.some(change => change.field === collectionLogFields[field]));
+        const change = entry?.changes.find(change => change.field === collectionLogFields[field]);
+        if (field === "imageUrl" || field === "catalogCoverImage") fieldUpdatedAt[field] = entry?.occurredAt || createdAt;
+        else if (change && String(change.after ?? "") === String(collectionFieldValue(record, field))) fieldUpdatedAt[field] = entry.occurredAt;
+        else fieldUpdatedAt[field] = entry ? record.updatedAt : createdAt;
+      }
+      const purchaseChange = edits.find(event => event.type === "edit" && event.changes.some(change => change.field === "总价")
+        && event.changes.some(change => change.field === "实际已付" && Number(change.after) === globalScope.MiniInvestment.paidCents(record) / 100));
+      if (purchaseChange && globalScope.MiniInvestment.canCorrectPurchasePrice(record)) fieldUpdatedAt.purchasePrice = purchaseChange.occurredAt;
+      return { ...record, fieldUpdatedAt };
+    });
+  }
+
   function recordFingerprint(record, type = "collection") {
     if (type === "life") {
       return ["name", "category", "amount", "date", "note"]
@@ -36,49 +97,69 @@
     return Number.isFinite(value) ? value : 0;
   }
 
-  function fillMissingFields(primary, secondary) {
+  function fillMissingFields(primary, secondary, sameCollection) {
     const merged = { ...secondary, ...primary };
-    for (const [key, value] of Object.entries(secondary || {})) {
-      if (key === "sale" && Object.prototype.hasOwnProperty.call(primary, "sale")) continue;
-      if ((merged[key] === "" || merged[key] == null) && value !== "" && value != null) merged[key] = value;
+    if (!sameCollection || !globalScope.MiniInvestment) return merged;
+    if (primary.fieldUpdatedAt || secondary.fieldUpdatedAt) {
+      const times = { ...primary.fieldUpdatedAt };
+      for (const field of collectionDetailFields) {
+        const primaryTime = primary.fieldUpdatedAt?.[field] ?? primary.updatedAt ?? primary.createdAt ?? "";
+        const secondaryTime = secondary.fieldUpdatedAt?.[field] ?? secondary.updatedAt ?? secondary.createdAt ?? "";
+        const fromSecondary = (Date.parse(secondaryTime) || 0) > (Date.parse(primaryTime) || 0);
+        const source = fromSecondary ? secondary : primary;
+        if (Object.hasOwn(source, field)) merged[field] = source[field];
+        else if (source.fieldUpdatedAt && Object.hasOwn(source.fieldUpdatedAt, field)) delete merged[field];
+        times[field] = fromSecondary ? secondaryTime : primaryTime;
+      }
+      merged.fieldUpdatedAt = times;
     }
-    return globalScope.MiniInvestment ? globalScope.MiniInvestment.mergeRecordDetails(merged, secondary) : merged;
+    return globalScope.MiniInvestment.mergeRecordDetails(merged, secondary, primary);
   }
 
-  function mergeRecords(existingRecords, incomingRecords, type = "collection") {
+  function mergeRecords(existingRecords, incomingRecords, type = "collection", allowLegacyDedup = true) {
     const merged = (existingRecords || []).map((record) => ({ ...record }));
     const idIndex = new Map(merged.map((record, index) => [String(record.id), index]));
-    const fingerprintIndex = new Map(merged.map((record, index) => [recordFingerprint(record, type), index]));
+    const legacyRecord = (record) => allowLegacyDedup && type === "collection" && record.paymentLedgerVersion !== 1 && !Array.isArray(record.payments);
+    const fingerprintIndex = new Map();
+    merged.forEach((record, index) => {
+      if (legacyRecord(record)) fingerprintIndex.set(recordFingerprint(record), index);
+    });
     const summary = { added: 0, updated: 0, duplicates: 0 };
 
     for (const incoming of incomingRecords || []) {
       const next = { ...incoming };
       const idKey = String(next.id);
-      const fingerprint = recordFingerprint(next, type);
+      const fingerprint = legacyRecord(next) ? recordFingerprint(next) : null;
       const existingIndex = idIndex.get(idKey);
       const semanticIndex = fingerprintIndex.get(fingerprint);
 
       if (existingIndex == null && semanticIndex == null) {
         const index = merged.push(next) - 1;
         idIndex.set(idKey, index);
-        fingerprintIndex.set(fingerprint, index);
+        if (fingerprint !== null) fingerprintIndex.set(fingerprint, index);
         summary.added += 1;
         continue;
       }
 
       const index = existingIndex ?? semanticIndex;
       const current = merged[index];
+      const sameCollection = type === "collection";
       if (existingIndex != null && updatedTime(next) > updatedTime(current)) {
-        const oldFingerprint = recordFingerprint(current, type);
-        merged[index] = fillMissingFields(next, current);
-        fingerprintIndex.delete(oldFingerprint);
-        fingerprintIndex.set(recordFingerprint(merged[index], type), index);
+        merged[index] = fillMissingFields(next, current, sameCollection);
         summary.updated += 1;
       } else {
-        merged[index] = fillMissingFields(current, next);
-        summary.duplicates += 1;
+        merged[index] = fillMissingFields(current, next, sameCollection);
+        if (sameCollection && merged[index].fieldUpdatedAt
+          && (collectionDetailFields.some(field => collectionFieldValue(merged[index], field) !== collectionFieldValue(current, field))
+            || globalScope.MiniInvestment?.totalCents(merged[index]) !== globalScope.MiniInvestment?.totalCents(current))) summary.updated += 1;
+        else summary.duplicates += 1;
       }
-      idIndex.set(String(merged[index].id), index);
+      if (legacyRecord(current)) {
+        const previousFingerprint = recordFingerprint(current);
+        if (fingerprintIndex.get(previousFingerprint) === index) fingerprintIndex.delete(previousFingerprint);
+      }
+      if (legacyRecord(merged[index])) fingerprintIndex.set(recordFingerprint(merged[index]), index);
+      idIndex.set(idKey, index);
     }
 
     return { records: merged, ...summary };
@@ -89,8 +170,8 @@
     const indexByName = new Map();
     const add = (entry, fallbackHidden = false) => {
       const name = String(typeof entry === "string" ? entry : entry?.name || "").trim().replace(/\s+/g, " ");
-      const key = normalizedText(name.normalize("NFKC"));
-      if (!name || key === normalizedText("全部分类")) return;
+      const key = categoryKey(name);
+      if (!name || key === categoryKey("全部分类")) return;
       const hidden = typeof entry === "object" && entry !== null ? Boolean(entry.hidden) : fallbackHidden;
       if (indexByName.has(key)) return;
       indexByName.set(key, result.length);
@@ -106,12 +187,12 @@
   function ensureCategoryConfig(source, requestedName) {
     const categories = normalizeCategoryConfig(source, [], []);
     const name = String(requestedName || "").trim().replace(/\s+/g, " ");
-    const key = normalizedText(name.normalize("NFKC"));
-    if (!name || key === normalizedText("全部分类")) {
+    const key = categoryKey(name);
+    if (!name || key === categoryKey("全部分类")) {
       return { categories, added: false, name: "" };
     }
 
-    const existing = categories.find((category) => normalizedText(category.name.normalize("NFKC")) === key);
+    const existing = categories.find((category) => categoryKey(category.name) === key);
     if (existing) return { categories, added: false, name: existing.name };
 
     categories.push({ name, hidden: false });
@@ -141,13 +222,18 @@
   }
 
   function mergeCategoryConfigs(currentConfig, importedConfig, records, defaults) {
-    const current = normalizeCategoryConfig(currentConfig, [], defaults);
-    const known = new Set(current.map((entry) => entry.name));
-    const imported = normalizeCategoryConfig(importedConfig, records, []);
-    return [
-      ...current,
-      ...imported.filter((entry) => !known.has(entry.name)),
-    ];
+    return normalizeCategoryConfig([
+      ...normalizeCategoryConfig(currentConfig, [], defaults),
+      ...normalizeCategoryConfig(importedConfig, [], []),
+    ], records, []);
+  }
+
+  function canonicalizeRecordCategories(records, config) {
+    const names = new Map(config.map(category => [categoryKey(category.name), category.name]));
+    return records.map(record => {
+      const name = names.get(categoryKey(record.category));
+      return name && name !== record.category ? { ...record, category: name } : record;
+    });
   }
 
   function collectionPaidAmount(record) {
@@ -187,11 +273,11 @@
 
   function filterCollectionRecords(records, options = {}) {
     const statuses = Array.isArray(options.statuses) ? options.statuses : [];
-    const categories = Array.isArray(options.categories) ? options.categories : [];
+    const categories = Array.isArray(options.categories) ? options.categories.map(categoryKey) : [];
     const search = normalizedText(options.search);
     return (Array.isArray(records) ? records : []).filter((record) => {
       const matchesStatus = matchesCollectionStatus(record, statuses);
-      const matchesCategory = categories.length === 0 || categories.includes(record?.category);
+      const matchesCategory = categories.length === 0 || categories.includes(categoryKey(record?.category));
       const haystack = normalizedText(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
       return matchesStatus && matchesCategory && (!search || haystack.includes(search));
     });
@@ -249,11 +335,56 @@
     return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}`;
   }
 
+  function currencyCents(amount) {
+    const value = Number(amount);
+    return Number.isFinite(value) ? Math.sign(value) * Math.round((Math.abs(value) + Number.EPSILON) * 100) : 0;
+  }
+
+  function isCentAmount(value) {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return false;
+    const numeric = Number(value);
+    const decimal = /^([+-]?)(\d+)(?:\.(\d*))?$/.exec(String(value).trim()) || /^([+-]?)(\d+)(?:\.(\d*))?$/.exec(String(numeric));
+    if (!decimal) return false;
+    const fraction = (decimal[3] || "").replace(/0+$/, "");
+    if (fraction.length > 2) return false;
+    const cents = Number(`${decimal[1]}${decimal[2]}${fraction.padEnd(2, "0")}`);
+    return Number.isSafeInteger(cents) && cents === currencyCents(numeric) && (typeof value === "number" || isCentAmount(numeric));
+  }
+
+  function savingsRangeError() {
+    const error = new Error("储蓄金额或累计余额超出可精确记录的范围，请核对金额");
+    error.code = "INVALID_SAVINGS_AMOUNT";
+    return error;
+  }
+
+  function validateSavingsChange(balance, change) {
+    if (!isCentAmount(balance) || !isCentAmount(change)) throw savingsRangeError();
+    const cents = currencyCents(balance) + currencyCents(change);
+    if (!Number.isSafeInteger(cents) || !isCentAmount(cents / 100) || currencyCents(cents / 100) !== cents) throw savingsRangeError();
+    return cents / 100;
+  }
+
+  function validateSavingsAmounts(source) {
+    if (!source || typeof source !== "object") return;
+    const verify = values => {
+      if (values.some(value => value != null && value !== "" && !isCentAmount(value))) throw savingsRangeError();
+    };
+    for (const month of Object.values(source.months || {})) verify([month?.salary, month?.actual]);
+    for (const log of Array.isArray(source.logs) ? source.logs : []) {
+      verify([log?.balance, log?.balanceBefore, log?.balanceAfter, log?.actual]);
+    }
+    if (!Array.isArray(source.transactions)) return verify([source.currentBalance]);
+    const normalized = normalizeSavingsData(source);
+    let balance = 0;
+    for (const transaction of normalized.transactions) balance = validateSavingsChange(balance, transaction.amount);
+    // Check raw values as well, including inputs the legacy normalizer skips.
+    for (const transaction of source.transactions) verify([transaction?.amount]);
+  }
+
   function savingsLedgerBalance(transactions) {
     return (Array.isArray(transactions) ? transactions : []).reduce((sum, transaction) => {
-      const amount = Number(transaction?.amount);
-      return sum + (Number.isFinite(amount) ? amount : 0);
-    }, 0);
+      return sum + currencyCents(transaction?.amount);
+    }, 0) / 100;
   }
 
   function normalizeSavingsData(source) {
@@ -337,9 +468,42 @@
   }
 
   function savingsActualDelta(previousActual, nextActual) {
-    const previous = previousActual == null || previousActual === "" ? 0 : Number(previousActual);
-    const next = nextActual == null || nextActual === "" ? 0 : Number(nextActual);
-    return (Number.isFinite(next) ? next : 0) - (Number.isFinite(previous) ? previous : 0);
+    return (currencyCents(nextActual) - currencyCents(previousActual)) / 100;
+  }
+
+  function mergeSavingsData(local, incoming, createdAt = new Date().toISOString()) {
+    const next = normalizeSavingsData(local);
+    const imported = normalizeSavingsData(incoming);
+    const localHasSavings = next.transactions.length || next.logs.length || Object.keys(next.months).length;
+    if (!localHasSavings) return { savings: imported, changedMonths: Object.keys(imported.months).length, usedBackupLedger: true };
+
+    const changed = new Set();
+    for (const [month, entry] of Object.entries(imported.months)) {
+      const previous = next.months[month];
+      const importedTime = Date.parse(entry.confirmedAt) || 0;
+      const localTime = Date.parse(previous?.confirmedAt) || 0;
+      if (previous && (previous.confirmed && !entry.confirmed || previous.confirmed === entry.confirmed && importedTime <= localTime)) continue;
+      next.months[month] = entry;
+      changed.add(month);
+
+      const before = previous?.confirmed ? currencyCents(previous.actual) : 0;
+      const after = entry.confirmed ? currencyCents(entry.actual) : 0;
+      if (before === after) continue;
+      validateSavingsChange(next.currentBalance, (after - before) / 100);
+      const id = `savings-import:${month}:${crypto.randomUUID()}`;
+      next.transactions.push({ id, operationId: id, type: before ? "monthly_adjustment" : "monthly_saving", month, title: `${month} 储蓄合并`, amount: (after - before) / 100, note: "合并备份中的月度储蓄", createdAt });
+      next.currentBalance = savingsLedgerBalance(next.transactions);
+    }
+
+    const knownLogs = new Set(next.logs.map((entry) => entry.id));
+    for (const entry of imported.logs) {
+      if (entry.type === "manual" || !changed.has(entry.month) || knownLogs.has(entry.id)) continue;
+      knownLogs.add(entry.id);
+      next.logs.push(entry);
+    }
+    next.logs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+    next.currentBalance = savingsLedgerBalance(next.transactions);
+    return { savings: next, changedMonths: changed.size, usedBackupLedger: false };
   }
 
   function monthlyExpenseTotal(expenses, month) {
@@ -351,22 +515,31 @@
   }
 
   globalScope.MiniProgramData = {
+    canonicalizeRecordCategories,
+    categoryKey,
     collectionScopeLabel,
     currentMonthKey,
+    currencyCents,
     filterCollectionRecords,
     collectionPreorderStage,
     ensureCategoryConfig,
+    isCentAmount,
     mergeCategoryConfigs,
     mergeRecords,
+    mergeSavingsData,
     monthlyExpenseTotal,
     matchesCollectionStatus,
     moveCategoryConfig,
     normalizeCategoryConfig,
     normalizeSavingsData,
+    recoverCollectionEditTimes,
     recordFingerprint,
     summarizeCollectionRecords,
     savingsActualDelta,
     savingsLedgerBalance,
+    trackCollectionEdit,
     toggleCategoryVisibility,
+    validateSavingsAmounts,
+    validateSavingsChange,
   };
 })(typeof window === "undefined" ? globalThis : window);

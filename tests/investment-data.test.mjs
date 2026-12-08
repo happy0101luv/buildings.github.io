@@ -69,6 +69,50 @@ test("calendar dates validate leap days and never roll invalid dates into anothe
   assert.equal(new Date(`${cells[0]}T12:00:00Z`).getUTCDay(), 1);
   assert.ok(cells.includes("2024-02-29"));
 });
+
+test("purchase date corrections move the original deposit and preserve later payment dates", () => {
+  const order = I.prepareRecord({ id: "date-check", name: "原始预定", category: "其他", status: "预定中", price: 100, paid: 20, date: "2026-11-29" }, null, base);
+  const withPayment = I.recordPayment(order, { id: "payment-check", amount: 10, date: "2026-12-02" }, base);
+  const corrected = I.prepareRecord({ ...withPayment, date: "2026-12-01" }, withPayment, base);
+  assert.deepEqual(corrected.payments.map(payment => payment.date), ["2026-12-01", "2026-12-02"]);
+  assert.equal(I.validImportedRecord(corrected, base), true);
+  assert.throws(() => I.prepareRecord({ ...withPayment, date: base }, withPayment, base), /不能晚于/);
+
+  const invalidOldBackup = { ...withPayment, date: base, purchaseDate: base };
+  const repaired = I.repairInitialPaymentDate(invalidOldBackup);
+  assert.equal(repaired.purchaseDate, order.purchaseDate);
+  assert.equal(I.validImportedRecord(repaired, base), true);
+  assert.deepEqual(repaired.payments, withPayment.payments);
+});
+
+test("a backfilled payment settles on the day cumulative payments actually reach the total", () => {
+  const order = I.prepareRecord({ id: "backfill", status: "预定中", price: 100, paid: 20, date: "2026-11-30" }, null, base);
+  const partial = I.recordPayment(order, { id: "later-payment", date: base, amount: 30 }, base);
+  const paid = I.recordPayment(partial, { id: "backfilled-payment", date: "2026-12-01", amount: 50 }, base);
+  assert.equal(paid.paymentCompletedDate, base);
+  assert.equal(I.repairPaymentCompletionDate({ ...paid, paymentCompletedDate: "2026-12-01" }).paymentCompletedDate, base);
+  assert.equal(paid.payments.at(-1).date, "2026-12-01");
+});
+
+test("a stock purchase correction keeps the original payment identity and date", () => {
+  const bought = I.prepareRecord({ id: "correction", status: "已入库", price: 100, paid: 100, date: base }, null, base);
+  assert.throws(() => I.prepareRecord({ ...bought, price: 110 }, bought, base), /核对已有付款/);
+  const corrected = I.prepareRecord({ ...bought, price: 110 }, bought, base, { correctPurchasePrice: true });
+  assert.equal(corrected.paid, 110);
+  assert.deepEqual(corrected.payments, [{ ...bought.payments[0], amount: 110 }]);
+  assert.equal(bought.payments[0].amount, 100);
+});
+
+test("normalizing a preorder cannot copy a date for the other stage into the active plan", () => {
+  const source = {
+    id: "other-stage-plan", date: base, status: "预定中", price: 30, paid: 30,
+    preorderStage: "payment", expectedMode: "date", expectedDate: "2026-12-18",
+  };
+  const normalized = I.normalizeRecord(source);
+  assert.equal(I.schedule(normalized, "arrival").date, "");
+  assert.equal(I.schedule(I.normalizeRecord(normalized), "arrival").date, "");
+  assert.equal(I.schedule(normalized, "payment").date, "2026-12-18");
+});
 test("quarters and unknown dates stay outside fabricated daily events", () => {
   const records = [row("P06"), row("P07")];
   assert.ok(I.schedule(records[0]).quarter);
@@ -243,6 +287,8 @@ test("sale stages do not modify original costs or paid cash flows", () => {
   assert.equal(I.monthSummary([next], "2026-12").paidCents, 32000);
   const listed = I.updateSale(next, { ...next.sale, status: "listed", listedDate: base }, base);
   assert.equal(I.activeSales([listed]).length, 1);
+  const olderListing = I.updateSale(row("S01"), { status: "listed", listedDate: base }, base);
+  assert.throws(() => I.updateSale(olderListing, { status: "sold", soldDate: "2026-12-02", soldPrice: 300 }, base), /上架日期/);
   assert.equal(I.activeSales([I.updateSale(listed, { ...listed.sale, status: "paused" }, base)]).length, 0);
   const cancelled = I.updateSale(listed, { status: "cancelled" }, base);
   cancelled.updatedAt = "2026-12-03T23:59:59Z";

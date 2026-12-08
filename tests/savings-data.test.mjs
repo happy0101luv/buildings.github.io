@@ -3,7 +3,19 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 await import("../mini program/data-utils.js");
-const { monthlyExpenseTotal, normalizeSavingsData, savingsActualDelta, savingsLedgerBalance } = globalThis.MiniProgramData;
+const { mergeSavingsData, monthlyExpenseTotal, normalizeSavingsData, savingsActualDelta, savingsLedgerBalance } = globalThis.MiniProgramData;
+
+test("savings amounts and cumulative balances must survive a cent-by-cent round trip", () => {
+  const { isCentAmount, validateSavingsChange, validateSavingsAmounts } = globalThis.MiniProgramData;
+  assert.ok(isCentAmount("00012.3400"));
+  assert.ok(isCentAmount("-0.01"));
+  assert.equal(validateSavingsChange(0.2, -0.17), 0.03);
+  for (const value of ["0.001", "90071992547409.91", "1e14", Infinity]) assert.equal(isCentAmount(value), false);
+  assert.throws(() => validateSavingsChange(50_000_000_000_000, 50_000_000_000_000), /超出/);
+  assert.throws(() => validateSavingsAmounts({
+    transactions: [{ id: "a", amount: 50_000_000_000_000 }, { id: "b", amount: 50_000_000_000_000 }],
+  }), /超出/);
+});
 
 test("selected month expenses are summed for the savings estimate", () => {
   assert.equal(monthlyExpenseTotal([
@@ -57,6 +69,28 @@ test("ledger transactions are the source of truth and duplicate operations are i
   assert.equal(normalized.transactions.length, 3);
   assert.equal(normalized.currentBalance, 109800);
   assert.equal(savingsLedgerBalance(normalized.transactions), 109800);
+});
+
+test("merging savings keeps the local baseline and applies only newer monthly differences once", () => {
+  const local = {
+    months: { "2026-11": { actual: 100, confirmed: true, confirmedAt: "2026-12-01T00:00:00Z" } },
+    transactions: [{ id: "opening", type: "opening_balance", amount: 1000 }, { id: "manual", type: "manual_increase", amount: 20 }, { id: "saved", type: "monthly_saving", amount: 100, month: "2026-11" }],
+  };
+  const incoming = {
+    months: {
+      "2026-11": { actual: 120, confirmed: true, confirmedAt: "2026-12-03T00:00:00Z" },
+      "2026-12": { actual: 140, confirmed: true, confirmedAt: "2026-12-04T00:00:00Z" },
+    },
+    transactions: [{ id: "other-opening", type: "opening_balance", amount: 2000 }, { id: "other-manual", type: "manual_increase", amount: 10 }],
+  };
+  const result = mergeSavingsData(local, incoming);
+  assert.equal(result.changedMonths, 2);
+  assert.equal(result.savings.currentBalance, 1280);
+  assert.deepEqual(result.savings.transactions.map(entry => entry.amount), [1000, 20, 100, 20, 140]);
+  const repeated = mergeSavingsData(result.savings, incoming);
+  assert.equal(repeated.changedMonths, 0);
+  assert.equal(repeated.savings.currentBalance, result.savings.currentBalance);
+  assert.equal(repeated.savings.transactions.length, result.savings.transactions.length);
 });
 
 test("savings navigation and locked editing UI are wired into the mini program", async () => {

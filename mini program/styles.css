@@ -462,6 +462,7 @@ img { display: block; max-width: 100%; }
 
 .profile-head { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 4px 2px 13px; border-bottom: 1px solid var(--line); }
 .avatar { width: 48px; height: 48px; border: 1px solid #dbc8c4; border-radius: 50%; background: #f5e6e3; color: var(--red); display: grid; place-items: center; font-size: 20px; font-weight: 900; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .profile-name { min-width: 0; }
 .profile-name h2 { margin: 0 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 19px; }
 .profile-name p { margin: 0; color: var(--muted); font-size: 11px; }
@@ -542,6 +543,8 @@ img { display: block; max-width: 100%; }
 .ios-image-saver-bar b { font-size: 14px; }
 .ios-image-saver-bar span { margin-top: 3px; color: #c8c3bc; font-size: 10px; }
 .ios-image-saver > img { width: 100%; height: auto; margin: 0 auto; -webkit-touch-callout: default; user-select: auto; }
+.profile-feature-link { display: block; color: #fff; text-decoration: none; }
+.profile-feature-link:focus-visible { outline: 2px solid var(--red); outline-offset: 3px; }
 .wish-card { overflow: hidden; }
 .wish-card-top { padding: 16px 13px 31px; }
 .wish-card-foot { display: flex; justify-content: space-between; padding: 12px 13px; background: #fff; color: var(--muted); font-size: 11px; font-weight: 800; }
@@ -565,6 +568,7 @@ img { display: block; max-width: 100%; }
 .data-actions button span { min-width: 0; font-size: 12px; font-weight: 850; }
 .data-actions button small { display: block; margin-top: 2px; overflow: hidden; color: var(--muted); font-size: 9px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
 .data-backup-status { margin: 10px 0 0; color: var(--muted); font-size: 9px; }
+.backup-history-trigger { min-height: 36px; padding: 0; border: 0; background: transparent; color: var(--red); font-size: 12px; font-weight: 800; text-align: left; }
 .clear-test-data { width: 100%; min-height: 58px; padding: 10px 13px; border: 1px solid #efb0ad; border-radius: 7px; background: #fff5f4; color: var(--red); display: flex; align-items: center; justify-content: space-between; text-align: left; }
 .clear-test-data b { display: block; font-size: 13px; }
 .clear-test-data small { display: block; margin-top: 3px; color: #9b6a66; font-size: 9px; font-weight: 500; }
@@ -745,6 +749,8 @@ img { display: block; max-width: 100%; }
 .savings-dialog form > div:last-child { display: grid; grid-template-columns: 1fr 1.2fr; gap: 7px; margin-top: 15px; }
 .savings-dialog form > div:last-child button { height: 42px; border: 1px solid #d5d0c9; border-radius: 6px; background: #fff; color: var(--muted); font-size: 12px; font-weight: 850; }
 .savings-dialog form > div:last-child button:last-child { border-color: var(--red); background: var(--red); color: #fff; }
+.backup-history-dialog label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
+.backup-history-dialog select { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 6px; padding: 6px; background: #fff; color: var(--ink); font: inherit; }
 
 /* Profile savings summary */
 .profile-savings-card { position: relative; overflow: hidden; margin: 13px 0 15px; border: 1px solid var(--line); border-radius: 7px; background: #fff; box-shadow: 0 4px 14px rgba(32,26,21,.04); }

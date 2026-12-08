@@ -4911,9 +4911,14 @@ document.querySelector("#logoutButton")?.addEventListener("click", async (event)
 });
 
 applyTheme(getStoredTheme());
-if (window.location.pathname === "/news") selectNav("news");
+const entryParams = new URLSearchParams(window.location.search);
+if (entryParams.has("wish")) {
+  newsState.wishOnly = true;
+  document.querySelector("#newsWishBtn")?.classList.add("active");
+}
+if (window.location.pathname === "/news" || entryParams.has("wish")) selectNav("news");
 if (window.location.pathname === "/admin/info-review") selectNav("infoReview");
-if (window.location.pathname === "/contributions" || new URLSearchParams(window.location.search).has("contributions")) selectNav("contributions");
+if (window.location.pathname === "/contributions" || entryParams.has("contributions")) selectNav("contributions");
 setDefaultFormDate();
 updateDueField();
 renderAll();

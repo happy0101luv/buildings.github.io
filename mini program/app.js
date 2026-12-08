@@ -46,6 +46,7 @@ const formSaveBar = document.querySelector("#formSaveBar");
 const formSaveButton = document.querySelector("#formSaveButton");
 const toast = document.querySelector("#toast");
 let scrollIndicatorTimer = 0;
+let wallJob = null;
 
 const state = {
   route: "dashboard",
@@ -70,8 +71,6 @@ const state = {
   editingId: "",
   editingExpenseId: "",
   addReturnRoute: "collection",
-  uploadImage: "",
-  lifeUploadImage: "",
   wallYear: "all",
   wallCategory: "全部分类",
   wallLoading: false,
@@ -82,6 +81,7 @@ const state = {
   failedImageIds: new Set(),
   retryFailedImages: false,
   profile: { username: "本地镜像", authenticated: true },
+  profileAvatar: "",
   savings: { currentBalance: 0, months: {}, transactions: [], logs: [] },
   savingsMonth: MiniProgramData.currentMonthKey(),
   savingsEditing: false,
@@ -125,20 +125,43 @@ function businessSnapshot() {
 function applyBusinessSnapshot(snapshot) {
   for (const key of ['records', 'lifeRecords', 'collectionCategories', 'savings']) state[key] = structuredClone(snapshot[key]);
 }
-function compatibilityEntries(snapshot, reason) {
-  return [[SCOPED_STORAGE_KEY, JSON.stringify(snapshot.records)], [STORAGE_KEY, JSON.stringify(imageLightRecords(snapshot.records))], [LIFE_STORAGE_KEY, JSON.stringify(snapshot.lifeRecords)], [COLLECTION_CATEGORIES_KEY, JSON.stringify(snapshot.collectionCategories)], [SAVINGS_STORAGE_KEY, JSON.stringify(snapshot.savings)], [PENDING_SYNC_KEY, JSON.stringify({ records: imageLightRecords(snapshot.records), reason, savedAt: new Date().toISOString() })]];
+function syncCompatibility(snapshot, reason) {
+  const records = imageLightRecords(snapshot.records);
+  const lightCollection = JSON.stringify(records);
+  const entries = [[SCOPED_STORAGE_KEY, JSON.stringify(snapshot.records)], [STORAGE_KEY, lightCollection], [LIFE_STORAGE_KEY, JSON.stringify(snapshot.lifeRecords)], [COLLECTION_CATEGORIES_KEY, JSON.stringify(snapshot.collectionCategories)], [SAVINGS_STORAGE_KEY, JSON.stringify(snapshot.savings)], [PENDING_SYNC_KEY, JSON.stringify({ records, reason, savedAt: new Date().toISOString() })]];
+  const previous = entries.map(([key]) => [key, localStorage.getItem(key)]);
+  const undo = () => {
+    for (const [key, value] of previous) {
+      try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {}
+    }
+  };
+  const write = () => {
+    try {
+      for (const [key, value] of entries) localStorage.setItem(key, value);
+    } catch (error) {
+      if (error.name !== 'QuotaExceededError') throw error;
+      undo();
+      try {
+        for (const [key, value] of entries) {
+          const light = key === SCOPED_STORAGE_KEY ? lightCollection : key === LIFE_STORAGE_KEY ? JSON.stringify(imageLightRecords(snapshot.lifeRecords)) : value;
+          localStorage.setItem(key, light);
+        }
+      } catch (retryError) {
+        if (retryError.name !== 'QuotaExceededError') throw retryError;
+        undo();
+      }
+    }
+  };
+  return { write, undo };
 }
 async function persistBusiness(snapshot, reason, options = {}) {
   if (operationSaving) throw Error('正在保存上一项修改，请稍后重试');
   operationSaving = true;
   const buttons = [...content.querySelectorAll('button'), formSaveButton].map(button => [button, button.disabled]);
   buttons.forEach(([button]) => { button.disabled = true; });
-  const entries = compatibilityEntries(snapshot, reason);
-  const previous = entries.map(([key]) => [key, localStorage.getItem(key)]);
   try {
-    await operationStore.commit(snapshot, { reason, actor: state.profile.username || '本地镜像', ...options },
-      () => { for (const [key, value] of entries) localStorage.setItem(key, value); },
-      () => { for (const [key, value] of previous) { try { value == null ? localStorage.removeItem(key) : localStorage.setItem(key, value); } catch {} } });
+    const mirror = syncCompatibility(snapshot, reason);
+    await operationStore.commit(snapshot, { reason, actor: state.profile.username || '本地镜像', ...options }, mirror.write, mirror.undo);
     applyBusinessSnapshot(snapshot);
   } catch (error) {
     applyBusinessSnapshot(operationStore.snapshot);
@@ -148,8 +171,8 @@ async function persistBusiness(snapshot, reason, options = {}) {
     buttons.forEach(([button, disabled]) => { if (button.isConnected) button.disabled = disabled; });
   }
 }
-async function saveBusiness(reason) {
-  try { await persistBusiness(businessSnapshot(), reason); backupAllData(reason); return true; }
+async function saveBusiness(reason, options) {
+  try { await persistBusiness(businessSnapshot(), reason, options); return true; }
   catch (error) { showToast(error.message || '保存失败，请检查本机存储空间'); return false; }
 }
 async function saveSavingsData(reason = '储蓄数据更新') {
@@ -162,14 +185,15 @@ function visibleCollectionCategories() {
   return state.collectionCategories.filter((category) => !category.hidden);
 }
 
-function ensureCollectionCategory(name) {
-  const result = MiniProgramData.ensureCategoryConfig(state.collectionCategories, name);
-  state.collectionCategories = result.categories;
-  return result;
-}
-
 async function saveLifeRecords(reason = '生活支出更新') { return saveBusiness(reason); }
-async function saveRecords(reason = '资料更新') { return saveBusiness(reason); }
+async function saveRecords(reason = '资料更新', options) {
+  const previous = new Map(operationStore.snapshot.records.map(record => [String(record.id), record]));
+  state.records = state.records.map(record => {
+    const old = previous.get(String(record.id));
+    return old && !MiniOperation.equal(old, record) ? MiniProgramData.trackCollectionEdit(record, old) : record;
+  });
+  return saveBusiness(reason, options);
+}
 
 function getCollectionBackups() {
   const backups = safeParse(localStorage.getItem(BACKUP_KEY), []);
@@ -192,23 +216,13 @@ function buildLightSnapshot() {
   };
 }
 
-function getFullBackups() {
+function getLegacyFullBackups() {
   const backups = safeParse(localStorage.getItem(FULL_BACKUP_KEY), []);
   return Array.isArray(backups) ? backups : [];
 }
 
-function addCollectionBackup(reason) {
-  try {
-    const payload = JSON.stringify(imageLightRecords(state.records));
-    const backups = getCollectionBackups();
-    if (!backups.some((backup) => backup.payload === payload)) {
-      backups.unshift({ createdAt: new Date().toISOString(), reason, payload });
-      localStorage.setItem(BACKUP_KEY, JSON.stringify(backups.slice(0, 10)));
-    }
-    return true;
-  } catch {
-    return false;
-  }
+function repairBackupRecord(record) {
+  return MiniInvestment.repairPaymentCompletionDate(MiniInvestment.repairInitialPaymentDate(record));
 }
 
 async function buildDataArchive() {
@@ -219,7 +233,7 @@ async function buildDataArchive() {
     version: 5,
     operationLogs: saved.operationLogs,
     operationAssets: saved.operationAssets,
-    records: saved.snapshot.records,
+    records: saved.snapshot.records.map(repairBackupRecord),
     backups: structuredClone(getCollectionBackups()),
     lifeRecords: saved.snapshot.lifeRecords,
     lifeCategories: [...LIFE_EXPENSE_CATEGORIES],
@@ -239,24 +253,8 @@ function downloadArchive(archive, filename) {
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-function backupAllData(reason) {
-  try {
-    const snapshot = buildLightSnapshot();
-    const payload = JSON.stringify(snapshot);
-    const list = getFullBackups();
-    const existingIndex = list.findIndex((backup) => backup.payload === payload);
-    if (existingIndex >= 0) list.splice(existingIndex, 1);
-    list.unshift({ createdAt: new Date().toISOString(), reason, payload });
-    localStorage.setItem(FULL_BACKUP_KEY, JSON.stringify(list.slice(0, 5)));
-    addCollectionBackup(reason);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function fullBackupCount() {
-  return getFullBackups().length;
+  return Math.min(5, operationStore.backups.length + getLegacyFullBackups().length);
 }
 
 function escapeHtml(value = "") {
@@ -353,11 +351,12 @@ function yearOptions(records, selectedYear) {
   const currentYear = new Date().getFullYear();
   const dataYears = records
     .map((record) => Number(String(record.date || record.createdAt || "").slice(0, 4)))
-    .filter((year) => Number.isFinite(year) && year > 1900 && year <= currentYear);
-  const earliestYear = dataYears.length ? Math.min(...dataYears) : currentYear;
-  const years = Array.from({ length: currentYear - earliestYear + 1 }, (_, index) => currentYear - index);
+    .filter((year) => Number.isInteger(year) && year > 1900);
+  const earliestYear = Math.min(currentYear, ...dataYears);
+  const pastYears = Array.from({ length: currentYear - earliestYear + 1 }, (_, index) => currentYear - index);
+  const years = [...new Set([...dataYears.filter(year => year > currentYear), ...pastYears])].sort((a, b) => b - a);
   return [
-    `<option value="all" ${selectedYear === "all" ? "selected" : ""}>全年</option>`,
+    `<option value="all" ${selectedYear === "all" ? "selected" : ""}>全部年份</option>`,
     ...years.map((year) => `<option value="${year}" ${year === selectedYear ? "selected" : ""}>${year} 年</option>`),
   ].join("");
 }
@@ -393,19 +392,15 @@ function navigate(route, options = {}) {
   if (route !== "savings") state.savingsEditing = false;
   if (route === "collection-wall") {
     state.addReturnRoute = "profile";
-    state.wallLoading = false;
-    state.wallGenerated = false;
-    state.wallImageUrl = "";
+    releaseWallImage();
   }
   if (route === "add") {
     state.addReturnRoute = state.route === "add" ? state.addReturnRoute : state.route;
     state.editingId = options.editingId || "";
-    state.uploadImage = options.imageUrl || "";
   }
   if (route === "life-add") {
     state.addReturnRoute = state.route === "life-add" ? state.addReturnRoute : state.route;
     state.editingExpenseId = options.editingExpenseId || "";
-    state.lifeUploadImage = options.imageUrl || "";
   }
   const params = new URLSearchParams();
   if (options.id) params.set("id", options.id);
@@ -468,6 +463,10 @@ function recordCard(record) {
   const price = recordPrice(record);
   const isSold = record.status === "已卖出";
   const profit = isSold ? saleProfit(record) : 0;
+  const arrivalDate = MiniInvestment.dateValue(record.arrivalCompletedDate);
+  const purchaseDate = MiniInvestment.dateValue(record.purchaseDate) || (!record.arrivalCompletedAt && !arrivalDate ? MiniInvestment.dateValue(record.date) : "");
+  const dateLabel = record.status === "预定中" ? "预定于" : arrivalDate ? "入库于" : "购买于";
+  const displayDate = record.status === "预定中" ? purchaseDate : arrivalDate || purchaseDate;
   const sideValue = isSold
     ? `<strong class="sale-result ${profitClass(profit)}" aria-label="售出盈亏">${signedMoney(profit)}</strong>`
     : record.pricePending
@@ -481,7 +480,7 @@ function recordCard(record) {
       <div class="record-main">
         <h3>${escapeHtml(record.name || "未命名收藏")}</h3>
         <p>${escapeHtml([record.category, record.series].filter(Boolean).join(" · ") || "未填写分类")}</p>
-        <time>${record.status === "预定中" ? "预定于" : "入库于"} ${escapeHtml(formatDate(record.date))}</time>
+        <time>${displayDate ? `${dateLabel} ${escapeHtml(formatDate(displayDate))}` : "日期待核对"}</time>
       </div>
       <div class="record-side">
         <span class="status-badge${record.status === "预定中" ? " preorder" : isSold ? " sold" : ""}">${escapeHtml(preorderStageLabel(record))}</span>
@@ -511,7 +510,7 @@ function wallRecords() {
     record.status !== "已卖出"
     &&
     (state.wallYear === "all" || yearOf(record) === Number(state.wallYear))
-    && (state.wallCategory === "全部分类" || record.category === state.wallCategory)
+    && (state.wallCategory === "全部分类" || MiniProgramData.categoryKey(record.category) === MiniProgramData.categoryKey(state.wallCategory))
   ));
 }
 
@@ -545,12 +544,10 @@ function allLifeExpenses() {
   const collections = state.records.flatMap((record) => {
     if (paidAmount(record) <= 0) return [];
     const common = { sourceId: record.id, sourceType: "collection", name: record.name || "收藏支出", category: "收藏", displayCategory: record.category || "其他", collectionStatus: record.status || "已入库", saleResult: null, note: [record.category, record.series].filter(Boolean).join(" · "), imageUrl: record.imageUrl || record.catalogCoverImage || "" };
-    if (record.paymentLedgerVersion === 1) {
-      const rows = MiniInvestment.cashEvents([record]).map((entry) => ({ ...common, id: `collection-${record.id}-${entry.id}`, amount: entry.cents / 100, date: entry.date, name: `${record.name}${entry.eventType === "balance" ? " · 补款" : ""}` }));
-      if (record.legacyPaid > 0) rows.push({ ...common, id: `collection-${record.id}-legacy`, amount: record.legacyPaid, date: "", note: `${common.note} · 历史付款日期待补充` });
-      return rows;
-    }
-    return [{ ...common, id: `collection-${record.id}`, amount: paidAmount(record), date: record.purchaseDate || "", note: `${common.note} · 历史付款日期待核对` }];
+    const rows = MiniInvestment.cashEvents([record]).map((entry) => ({ ...common, id: `collection-${record.id}-${entry.id}`, amount: entry.cents / 100, date: entry.date, name: `${record.name}${entry.eventType === "balance" ? " · 补款" : ""}` }));
+    const legacy = MiniInvestment.legacyExpense(record);
+    if (legacy.cents > 0) rows.push({ ...common, id: `collection-${record.id}-legacy`, amount: legacy.cents / 100, date: legacy.date, note: `${common.note} · ${legacy.date ? "按购买日期归账，实际付款日期待核对" : "历史付款日期待补充"}` });
+    return rows;
   });
   return [...manual, ...collections].sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
 }
@@ -564,17 +561,16 @@ function expenseCard(expense) {
   const amountMarkup = isCollection
     ? `<div class="expense-amount collection-value"><span>${escapeHtml(expense.displayCategory || "其他")}</span><strong class="${isSold ? profitClass(collectionValue) : "owned"}">${isSold ? signedMoney(collectionValue) : `¥${formatMoney(collectionValue)}`}</strong></div>`
     : `<div class="expense-amount"><strong>-¥${formatMoney(expense.amount)}</strong><span>${escapeHtml(expense.category)}</span></div>`;
-  return `<article class="expense-card" data-expense-id="${escapeHtml(expense.id)}" data-expense-source="${escapeHtml(expense.sourceType || "life")}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(expense.name)}">
+  return `<article class="expense-card" data-expense-id="${escapeHtml(expense.id)}" data-expense-source="${escapeHtml(expense.sourceType || "life")}" data-source-id="${escapeHtml(expense.sourceId || expense.id)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(expense.name)}">
     <div class="expense-icon ${expense.category === "收藏" ? "collection" : ""}">${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" decoding="async" />` : `<i data-lucide="${icon}"></i>`}</div>
     <div class="expense-main"><h3>${escapeHtml(expense.name || "生活支出")}</h3><p>${isCollection ? escapeHtml(expense.note || expense.displayCategory || "收藏") : `${escapeHtml(expense.category || "其他")} · ${escapeHtml(expense.note || "生活记账")}`}</p><time>${escapeHtml(formatDate(expense.date))}</time></div>
     ${amountMarkup}
   </article>`;
 }
 
-function lifeView() {
+function lifeExpensePeriods() {
   const expenses = allLifeExpenses();
   const currentYear = new Date().getFullYear();
-  const displayYear = state.lifeYear === "all" ? "全部年份" : `${state.lifeYear} 年`;
   const yearExpenses = state.lifeYear === "all"
     ? expenses
     : expenses.filter((item) => Number(String(item.date || "").slice(0, 4)) === state.lifeYear);
@@ -585,12 +581,23 @@ function lifeView() {
     && Number(String(item.date || "").slice(5, 7)) === selectedMonth
   ));
   const periodExpenses = state.lifePeriod === "month" ? monthExpenses : yearExpenses;
+  return { expenses, selectedMonth, monthYear, yearExpenses, monthExpenses, periodExpenses };
+}
+
+function lifeExpenseResults(periodExpenses) {
   const search = state.lifeSearch.trim().toLowerCase();
   const filtered = periodExpenses.filter((item) => {
     const matchesCategory = state.lifeCategory === "全部" || item.category === state.lifeCategory;
     const matchesSearch = !search || `${item.name || ""} ${item.note || ""} ${item.category || ""}`.toLowerCase().includes(search);
     return matchesCategory && matchesSearch;
   });
+  return `<div class="list-meta"><span>当前显示 ${filtered.length} 笔</span><span>${state.lifeCategory === "全部" ? "全部生活支出" : `${state.lifeCategory}类支出`}</span></div>
+    ${filtered.length ? `<div class="expense-list">${filtered.map(expenseCard).join("")}</div>` : `<div class="empty-state"><p>还没有${state.lifeCategory === "全部" ? "生活支出" : `${state.lifeCategory}类支出`}<br /><small>点击右下角＋记录第一笔</small></p></div>`}`;
+}
+
+function lifeView() {
+  const { expenses, selectedMonth, monthYear, yearExpenses, monthExpenses, periodExpenses } = lifeExpensePeriods();
+  const displayYear = state.lifeYear === "all" ? "全部年份" : `${state.lifeYear} 年`;
   const total = periodExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
   const yearTotal = yearExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
   const monthTotal = monthExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
@@ -606,8 +613,7 @@ function lifeView() {
     </div>
     <label class="search-box life-search"><i data-lucide="search"></i><input id="lifeSearch" value="${escapeHtml(state.lifeSearch)}" placeholder="搜索支出名称 / 分类 / 备注" /></label>
     <div class="segment life-segment" id="lifeSegment">${LIFE_CATEGORIES.map((category) => `<button type="button" data-life-category="${category}" class="${state.lifeCategory === category ? "active" : ""}">${category}</button>`).join("")}</div>
-    <div class="list-meta"><span>当前显示 ${filtered.length} 笔</span><span>${state.lifeCategory === "全部" ? "全部生活支出" : `${state.lifeCategory}类支出`}</span></div>
-    ${filtered.length ? `<div class="expense-list">${filtered.map(expenseCard).join("")}</div>` : `<div class="empty-state"><p>还没有${state.lifeCategory === "全部" ? "生活支出" : `${state.lifeCategory}类支出`}<br /><small>点击右下角＋记录第一笔</small></p></div>`}
+    <div id="lifeExpenseResults">${lifeExpenseResults(periodExpenses)}</div>
   </section>`;
 }
 
@@ -667,9 +673,13 @@ function dashboardView() {
     && Number(String(record.date || "").slice(5, 7)) === currentMonth
   ));
   const records = state.dashboardPeriod === "month" ? monthRecords : yearRecords;
-  const totalPaid = records.reduce((sum, record) => sum + paidAmount(record), 0);
+  const monthKey = `${monthYear}-${String(currentMonth).padStart(2, "0")}`;
+  const paymentPeriod = state.dashboardPeriod === "month" ? monthKey : state.selectedYear === "all" ? "" : `${state.selectedYear}-`;
+  const totalPaid = MiniInvestment.paidInPeriodCents(allRecords, paymentPeriod) / 100;
   const count = records.reduce((sum, record) => sum + quantity(record), 0);
   const preorders = records.filter((record) => record.status === "预定中");
+  const preorderCount = preorders.reduce((sum, record) => sum + quantity(record), 0);
+  const soldCount = records.filter((record) => record.status === "已卖出").reduce((sum, record) => sum + quantity(record), 0);
   const paymentPending = preorders.filter((record) => preorderStage(record) === "payment");
   const arrivalPending = preorders.filter((record) => preorderStage(record) === "arrival");
   const due = preorders.reduce((sum, record) => sum + dueAmount(record), 0);
@@ -690,9 +700,9 @@ function dashboardView() {
       ${recentImage ? `<div class="annual-thumb"><img src="${escapeHtml(recentImage)}" alt="最近收藏" /><span>最近收藏</span></div>` : ""}
     </div>
     <div class="stat-grid">
-      <div class="stat-card"><p>${countLabel}</p><strong>${count}</strong> 件<small>${count - preorders.length} 已入库 · ${preorders.length} 预定</small></div>
-      <div class="stat-card"><p>当前待补款</p><strong>${paymentPending.length}</strong> 件<small>¥${formatMoney(due)} 待支付</small></div>
-      <div class="stat-card"><p>当前待到货</p><strong>${arrivalPending.length}</strong> 件<small>查看到货进度</small></div>
+      <div class="stat-card"><p>${countLabel}</p><strong>${count}</strong> 件<small>${count - preorderCount - soldCount} 已入库 · ${preorderCount} 预定${soldCount ? ` · ${soldCount} 已卖出` : ""}</small></div>
+      <div class="stat-card"><p>当前待补款</p><strong>${paymentPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small>¥${formatMoney(due)} 待支付</small></div>
+      <div class="stat-card"><p>当前待到货</p><strong>${arrivalPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small>查看到货进度</small></div>
     </div>
     ${MiniInvestmentUI.recentPrompt()}
     ${dashboardTrendView()}
@@ -788,15 +798,23 @@ function savingsShortMonth(month = state.savingsMonth) {
 }
 
 function savingsLedgerRows() {
-  let balance = 0;
-  return state.savings.transactions.map((transaction) => ({
-    ...transaction,
-    balanceAfter: balance += Number(transaction.amount || 0),
-  })).reverse();
+  let balanceCents = 0;
+  return state.savings.transactions.flatMap((transaction) => {
+    const amountCents = MiniProgramData.currencyCents(transaction.amount);
+    if (!amountCents) return [];
+    balanceCents += amountCents;
+    return [{ ...transaction, amount: amountCents / 100, balanceAfter: balanceCents / 100 }];
+  }).reverse();
+}
+
+function savingsHistoryTime(value) {
+  const time = value == null || value === "" ? NaN : new Date(value).getTime();
+  if (!Number.isFinite(time)) return "时间未知";
+  return new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(time);
 }
 
 function savingsTransactionView(transaction) {
-  const time = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(transaction.createdAt));
+  const time = savingsHistoryTime(transaction.createdAt);
   const positive = Number(transaction.amount) >= 0;
   return `<article class="savings-transaction-item">
     <div><strong>${escapeHtml(transaction.title)}</strong><p>${escapeHtml(transaction.note || "无备注")}</p><time>${escapeHtml(time)}</time></div>
@@ -806,7 +824,7 @@ function savingsTransactionView(transaction) {
 
 function savingsLogView(log) {
   const icon = log.type === "manual" ? "pen-line" : log.type === "edit" ? "file-pen-line" : "check";
-  const time = new Intl.DateTimeFormat("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).format(new Date(log.createdAt));
+  const time = savingsHistoryTime(log.createdAt);
   return `<article class="savings-log-item">
     <i data-lucide="${icon}"></i>
     <div class="savings-log-body">
@@ -821,19 +839,29 @@ function savingsLogView(log) {
   </article>`;
 }
 
+function savingsRecordsMarkup() {
+  const ledgerActive = state.savingsRecordView !== "log";
+  const ledgerRows = ledgerActive ? savingsLedgerRows() : [];
+  const logs = state.savings.logs;
+  return `
+      <div class="savings-record-head"><div><p class="eyebrow">${ledgerActive ? "ACCOUNT LEDGER" : "CHANGE LOG"}</p><h2>${ledgerActive ? "资金流水" : "储蓄日志"}</h2><small>${ledgerActive ? "只有这里的金额会改变当前存款" : "记录每一次确认、编辑与手动调整"}</small></div><span>${ledgerActive ? `${ledgerRows.length} 笔流水` : `${logs.length} 条日志`}</span></div>
+      <div class="savings-record-tabs" role="tablist" aria-label="储蓄记录类型"><button type="button" data-savings-record-view="ledger" class="${ledgerActive ? "active" : ""}" role="tab" aria-selected="${ledgerActive}">资金流水</button><button type="button" data-savings-record-view="log" class="${ledgerActive ? "" : "active"}" role="tab" aria-selected="${!ledgerActive}">操作日志</button></div>
+      ${ledgerActive
+        ? `<div class="savings-ledger-list">${ledgerRows.length ? ledgerRows.map(savingsTransactionView).join("") : '<div class="empty-state"><p>还没有资金流水</p></div>'}</div>`
+        : `<div class="savings-log-list">${logs.length ? logs.map(savingsLogView).join("") : '<div class="empty-state"><p>还没有储蓄日志</p></div>'}</div>`}`;
+}
+
 function savingsView() {
   const data = savingsMonthData();
   const expense = savingsExpenseTotal();
   const estimate = savingsEstimate();
+  const balance = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
   const locked = Boolean(data.confirmed) && !state.savingsEditing;
   const status = data.confirmed ? (data.actual == null ? "已记录" : "已入账") : "待确认";
-  const logs = state.savings.logs;
-  const ledgerRows = savingsLedgerRows();
-  const ledgerActive = state.savingsRecordView !== "log";
   return `<section class="page savings-page">
     <div class="savings-balance-card">
       <div class="savings-balance-head"><div><p class="eyebrow">CURRENT DEPOSIT</p><h2>当前存款</h2></div><button id="adjustSavingsBalance" type="button"><i data-lucide="pen-line"></i>调整</button></div>
-      <p class="savings-balance-amount">${savingsMoney(state.savings.currentBalance)}</p>
+      <p class="savings-balance-amount">${savingsMoney(balance)}</p>
       <div class="savings-balance-meta"><span><i></i>已同步至本机</span><span>${savingsShortMonth()} ${signedMoney(data.actual || 0)}</span></div>
     </div>
 
@@ -855,19 +883,13 @@ function savingsView() {
       <div class="savings-form-actions">${state.savingsEditing ? '<button class="secondary" id="cancelSavingsEdit" type="button">取消编辑</button>' : ""}<button class="primary" id="saveSavingsMonth" type="button">${locked ? "编辑本月记录" : state.savingsEditing ? "保存修改" : "确认本月记录"}</button></div>
     </div>
 
-    <section class="savings-records">
-      <div class="savings-record-head"><div><p class="eyebrow">${ledgerActive ? "ACCOUNT LEDGER" : "CHANGE LOG"}</p><h2>${ledgerActive ? "资金流水" : "储蓄日志"}</h2><small>${ledgerActive ? "只有这里的金额会改变当前存款" : "记录每一次确认、编辑与手动调整"}</small></div><span>${ledgerActive ? `${ledgerRows.length} 笔流水` : `${logs.length} 条日志`}</span></div>
-      <div class="savings-record-tabs" role="tablist" aria-label="储蓄记录类型"><button type="button" data-savings-record-view="ledger" class="${ledgerActive ? "active" : ""}" role="tab" aria-selected="${ledgerActive}">资金流水</button><button type="button" data-savings-record-view="log" class="${ledgerActive ? "" : "active"}" role="tab" aria-selected="${!ledgerActive}">操作日志</button></div>
-      ${ledgerActive
-        ? `<div class="savings-ledger-list">${ledgerRows.length ? ledgerRows.map(savingsTransactionView).join("") : '<div class="empty-state"><p>还没有资金流水</p></div>'}</div>`
-        : `<div class="savings-log-list">${logs.length ? logs.map(savingsLogView).join("") : '<div class="empty-state"><p>还没有储蓄日志</p></div>'}</div>`}
-    </section>
+    <section class="savings-records">${savingsRecordsMarkup()}</section>
 
     <dialog class="savings-dialog" id="savingsEditDialog">
       <form method="dialog"><p class="eyebrow">EDIT CONFIRMATION</p><h2>编辑已确认记录？</h2><p>确认后才会解锁本月数据。再次保存时只会把实际储蓄的差额写入资金流水，并生成一条修改日志。</p><div><button value="cancel" type="submit">暂不编辑</button><button id="confirmSavingsEdit" value="default" type="submit">确认编辑</button></div></form>
     </dialog>
     <dialog class="savings-dialog" id="savingsBalanceDialog">
-      <form method="dialog" id="savingsBalanceForm"><p class="eyebrow">BALANCE ADJUSTMENT</p><h2>调整当前存款</h2><p>用于补录原有存款、利息或其他修正，保存后会按差额新增资金流水和操作日志。</p><label class="savings-field"><span>调整后的存款</span><div><b>¥</b><input name="balance" type="number" min="0" step="0.01" inputmode="decimal" value="${state.savings.currentBalance}" required /></div></label><label class="savings-field savings-note"><span>变更说明 <small>选填</small></span><div><input name="note" type="text" maxlength="60" placeholder="例如：补录原有存款" /></div></label><div><button value="cancel" type="submit">取消</button><button value="default" type="submit">确认调整</button></div></form>
+      <form method="dialog" id="savingsBalanceForm"><p class="eyebrow">BALANCE ADJUSTMENT</p><h2>调整当前存款</h2><p>用于补录原有存款、利息或其他修正，保存后会按差额新增资金流水和操作日志。</p><label class="savings-field"><span>调整后的存款</span><div><b>¥</b><input name="balance" type="number" min="0" step="0.01" inputmode="decimal" value="${balance}" required /></div></label><label class="savings-field savings-note"><span>变更说明 <small>选填</small></span><div><input name="note" type="text" maxlength="60" placeholder="例如：补录原有存款" /></div></label><div><button value="cancel" type="submit">取消</button><button value="default" type="submit">确认调整</button></div></form>
     </dialog>
   </section>`;
 }
@@ -893,15 +915,17 @@ function profileView() {
   const categoryCounts = state.records.reduce((map, record) => map.set(record.category || "其他", (map.get(record.category || "其他") || 0) + quantity(record)), new Map());
   const favorite = [...categoryCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] || "等待第一件收藏";
   const username = state.profile.username || "本地镜像";
+  const wishes = safeParse(localStorage.getItem("news_wish"), []);
+  const wishCount = Array.isArray(wishes) ? new Set(wishes).size : 0;
   return `<section class="page">
-    <div class="profile-head"><div class="avatar">${escapeHtml(username.slice(0, 1))}</div><div class="profile-name"><h2>${escapeHtml(username)} <span class="login-badge">已登录</span></h2><p>收藏与储蓄数据已保存在当前设备</p></div><button class="avatar-action" type="button">更换头像 ›</button></div>
+    <div class="profile-head"><div class="avatar">${state.profileAvatar ? `<img src="${escapeHtml(state.profileAvatar)}" alt="当前头像" />` : escapeHtml(username.slice(0, 1))}</div><div class="profile-name"><h2>${escapeHtml(username)} <span class="login-badge">已登录</span></h2><p>收藏与储蓄数据已保存在当前设备</p></div><button class="avatar-action" id="changeAvatar" type="button">更换头像 ›</button><input id="profileAvatarFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /></div>
     ${profileSavingsCard()}
     <p class="profile-section-title">收藏画像</p>
     <div class="collection-portrait"><p class="eyebrow">MY COLLECTION</p><h3>${escapeHtml(count ? `${favorite}收藏者` : "等待第一件收藏")}</h3><p>${count ? `最常收藏 ${favorite}` : "从第一件藏品开始生成收藏画像"}</p><div class="portrait-stats"><div><strong>${count}</strong><span>件收藏</span></div><div><strong>${yearCount}</strong><span>今年新增</span></div><div><strong>${preorders}</strong><span>仍在预定</span></div></div><div class="portrait-actions"><div class="portrait-link" data-go="collection" role="button" tabindex="0">打开收藏库 <b>›</b></div><button type="button" data-go="collection-wall">生成收藏墙</button></div></div>
     <p class="profile-section-title">购买计划</p>
-    <div class="wish-card"><div class="wish-card-top"><p class="eyebrow">WISH BOARD</p><h3>愿望清单</h3><p>收好每一个想入手的玩具</p></div><div class="wish-card-foot"><span>0 件愿望</span><b>查看愿望画板 ›</b></div></div>
+    <a href="../app/index.html?wish" class="wish-card profile-feature-link" aria-label="查看愿望画板"><div class="wish-card-top"><p class="eyebrow">WISH BOARD</p><h3>愿望清单</h3><p>收好每一个想入手的玩具</p></div><div class="wish-card-foot"><span>${wishCount} 件愿望</span><b>查看愿望画板 ›</b></div></a>
     <p class="profile-section-title">参与共建</p>
-    <div class="project-card"><p class="eyebrow">PROJECT COMPLETION</p><h3>补完计划</h3><p>提建议、看共识、跟进采纳进度</p><b>进入 ›</b></div>
+    <a href="../app/index.html?contributions" class="project-card profile-feature-link" aria-label="进入补完计划"><p class="eyebrow">PROJECT COMPLETION</p><h3>补完计划</h3><p>提建议、查看处理进度</p><b>进入 ›</b></a>
     <p class="profile-section-title">数据与备份</p>
     <div class="data-vault">
       <div class="data-vault-head"><div><h3>资料保险箱</h3><p>收藏、生活记账与储蓄完整 JSON 备份</p></div><i data-lucide="shield-check"></i></div>
@@ -914,6 +938,7 @@ function profileView() {
         <button id="openOperationLogs" type="button" data-go="operation-logs"><i data-lucide="clipboard-list"></i><span>操作日志<small>查看全部变更记录</small></span></button>
       </div>
       <p class="data-backup-status">已自动保存 ${fullBackupCount()} 个版本 · ${state.records.length} 条收藏、${state.lifeRecords.length} 笔支出、${Object.keys(state.savings.months).length} 个月储蓄</p>
+      <button id="backupHistory" class="backup-history-trigger" type="button">查看历史版本</button>
       <input id="backupImportFile" type="file" accept="application/json,.json" hidden />
     </div>
     <p class="profile-section-title">测试工具</p>
@@ -930,18 +955,17 @@ function todayValue() {
 function addView() {
   const existing = state.records.find((record) => String(record.id) === String(state.editingId));
   const source = existing || {};
-  if (!state.uploadImage) state.uploadImage = source.imageUrl || source.catalogCoverImage || "";
   const category = source.category || "高达模型";
   const status = source.status || "已入库";
   const isPreorder = status === "预定中";
   const stage = preorderStage(source) || "payment";
   const pricePending = isPreorder && Boolean(source.pricePending);
-  const expectedMode = source.expectedMode === "quarter" || source.expectedQuarter ? "quarter" : "date";
-  const expectedDate = source.expectedDate || (stage === "payment" ? source.dueDate : source.arrivalDate) || "";
-  const expectedQuarter = source.expectedQuarter || (stage === "payment" ? source.dueQuarter : source.arrivalQuarter) || "";
+  const { date: expectedDate, quarter: expectedQuarter } = MiniInvestment.schedule(source, stage);
+  const expectedMode = expectedQuarter || (!expectedDate && source.expectedMode === "quarter") ? "quarter" : "date";
   const priceValue = pricePending ? "" : (recordPrice(source) || "");
   const paidValue = Number.isFinite(Number(source.paid)) ? Number(source.paid) : 0;
-  const image = normalizeAssetUrl(state.uploadImage);
+  const imageValue = source.imageUrl || source.catalogCoverImage || "";
+  const image = normalizeAssetUrl(imageValue);
   return `<form class="page form-page" id="collectionForm">
     <section class="form-section">
       <p class="eyebrow">COLLECTION DETAILS</p><h2 class="form-title">藏品资料</h2>
@@ -954,14 +978,14 @@ function addView() {
       <p class="eyebrow">PURCHASE STATUS</p><h2 class="form-title">购买状态</h2>
       <label class="field"><span>收藏状态</span><input type="hidden" name="status" value="${escapeHtml(status)}" /><div class="status-segment"><button type="button" data-form-status="已入库" class="${status === "已入库" || status === "已卖出" ? "active" : ""}">已入库</button><button type="button" data-form-status="预定中" class="${status === "预定中" ? "active" : ""}">预定中</button></div></label>
       <label class="field preorder-stage-field" id="preorderStageField" ${isPreorder ? "" : "hidden"}><span>预定阶段</span><input type="hidden" name="preorderStage" value="${stage}" /><div class="preorder-stage-segment"><button type="button" data-preorder-stage="payment" class="${stage === "payment" ? "active" : ""}">待补款</button><button type="button" data-preorder-stage="arrival" class="${stage === "arrival" ? "active" : ""}">待到货</button></div></label>
-      <div class="form-two"><label class="field"><span>数量</span><input name="quantity" type="number" min="1" step="1" value="${quantity(source)}" /></label><div class="field"><div class="field-heading"><span>总价（人民币）</span><button class="inline-toggle ${pricePending ? "active" : ""}" id="togglePricePending" type="button" ${isPreorder ? "" : "hidden"}>${pricePending ? "✓ 总价待定" : "+ 设为待定"}</button></div><input name="price" type="number" min="0" step="0.01" value="${priceValue}" placeholder="${pricePending ? "待定" : "0"}" ${pricePending ? "readonly" : ""} /><input name="pricePending" type="hidden" value="${pricePending ? "true" : "false"}" /></div></div>
+      <div class="form-two"><label class="field"><span>数量</span><input name="quantity" type="number" min="1" max="${Math.max(quantity(source), MiniInvestment.MAX_QUANTITY)}" step="1" value="${quantity(source)}" /></label><div class="field"><div class="field-heading"><span>总价（人民币）</span><button class="inline-toggle ${pricePending ? "active" : ""}" id="togglePricePending" type="button" ${isPreorder ? "" : "hidden"}>${pricePending ? "✓ 总价待定" : "+ 设为待定"}</button></div><input name="price" type="number" min="0" step="0.01" value="${priceValue}" placeholder="${pricePending ? "待定" : "0"}" ${pricePending ? "readonly" : ""} /><input name="pricePending" type="hidden" value="${pricePending ? "true" : "false"}" /></div></div>
       <label class="field" id="preorderPaidField" ${isPreorder ? "" : "hidden"}><span id="preorderPaidLabel">${pricePending ? "已付定金（人民币）" : "已支付（人民币）"}</span><input name="paid" type="number" min="0" step="0.01" value="${paidValue}" placeholder="${pricePending ? "填写定金金额，如 50" : "0"}" ${stage === "arrival" && !pricePending ? "readonly" : ""} /></label>
       <div class="form-two preorder-date-row ${isPreorder ? "" : "single"}" id="preorderDateRow"><label class="field"><span>购买 / 预定日期</span><input name="date" type="hidden" value="${escapeHtml(source.date || todayValue())}" /><div class="ant-date-picker-host" data-antd-date-picker data-input-name="date" data-placeholder="选择日期" data-allow-clear="false"></div></label><div class="field expected-field" id="expectedField" ${isPreorder ? "" : "hidden"}><div class="field-heading"><span id="expectedFieldLabel">${stage === "arrival" ? "预计到货 <small>可选</small>" : "预计补款"}</span><button class="mode-toggle" id="toggleExpectedMode" type="button">${expectedMode === "quarter" ? "⇄ 按具体日期" : "⇄ 按季度/待定"}</button></div><input name="expectedMode" type="hidden" value="${expectedMode}" /><input name="expectedDate" type="hidden" value="${escapeHtml(expectedDate)}" /><div class="ant-date-picker-host" id="expectedDatePicker" data-antd-date-picker data-input-name="expectedDate" data-placeholder="暂不确定" ${expectedMode === "date" ? "" : "hidden"}></div><input name="expectedQuarter" type="hidden" value="${escapeHtml(expectedQuarter)}" /><div class="ant-date-picker-host" id="expectedQuarterPicker" data-antd-date-picker data-input-name="expectedQuarter" data-picker="quarter" data-placeholder="选择预计季度" ${expectedMode === "quarter" ? "" : "hidden"}></div></div></div>
     </section>
     <section class="form-section"><p class="eyebrow">PRIVATE NOTE</p><h2 class="form-title">收藏备注 <small>可选</small></h2><label class="field"><textarea name="note" maxlength="800" placeholder="缺件、存放位置、版本状态…">${escapeHtml(source.note || "")}</textarea></label></section>
     <section class="form-section"><p class="eyebrow">PRODUCT IMAGE</p><h2 class="form-title">产品图片 <small>可选</small></h2>
       <div class="image-uploader"><div class="image-preview" id="imagePreview">${image ? `<img src="${escapeHtml(image)}" alt="产品图预览" />` : `<b>＋</b><span>产品图</span>`}</div><div class="image-actions"><button id="chooseImage" type="button">上传图片</button><button id="clearImage" class="alt" type="button">移除图片</button></div></div>
-      <input id="imageFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /><p class="upload-note" id="uploadNote">上传后自动压缩为 WebP，较大图片会进行多轮压缩。</p>
+      <input name="imageUrl" type="hidden" value="${escapeHtml(imageValue)}" /><input id="imageFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /><p class="upload-note" id="uploadNote">上传后自动压缩为 WebP，较大图片会进行多轮压缩。</p>
     </section>
     ${existing ? `<section class="sale-editor" id="saleEditor" ${status === "预定中" ? "hidden" : ""}>
       <div class="sale-editor-head"><div><p class="eyebrow">SALE STATUS</p><h2 class="form-title">出售藏品</h2></div><span>仅已有收藏可标记</span></div>
@@ -975,21 +999,21 @@ function addView() {
 function lifeAddView() {
   const existing = state.lifeRecords.find((record) => String(record.id) === String(state.editingExpenseId));
   const source = existing || {};
-  if (!state.lifeUploadImage) state.lifeUploadImage = source.imageUrl || "";
   const category = source.category || "食";
-  const image = normalizeAssetUrl(state.lifeUploadImage);
+  const imageValue = source.imageUrl || "";
+  const image = normalizeAssetUrl(imageValue);
   return `<form class="page form-page" id="lifeExpenseForm">
     <section class="form-section">
       <p class="eyebrow">LIFE EXPENSE</p><h2 class="form-title">生活支出</h2>
       <label class="field"><span>支出名称<b>*</b></span><input name="name" required maxlength="80" value="${escapeHtml(source.name || "")}" placeholder="例如：午餐、房租、电影票" /></label>
       <label class="field"><span>支出分类<b>*</b></span><input type="hidden" name="category" value="${escapeHtml(category)}" /></label>
       <div class="quick-categories life-category-picks">${LIFE_EXPENSE_CATEGORIES.map((item) => `<button type="button" data-life-pick="${item}" class="${item === category ? "active" : ""}">${item}</button>`).join("")}</div>
-      <div class="form-two"><label class="field"><span>金额（人民币）<b>*</b></span><input name="amount" type="number" min="0.01" step="0.01" required value="${Number(source.amount || 0) || ""}" placeholder="0" /></label><label class="field"><span>支出日期</span><input name="date" type="hidden" value="${escapeHtml(source.date || todayValue())}" /><div class="ant-date-picker-host" data-antd-date-picker data-input-name="date" data-placeholder="选择日期" data-allow-clear="false"></div></label></div>
+      <div class="form-two"><label class="field"><span>金额（人民币）<b>*</b></span><input name="amount" type="number" min="0.01" max="${Math.max(MiniOperation.MAX_NEW_EXPENSE_CENTS / 100, Number(source.amount) || 0)}" step="0.01" required value="${Number(source.amount || 0) || ""}" placeholder="0" /></label><label class="field"><span>支出日期</span><input name="date" type="hidden" value="${escapeHtml(source.date || todayValue())}" /><div class="ant-date-picker-host" data-antd-date-picker data-input-name="date" data-placeholder="选择日期" data-allow-clear="false"></div></label></div>
     </section>
     <section class="form-section"><p class="eyebrow">EXPENSE NOTE</p><h2 class="form-title">支出备注 <small>可选</small></h2><label class="field"><textarea name="note" maxlength="800" placeholder="用途、付款方式、同行人…">${escapeHtml(source.note || "")}</textarea></label></section>
     <section class="form-section"><p class="eyebrow">RECEIPT IMAGE</p><h2 class="form-title">支出图片 <small>可选</small></h2>
       <div class="image-uploader"><div class="image-preview" id="lifeImagePreview">${image ? `<img src="${escapeHtml(image)}" alt="支出图片预览" />` : `<b>＋</b><span>支出图</span>`}</div><div class="image-actions"><button id="chooseLifeImage" type="button">上传图片</button><button id="clearLifeImage" class="alt" type="button">移除图片</button></div></div>
-      <input id="lifeImageFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /><p class="upload-note" id="lifeUploadNote">上传后自动压缩为 WebP，较大图片会进行多轮压缩。</p>
+      <input name="imageUrl" type="hidden" value="${escapeHtml(imageValue)}" /><input id="lifeImageFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /><p class="upload-note" id="lifeUploadNote">上传后自动压缩为 WebP，较大图片会进行多轮压缩。</p>
     </section>
     ${existing ? `<button class="delete-record" id="deleteExpense" type="button">删除这笔支出</button>` : ""}
   </form>`;
@@ -1005,6 +1029,7 @@ function render() {
   pageTitle.textContent = state.route === "add" && state.editingId ? "修改收藏" : state.route === "life-add" && state.editingExpenseId ? "修改支出" : TITLES[state.route];
   const formMode = state.route === "add" || state.route === "life-add";
   const wallMode = state.route === "collection-wall";
+  if (!wallMode && (wallJob || state.wallImageUrl)) releaseWallImage();
   const secondaryMode = ["preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail"].includes(state.route);
   shell.classList.toggle("form-mode", formMode);
   shell.classList.toggle("wall-mode", wallMode);
@@ -1180,13 +1205,16 @@ function startCollectionImageQueue() {
       finished = true;
       image.onload = null;
       image.onerror = null;
+      if (runToken !== startCollectionImageQueue.runToken || !image.isConnected) return resolve();
       if (!loaded && retry) {
         image.removeAttribute("src");
         await new Promise((next) => setTimeout(next, 180));
+        if (runToken !== startCollectionImageQueue.runToken || !image.isConnected) return resolve();
         return loadOne(image, false).then(resolve);
       }
       if (loaded) {
         try { await image.decode?.(); } catch {}
+        if (runToken !== startCollectionImageQueue.runToken || !image.isConnected) return resolve();
         state.loadedImageIds.add(String(image.dataset.imageId || ""));
         state.failedImageIds.delete(String(image.dataset.imageId || ""));
         image.classList.add("loaded");
@@ -1233,19 +1261,32 @@ function bindLifeEvents() {
     render();
   }));
   const search = content.querySelector("#lifeSearch");
-  search?.addEventListener("input", (event) => {
+  const results = content.querySelector("#lifeExpenseResults");
+  const updateSearch = (event) => {
     state.lifeSearch = event.target.value;
     clearTimeout(bindLifeEvents.searchTimer);
-    bindLifeEvents.searchTimer = setTimeout(render, 160);
-  });
+    if (event.isComposing) return;
+    bindLifeEvents.searchTimer = setTimeout(() => {
+      if (!results.isConnected) return;
+      results.innerHTML = lifeExpenseResults(lifeExpensePeriods().periodExpenses);
+      bindExpenseCards(results);
+      window.lucide?.createIcons?.({ root: results });
+    }, 160);
+  };
+  search?.addEventListener("input", updateSearch);
+  search?.addEventListener("compositionend", updateSearch);
   content.querySelectorAll("[data-life-category]").forEach((button) => button.addEventListener("click", () => {
     state.lifeCategory = button.dataset.lifeCategory;
     render();
   }));
-  content.querySelectorAll("[data-expense-id]").forEach((card) => {
+  bindExpenseCards(results);
+}
+
+function bindExpenseCards(results) {
+  results.querySelectorAll("[data-expense-id]").forEach((card) => {
     const open = () => {
       if (card.dataset.expenseSource === "collection") {
-        navigate("add", { editingId: card.dataset.expenseId.replace(/^collection-/, "") });
+        navigate("record-detail", { id: card.dataset.sourceId, kind: "collection" });
       } else {
         navigate("life-add", { editingId: card.dataset.expenseId });
       }
@@ -1262,14 +1303,20 @@ function bindSavingsEvents() {
   const estimateElement = content.querySelector("#savingsEstimate");
   const hintElement = content.querySelector("#savingsChangeHint");
   const currentData = savingsMonthData();
+  const previousActual = currentData.confirmed ? currentData.actual : null;
 
-  content.querySelectorAll("[data-savings-record-view]").forEach((button) => button.addEventListener("click", () => {
-    state.savingsRecordView = button.dataset.savingsRecordView === "log" ? "log" : "ledger";
-    render();
-  }));
+  const recordsPanel = content.querySelector(".savings-records");
+  recordsPanel?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-savings-record-view]");
+    if (!button || state.savingsRecordView === button.dataset.savingsRecordView) return;
+    state.savingsRecordView = button.dataset.savingsRecordView;
+    recordsPanel.innerHTML = savingsRecordsMarkup();
+    recordsPanel.querySelector('[aria-selected="true"]')?.focus({ preventScroll: true });
+    window.lucide?.createIcons?.({ root: recordsPanel });
+  });
 
   const inputNumber = (input) => {
-    if (!input || input.value.trim() === "") return null;
+    if (!input?.validity.valid || input.value === "") return null;
     const value = Number(input.value);
     return Number.isFinite(value) ? value : null;
   };
@@ -1279,12 +1326,17 @@ function bindSavingsEvents() {
     const estimate = salary == null ? null : salary - savingsExpenseTotal();
     if (estimateElement) estimateElement.textContent = savingsMoney(estimate);
     if (!hintElement || (currentData.confirmed && !state.savingsEditing)) return;
-    const actual = inputNumber(actualInput);
-    const delta = MiniProgramData.savingsActualDelta(currentData.actual, actual);
-    if (actual == null) {
-      hintElement.textContent = currentData.actual == null ? "未填写实际储蓄时，只保存测算，不改变当前存款。" : "清空后保存，将从当前存款中撤回原入账金额。";
+    if (!actualInput.validity.valid || actualInput.value && !MiniProgramData.isCentAmount(actualInput.value)) {
+      hintElement.textContent = "请填写有效的实际储蓄金额，最多保留两位小数。";
       hintElement.className = "savings-change-hint";
-    } else if (delta === 0 && currentData.actual != null) {
+      return;
+    }
+    const actual = inputNumber(actualInput);
+    const delta = MiniProgramData.savingsActualDelta(previousActual, actual);
+    if (actual == null) {
+      hintElement.textContent = previousActual == null ? "未填写实际储蓄时，只保存测算，不改变当前存款。" : "清空后保存，将从当前存款中撤回原入账金额。";
+      hintElement.className = "savings-change-hint";
+    } else if (delta === 0 && previousActual != null) {
       hintElement.textContent = "与已入账金额相同，当前存款不会变化。";
       hintElement.className = "savings-change-hint";
     } else {
@@ -1319,6 +1371,14 @@ function bindSavingsEvents() {
       return;
     }
 
+    if (!salaryInput.validity.valid) {
+      salaryInput.focus();
+      return showToast("请填写有效的工资金额，最多保留两位小数");
+    }
+    if (!actualInput.validity.valid) {
+      actualInput.focus();
+      return showToast("请填写有效的实际储蓄金额，最多保留两位小数");
+    }
     const salary = inputNumber(salaryInput);
     const actual = inputNumber(actualInput);
     if (salary == null || salary < 0) {
@@ -1326,13 +1386,18 @@ function bindSavingsEvents() {
       showToast("请先填写本月工资收入");
       return;
     }
+    if (!MiniProgramData.isCentAmount(salaryInput.value) || actual != null && !MiniProgramData.isCentAmount(actualInput.value)) {
+      return showToast("工资或储蓄金额超出可精确记录的范围");
+    }
 
     if (currentData.confirmed && MiniOperation.equal({ salary: currentData.salary, actual: currentData.actual ?? null, note: currentData.note || "" }, { salary, actual, note: String(noteInput?.value || "").trim().slice(0, 60) })) return showToast("内容没有变化");
     const previousSavings = structuredClone(state.savings);
-    const delta = MiniProgramData.savingsActualDelta(currentData.actual, actual);
+    const delta = MiniProgramData.savingsActualDelta(previousActual, actual);
     const wasConfirmed = Boolean(currentData.confirmed);
     const createdAt = new Date().toISOString();
     const balanceBefore = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
+    try { MiniProgramData.validateSavingsChange(balanceBefore, delta); }
+    catch (error) { return showToast(error.message); }
     const nextData = {
       salary,
       actual,
@@ -1368,11 +1433,11 @@ function bindSavingsEvents() {
       note: nextData.note,
       createdAt,
     });
-    state.savingsEditing = false;
     if (!await saveSavingsData(wasConfirmed ? "修改月度储蓄记录" : "确认月度储蓄记录")) {
       state.savings = previousSavings;
       return;
     }
+    state.savingsEditing = false;
     showToast(wasConfirmed ? "修改已保存并记录日志" : "本月记录已确认并锁定");
     render();
   });
@@ -1398,13 +1463,16 @@ function bindSavingsEvents() {
     const formData = new FormData(event.currentTarget);
     const nextBalance = Number(formData.get("balance"));
     if (!Number.isFinite(nextBalance) || nextBalance < 0) return showToast("请输入正确的存款金额");
+    if (!MiniProgramData.isCentAmount(formData.get("balance"))) return showToast("存款金额超出可精确记录的范围");
     const balanceBefore = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
-    if (nextBalance === balanceBefore) {
+    const delta = MiniProgramData.savingsActualDelta(balanceBefore, nextBalance);
+    try { MiniProgramData.validateSavingsChange(balanceBefore, delta); }
+    catch (error) { return showToast(error.message); }
+    if (!delta) {
       balanceDialog?.close();
       return showToast("金额没有变化");
     }
     const previousSavings = structuredClone(state.savings);
-    const delta = nextBalance - balanceBefore;
     const createdAt = new Date().toISOString();
     const note = String(formData.get("note") || "").trim().slice(0, 60);
     const id = `transaction-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -1489,25 +1557,67 @@ async function compressImage(file) {
   return resizeImage(file, secondSide, .56);
 }
 
-function updateFormImage(url, message = "") {
-  state.uploadImage = url;
-  const preview = content.querySelector("#imagePreview");
-  if (preview) preview.innerHTML = url ? `<img src="${escapeHtml(normalizeAssetUrl(url))}" alt="产品图预览" />` : `<b>＋</b><span>产品图</span>`;
-  const note = content.querySelector("#uploadNote");
-  if (note && message) note.textContent = message;
-}
-
-function updateLifeFormImage(url, message = "") {
-  state.lifeUploadImage = url;
-  const preview = content.querySelector("#lifeImagePreview");
-  if (preview) preview.innerHTML = url ? `<img src="${escapeHtml(normalizeAssetUrl(url))}" alt="支出图片预览" />` : `<b>＋</b><span>支出图</span>`;
-  const note = content.querySelector("#lifeUploadNote");
-  if (note && message) note.textContent = message;
+function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, label }) {
+  const picker = form.querySelector(fileId);
+  const preview = form.querySelector(previewId);
+  const note = form.querySelector(noteId);
+  let revision = 0;
+  let pending = false;
+  const update = (url, message) => {
+    form.elements.imageUrl.value = url;
+    preview.innerHTML = url ? `<img src="${escapeHtml(normalizeAssetUrl(url))}" alt="${label}预览" />` : `<b>＋</b><span>${label}</span>`;
+    note.textContent = message;
+  };
+  form.querySelector(chooseId).addEventListener("click", () => picker.click());
+  form.querySelector(clearId).addEventListener("click", () => {
+    revision++;
+    pending = false;
+    update("", "图片已移除，可重新上传。");
+  });
+  picker.addEventListener("change", async () => {
+    const file = picker.files[0];
+    picker.value = "";
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return showToast("请选择 JPG、PNG 或 WebP 图片");
+    const request = ++revision;
+    const isCurrent = () => form.isConnected && request === revision;
+    pending = true;
+    note.textContent = "正在压缩图片…";
+    try {
+      const image = await compressImage(file);
+      if (!isCurrent()) return;
+      update(image, `已从 ${formatFileSize(file.size)} 压缩至 ${formatFileSize(dataUrlByteSize(image))}，保存后写入当前设备。`);
+      showToast("图片压缩完成");
+    } catch (error) {
+      if (isCurrent()) {
+        note.textContent = error.message || "图片处理失败";
+        showToast(note.textContent);
+      }
+    } finally {
+      if (isCurrent()) pending = false;
+    }
+  });
+  return () => pending;
 }
 
 function bindAddEvents() {
   const form = content.querySelector("#collectionForm");
   if (!form) return;
+  const imagePending = bindFormImage(form, { fileId: "#imageFile", previewId: "#imagePreview", noteId: "#uploadNote", chooseId: "#chooseImage", clearId: "#clearImage", label: "产品图" });
+  const editing = state.records.find((record) => String(record.id) === String(state.editingId));
+  const expectedField = form.querySelector("#expectedField");
+  const plans = {
+    payment: { ...MiniInvestment.schedule(editing, "payment"), mode: "" },
+    arrival: { ...MiniInvestment.schedule(editing, "arrival"), mode: "" },
+  };
+  const savePlan = () => {
+    const mode = form.elements.expectedMode.value;
+    plans[form.elements.preorderStage.value] = {
+      date: mode === "date" ? form.elements.expectedDate.value : "",
+      quarter: mode === "quarter" ? form.elements.expectedQuarter.value : "",
+      mode,
+    };
+  };
   content.querySelectorAll("[data-quick-category]").forEach((button) => button.addEventListener("click", () => {
     form.elements.category.value = button.dataset.quickCategory;
     content.querySelectorAll("[data-quick-category]").forEach((item) => item.classList.toggle("active", item === button));
@@ -1531,7 +1641,6 @@ function bindAddEvents() {
     const paidInput = form.elements.paid;
     const stageField = content.querySelector("#preorderStageField");
     const paidField = content.querySelector("#preorderPaidField");
-    const expectedField = content.querySelector("#expectedField");
     const dateRow = content.querySelector("#preorderDateRow");
     const priceToggle = content.querySelector("#togglePricePending");
     if (stageField) stageField.hidden = !isPreorder;
@@ -1549,7 +1658,6 @@ function bindAddEvents() {
       priceInput.placeholder = pricePending ? "待定" : "0";
     }
     if (paidInput) {
-      const editing = state.records.find((record) => String(record.id) === String(state.editingId));
       const lockPaid = Boolean(editing) || (isPreorder && stage === "arrival" && !pricePending);
       if (editing) paidInput.value = paidAmount(editing);
       else if (lockPaid) paidInput.value = priceInput?.value || "0";
@@ -1577,8 +1685,17 @@ function bindAddEvents() {
     syncPreorderControls();
   }));
   content.querySelectorAll("[data-preorder-stage]").forEach((button) => button.addEventListener("click", () => {
-    form.elements.preorderStage.value = button.dataset.preorderStage;
+    const stage = button.dataset.preorderStage;
+    if (form.elements.preorderStage.value === stage) return;
+    savePlan();
+    const plan = plans[stage];
+    form.elements.preorderStage.value = stage;
+    form.elements.expectedMode.value = plan.mode || (plan.quarter ? "quarter" : "date");
+    form.elements.expectedDate.value = plan.date;
+    form.elements.expectedQuarter.value = plan.quarter;
+    window.WanwuAntDatePicker?.unmountAll(expectedField);
     syncPreorderControls();
+    window.WanwuAntDatePicker?.mountAll(expectedField);
   }));
   content.querySelector("#togglePricePending")?.addEventListener("click", () => {
     if (form.elements.status.value !== "预定中") return;
@@ -1620,30 +1737,15 @@ function bindAddEvents() {
     syncPreorderControls();
   }));
   syncPreorderControls();
-  content.querySelector("#chooseImage")?.addEventListener("click", () => content.querySelector("#imageFile")?.click());
-  content.querySelector("#imageFile")?.addEventListener("change", async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return showToast("请选择 JPG、PNG 或 WebP 图片");
-    const note = content.querySelector("#uploadNote");
-    if (note) note.textContent = "正在压缩图片…";
-    try {
-      const dataUrl = await compressImage(file);
-      updateFormImage(dataUrl, `已从 ${formatFileSize(file.size)} 压缩至 ${formatFileSize(dataUrlByteSize(dataUrl))}，保存后写入当前设备。`);
-      showToast("图片压缩完成");
-    } catch (error) { showToast(error.message || "图片处理失败"); }
-  });
-  content.querySelector("#clearImage")?.addEventListener("click", () => {
-    updateFormImage("", "产品图片已移除，可重新上传。");
-  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (imagePending()) return showToast("图片还在压缩，请稍后保存");
     const data = new FormData(form);
     const name = String(data.get("name") || "").trim();
     const series = String(data.get("series") || "").trim();
     if (!name || !series) return showToast("请填写藏品名称和厂牌 / 系列");
     const existing = state.records.find((record) => String(record.id) === String(state.editingId));
+    if (state.editingId && !existing) return showToast("找不到要修改的藏品，请返回列表重试");
     const status = String(data.get("status") || "已入库");
     const isPreorder = status === "预定中";
     const pricePending = isPreorder && data.get("pricePending") === "true";
@@ -1658,6 +1760,7 @@ function bindAddEvents() {
     const expectedMode = isPreorder && data.get("expectedMode") === "quarter" ? "quarter" : "date";
     const expectedDate = isPreorder && expectedMode === "date" ? String(data.get("expectedDate") || "") : "";
     const expectedQuarter = isPreorder && expectedMode === "quarter" ? String(data.get("expectedQuarter") || "") : "";
+    if (isPreorder) savePlan();
     const saleAmount = Math.max(0, Number(data.get("soldPrice") || 0));
     if (status === "已卖出" && !String(data.get("soldPrice") || "").trim()) return showToast("请填写卖出价格");
     if (!pricePending && isPreorder && paid > Number(price || 0)) return showToast("已支付金额不能高于总价");
@@ -1669,7 +1772,7 @@ function bindAddEvents() {
       series,
       status,
       preorderStage: stage,
-      quantity: Math.max(1, Math.floor(Number(data.get("quantity") || 1))),
+      quantity: Number(data.get("quantity") || 1),
       price,
       pricePending,
       paid,
@@ -1678,27 +1781,37 @@ function bindAddEvents() {
       expectedMode: isPreorder ? expectedMode : "",
       expectedDate,
       expectedQuarter,
-      dueDate: stage === "payment" ? (expectedMode === "date" ? expectedDate : "") : existing?.dueDate || "",
-      dueQuarter: stage === "payment" ? (expectedMode === "quarter" ? expectedQuarter : "") : existing?.dueQuarter || "",
-      arrivalDate: stage === "arrival" ? (expectedMode === "date" ? expectedDate : "") : existing?.arrivalDate || "",
-      arrivalQuarter: stage === "arrival" ? (expectedMode === "quarter" ? expectedQuarter : "") : existing?.arrivalQuarter || "",
+      dueDate: plans.payment.date,
+      dueQuarter: plans.payment.quarter,
+      arrivalDate: plans.arrival.date,
+      arrivalQuarter: plans.arrival.quarter,
       note: String(data.get("note") || "").trim(),
-      imageUrl: state.uploadImage || "",
+      imageUrl: String(data.get("imageUrl") || ""),
       catalogId: existing?.catalogId || "",
-      updatedAt: new Date().toISOString(),
     };
     let prepared;
+    let correctPurchasePrice;
     try {
       if (!MiniInvestment.dateValue(next.date) || next.date > todayValue()) throw new Error("购买日期请选择今天或之前的有效日期");
-      prepared = MiniInvestment.prepareRecord(next, existing);
+      const newTotal = MiniInvestment.totalCents(next);
+      correctPurchasePrice = status === "已入库" && MiniInvestment.canCorrectPurchasePrice(existing) && newTotal != null && newTotal !== MiniInvestment.totalCents(existing);
+      prepared = MiniInvestment.prepareRecord(next, existing, todayValue(), { correctPurchasePrice });
+      if (correctPurchasePrice && !window.confirm(`将原购买金额从 ¥${formatMoney(MiniInvestment.paidCents(existing) / 100)} 更正为 ¥${formatMoney(newTotal / 100)}？这会更新原付款及关联账目。`)) return;
     } catch (error) { return showToast(error.message); }
-    const categoryResult = ensureCollectionCategory(prepared.category);
+    const categoryResult = MiniProgramData.ensureCategoryConfig(state.collectionCategories, prepared.category);
     prepared.category = categoryResult.name || "高达模型";
+    if (existing && MiniOperation.equal(MiniOperation.collection(existing), MiniOperation.collection(prepared))) return showToast("内容没有变化");
+    prepared.updatedAt = new Date().toISOString();
+    state.collectionCategories = categoryResult.categories;
     const previousRecords = state.records;
     state.records = existing ? state.records.map((record) => String(record.id) === String(existing.id) ? prepared : record) : [prepared, ...state.records];
-    if (!await saveRecords(existing ? "修改收藏" : "新增收藏")) { state.records = previousRecords; return; }
+    if (!await saveRecords(existing ? "修改收藏" : "新增收藏", { correctPurchasePrice })) { state.records = previousRecords; return; }
+    if (existing && getRecordImage(existing) !== getRecordImage(prepared)) {
+      const id = String(existing.id);
+      state.loadedImageIds.delete(id);
+      state.failedImageIds.delete(id);
+    }
     state.editingId = "";
-    state.uploadImage = "";
     showToast(categoryResult.added
       ? `${existing ? "收藏已更新" : "收藏已保存"}，已创建分类「${categoryResult.name}」`
       : existing ? "收藏已更新" : "收藏已保存");
@@ -1712,7 +1825,6 @@ function bindAddEvents() {
     state.records = state.records.filter((record) => String(record.id) !== String(existing.id));
     if (!await saveRecords("删除收藏")) { state.records = previousRecords; return; }
     state.editingId = "";
-    state.uploadImage = "";
     showToast("收藏已删除");
     navigate(state.addReturnRoute === "life" ? "life" : "collection");
   });
@@ -1721,29 +1833,14 @@ function bindAddEvents() {
 function bindLifeAddEvents() {
   const form = content.querySelector("#lifeExpenseForm");
   if (!form) return;
+  const imagePending = bindFormImage(form, { fileId: "#lifeImageFile", previewId: "#lifeImagePreview", noteId: "#lifeUploadNote", chooseId: "#chooseLifeImage", clearId: "#clearLifeImage", label: "支出图" });
   content.querySelectorAll("[data-life-pick]").forEach((button) => button.addEventListener("click", () => {
     form.elements.category.value = button.dataset.lifePick;
     content.querySelectorAll("[data-life-pick]").forEach((item) => item.classList.toggle("active", item === button));
   }));
-  content.querySelector("#chooseLifeImage")?.addEventListener("click", () => content.querySelector("#lifeImageFile")?.click());
-  content.querySelector("#clearLifeImage")?.addEventListener("click", () => {
-    updateLifeFormImage("", "图片已移除。原图限制 5MB，上传时自动压缩。");
-  });
-  content.querySelector("#lifeImageFile")?.addEventListener("change", async (event) => {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return showToast("请选择 JPG、PNG 或 WebP 图片");
-    const note = content.querySelector("#lifeUploadNote");
-    if (note) note.textContent = "正在压缩图片…";
-    try {
-      const dataUrl = await compressImage(file);
-      updateLifeFormImage(dataUrl, `已从 ${formatFileSize(file.size)} 压缩至 ${formatFileSize(dataUrlByteSize(dataUrl))}，保存后写入当前设备。`);
-      showToast("图片压缩完成");
-    } catch (error) { showToast(error.message || "图片处理失败"); }
-  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (imagePending()) return showToast("图片还在压缩，请稍后保存");
     const data = new FormData(form);
     const name = String(data.get("name") || "").trim();
     const category = String(data.get("category") || "").trim();
@@ -1751,24 +1848,30 @@ function bindLifeAddEvents() {
     if (!name) return showToast("请填写支出名称");
     if (!LIFE_EXPENSE_CATEGORIES.includes(category)) return showToast("请选择支出分类");
     if (!Number.isFinite(amount) || amount <= 0) return showToast("请填写正确的支出金额");
+    const date = MiniInvestment.dateValue(data.get("date"));
+    if (!date) return showToast("请选择有效的支出日期");
     const existing = state.lifeRecords.find((record) => String(record.id) === String(state.editingExpenseId));
+    const amountCents = MiniProgramData.currencyCents(amount);
+    if (!Number.isSafeInteger(amountCents) || (amountCents > MiniOperation.MAX_NEW_EXPENSE_CENTS && amount !== Number(existing?.amount))) {
+      return showToast("支出金额超出可记录范围");
+    }
     const next = {
       ...(existing || {}),
       id: existing?.id || (crypto.randomUUID?.() || `expense-${Date.now()}`),
       name,
       category,
       amount,
-      date: String(data.get("date") || todayValue()),
+      date,
       note: String(data.get("note") || "").trim(),
-      imageUrl: state.lifeUploadImage || "",
-      updatedAt: new Date().toISOString(),
+      imageUrl: String(data.get("imageUrl") || ""),
     };
+    if (existing && MiniOperation.equal(MiniOperation.life(existing), MiniOperation.life(next))) return showToast("内容没有变化");
+    next.updatedAt = new Date().toISOString();
     if (existing) state.lifeRecords = state.lifeRecords.map((record) => String(record.id) === String(existing.id) ? next : record);
     else state.lifeRecords.unshift(next);
     if (!await saveLifeRecords(existing ? "修改生活支出" : "新增生活支出")) return;
     state.lifeYear = Number(next.date.slice(0, 4)) || state.lifeYear;
     state.editingExpenseId = "";
-    state.lifeUploadImage = "";
     showToast(existing ? "支出已更新" : "支出已保存");
     navigate("life");
   });
@@ -1778,7 +1881,6 @@ function bindLifeAddEvents() {
     state.lifeRecords = state.lifeRecords.filter((record) => String(record.id) !== String(existing.id));
     if (!await saveLifeRecords("删除生活支出")) return;
     state.editingExpenseId = "";
-    state.lifeUploadImage = "";
     showToast("支出已删除");
     navigate("life");
   });
@@ -1794,14 +1896,16 @@ function isValidImportedExpense(record) {
     && record.id
     && record.name
     && LIFE_EXPENSE_CATEGORIES.includes(record.category)
-    && record.date
-    && Number.isFinite(Number(record.amount))
+    && MiniInvestment.dateValue(record.date)
+    && MiniProgramData.isCentAmount(record.amount)
+    && Number(record.amount) > 0
   );
 }
 
 async function persistAllData(records, lifeRecords, reason, collectionCategories = state.collectionCategories, savings = state.savings, options = {}) {
   const mode = reason === '合并导入' ? 'import' : reason === '恢复上版' ? 'restore' : reason === '清空测试数据' ? 'clear' : undefined;
-  return persistBusiness({ records: structuredClone(records), lifeRecords: structuredClone(lifeRecords), collectionCategories: structuredClone(collectionCategories), savings: structuredClone(savings) }, reason, { mode, ...options });
+  const canonicalRecords = MiniProgramData.canonicalizeRecordCategories(records, collectionCategories);
+  return persistBusiness({ records: structuredClone(canonicalRecords), lifeRecords: structuredClone(lifeRecords), collectionCategories: structuredClone(collectionCategories), savings: structuredClone(savings) }, reason, { mode, ...options });
 }
 
 function importedCategoryConfig(archive, records) {
@@ -1820,15 +1924,33 @@ async function importBackupFile(file) {
   if (file.size > 100 * 1024 * 1024) return showToast("备份文件不能超过 100MB");
   try {
     const archive = JSON.parse(await file.text());
-    const importedEvents = MiniOperation.validateEvents(archive.operationLogs || MiniOperation.legacy({ records: archive.records || [], savings: archive.savings || {} }));
-    const importedRecords = Array.isArray(archive) ? archive : archive?.records || (Array.isArray(archive.operationLogs) ? structuredClone(state.records) : null);
+    const revision = operationStore.revision;
+    const rawRecords = Array.isArray(archive) ? archive : archive?.records || (Array.isArray(archive?.operationLogs) ? [] : null);
+    if (!Array.isArray(rawRecords)) throw new Error("invalid records");
+    MiniProgramData.validateSavingsAmounts(archive.savings);
+    const importedEvents = MiniOperation.validateEvents(archive.operationLogs ?? MiniOperation.legacy({ records: rawRecords, savings: archive.savings || {} }));
+    const importedRecords = rawRecords.map(repairBackupRecord);
     const hasLifeRecords = !Array.isArray(archive) && Object.prototype.hasOwnProperty.call(archive || {}, "lifeRecords");
     const hasSavings = !Array.isArray(archive) && Object.prototype.hasOwnProperty.call(archive || {}, "savings");
     const importedLifeRecords = hasLifeRecords ? archive.lifeRecords : state.lifeRecords;
-    const importedSavings = hasSavings ? MiniProgramData.normalizeSavingsData(archive.savings) : structuredClone(state.savings);
-    if (!Array.isArray(importedRecords) || !importedRecords.every(isValidImportedRecord)) throw new Error("invalid records");
-    if (!Array.isArray(importedLifeRecords) || !importedLifeRecords.every(isValidImportedExpense)) throw new Error("invalid expenses");
-    const collectionMerge = MiniProgramData.mergeRecords(state.records, importedRecords, "collection");
+    const savingsMerge = hasSavings ? MiniProgramData.mergeSavingsData(state.savings, archive.savings) : null;
+    if (!importedRecords.every(isValidImportedRecord)) throw new Error("invalid records");
+    if (hasLifeRecords && (!Array.isArray(importedLifeRecords) || !importedLifeRecords.every(isValidImportedExpense))) {
+      return showToast("导入失败：生活支出须使用有效日期和大于零的金额（最多两位小数）");
+    }
+    const beforeArchive = await buildDataArchive();
+    if (operationStore.revision !== revision) return showToast("本机数据已变化，请重新导入并确认");
+    const localById = new Map(state.records.map(record => [String(record.id), record]));
+    const conflictingIds = new Set();
+    for (const record of importedRecords) {
+      const key = String(record.id);
+      const local = localById.get(key);
+      if (local && !(local.fieldUpdatedAt && record.fieldUpdatedAt)
+        && !MiniOperation.equal(MiniOperation.collection(local), MiniOperation.collection(record))) conflictingIds.add(key);
+    }
+    const localRecords = MiniProgramData.recoverCollectionEditTimes(state.records, beforeArchive.operationLogs, conflictingIds);
+    const backupRecords = MiniProgramData.recoverCollectionEditTimes(importedRecords, importedEvents, conflictingIds);
+    const collectionMerge = MiniProgramData.mergeRecords(localRecords, backupRecords, "collection", !(archive.version >= 5));
     const lifeMerge = hasLifeRecords
       ? MiniProgramData.mergeRecords(state.lifeRecords, importedLifeRecords, "life")
       : { records: structuredClone(state.lifeRecords), added: 0, updated: 0, duplicates: 0 };
@@ -1839,39 +1961,18 @@ async function importBackupFile(file) {
       DEFAULT_COLLECTION_CATEGORIES,
     );
     const addedCategories = Math.max(0, categoryMerge.length - state.collectionCategories.length);
-    const message = `将以合并方式导入，不会清空本机数据。\n\n收藏：新增 ${collectionMerge.added} 条、更新 ${collectionMerge.updated} 条、跳过重复 ${collectionMerge.duplicates} 条\n生活支出：新增 ${lifeMerge.added} 笔、更新 ${lifeMerge.updated} 笔、跳过重复 ${lifeMerge.duplicates} 笔\n储蓄：${hasSavings ? `使用备份中的 ${Object.keys(importedSavings.months).length} 个月记录` : "保留本机数据"}\n分类标签：新增 ${addedCategories} 个\n\n导入前会自动备份，确认继续吗？`;
+    let savingsPreview = "保留本机数据";
+    if (savingsMerge?.usedBackupLedger) savingsPreview = `导入完整储蓄账本，共 ${savingsMerge.changedMonths} 个月`;
+    else if (savingsMerge?.changedMonths) savingsPreview = `合并 ${savingsMerge.changedMonths} 个月，保留本机其他月份、期初存款与手动调整`;
+    const message = `将以合并方式导入。\n\n收藏：新增 ${collectionMerge.added} 条、更新 ${collectionMerge.updated} 条、跳过重复 ${collectionMerge.duplicates} 条\n生活支出：新增 ${lifeMerge.added} 笔、更新 ${lifeMerge.updated} 笔、跳过重复 ${lifeMerge.duplicates} 笔\n储蓄：${savingsPreview}\n分类标签：新增 ${addedCategories} 个\n\n导入前会自动备份，确认继续吗？`;
     if (!window.confirm(message)) return;
 
-    const beforeArchive = await buildDataArchive();
+    if (operationStore.revision !== revision) return showToast("本机数据已变化，请重新导入并确认");
     const stamp = new Date().toISOString().replaceAll(":", "-").slice(0, 19);
     downloadArchive(beforeArchive, `hangar07-auto-backup-before-import-${stamp}.json`);
-    if (!backupAllData("导入前自动备份")) {
-      showToast("本机备份空间不足，已取消导入");
-      return;
-    }
-
-    const previousRecords = structuredClone(state.records);
-    const previousLifeRecords = structuredClone(state.lifeRecords);
-    const previousCategories = structuredClone(state.collectionCategories);
-    const previousSavings = structuredClone(state.savings);
-    try {
-      state.records = collectionMerge.records.map(MiniInvestment.normalizeRecord);
-      state.lifeRecords = lifeMerge.records;
-      state.collectionCategories = categoryMerge;
-      state.savings = importedSavings;
-      state.loadedImageIds.clear();
-      state.failedImageIds.clear();
-      await persistAllData(state.records, state.lifeRecords, "合并导入", state.collectionCategories, state.savings, { importedEvents, importedAssets: archive.operationAssets || [] });
-      addCollectionBackup("合并导入");
-      backupAllData("合并导入");
-    } catch (error) {
-      state.records = previousRecords;
-      state.lifeRecords = previousLifeRecords;
-      state.collectionCategories = previousCategories;
-      state.savings = previousSavings;
-      applyBusinessSnapshot(operationStore.snapshot);
-      throw error;
-    }
+    await persistAllData(collectionMerge.records.map(MiniInvestment.normalizeRecord), lifeMerge.records, "合并导入", categoryMerge, savingsMerge?.savings ?? state.savings, { importedEvents, importedAssets: archive.operationAssets || [] });
+    state.loadedImageIds.clear();
+    state.failedImageIds.clear();
 
     const collectionYears = state.records.map(yearOf).filter(Number.isFinite);
     state.selectedYear = collectionYears.length ? "all" : new Date().getFullYear();
@@ -1880,12 +1981,11 @@ async function importBackupFile(file) {
     showToast(`合并完成：新增 ${collectionMerge.added} 条收藏，跳过 ${collectionMerge.duplicates} 条重复`);
     render();
   } catch (error) {
-    showToast("导入失败：请选择“玩物不丧志”导出的 JSON 备份文件");
+    showToast(["STALE_REVISION", "MERGE_PAYMENT_CONFLICT", "INVALID_SAVINGS_AMOUNT"].includes(error.code) ? error.message : "导入失败：请选择“玩物不丧志”导出的 JSON 备份文件");
   }
 }
 
 async function copyBackupToClipboard() {
-  backupAllData("复制备份");
   const contentText = JSON.stringify(await buildDataArchive(), null, 2);
   try {
     await navigator.clipboard.writeText(contentText);
@@ -1903,68 +2003,168 @@ async function copyBackupToClipboard() {
   showToast(`已复制完整数据，包含 ${Object.keys(state.savings.months).length} 个月储蓄记录`);
 }
 
-function findPreviousDataSnapshot() {
+async function recoverLegacyBackupImages(snapshot, createdAt) {
+  if (!Number.isFinite(Date.parse(createdAt))) return snapshot;
+  const { operationLogs, operationAssets } = await operationStore.all();
+  const assets = new Map(operationAssets.map(asset => [asset.id, asset.src]));
+  const events = new Map();
+  operationLogs.filter(event => event.occurredAt && event.entityId).sort((a, b) => a.occurredAt.localeCompare(b.occurredAt) || (a.sequence || 0) - (b.sequence || 0)).forEach(event => {
+    const key = `${event.module}:${event.entityId}`;
+    if (!events.has(key)) events.set(key, []);
+    events.get(key).push(event);
+  });
+  for (const [list, module, field] of [[snapshot.records, "collection", "封面"], [snapshot.lifeRecords, "life", "图片"]]) {
+    for (const row of list) {
+      if (row.imageUrl) continue;
+      const related = events.get(`${module}:${row.id}`) || [];
+      const last = related.findLast(event => event.occurredAt <= createdAt && event.after && Object.hasOwn(event.after, field));
+      const next = related.find(event => event.occurredAt >= createdAt && event.before && Object.hasOwn(event.before, field));
+      const image = last ? last.after?.[field] : next?.before[field];
+      if (image?.assetId && assets.has(image.assetId)) row.imageUrl = assets.get(image.assetId);
+    }
+  }
+  return snapshot;
+}
+
+function legacyBackupVersions() {
+  const versions = [];
   const currentPayload = JSON.stringify(buildLightSnapshot());
-  for (const backup of getFullBackups()) {
+  for (const backup of getLegacyFullBackups()) {
     if (!backup?.payload || backup.payload === currentPayload) continue;
     const snapshot = safeParse(backup.payload, null);
-    if (snapshot && Array.isArray(snapshot.records) && Array.isArray(snapshot.lifeRecords)) return snapshot;
+    if (snapshot && Array.isArray(snapshot.records) && Array.isArray(snapshot.lifeRecords)) {
+      versions.push({ createdAt: backup.createdAt, snapshot, legacy: true });
+    }
   }
   const currentRecordsPayload = JSON.stringify(imageLightRecords(state.records));
+  const retained = { lifeRecords: state.lifeRecords, collectionCategories: state.collectionCategories, savings: state.savings };
   for (const backup of getCollectionBackups()) {
     if (!backup?.payload || backup.payload === currentRecordsPayload) continue;
     const records = safeParse(backup.payload, null);
-    if (Array.isArray(records)) return { records, lifeRecords: structuredClone(state.lifeRecords), collectionCategories: structuredClone(state.collectionCategories), savings: structuredClone(state.savings) };
+    if (Array.isArray(records)) {
+      versions.push({
+        createdAt: backup.createdAt, legacy: true, collectionOnly: true,
+        snapshot: { ...retained, records },
+      });
+    }
   }
-  return null;
+  return versions;
 }
 
-async function restorePreviousData() {
-  const snapshot = findPreviousDataSnapshot();
-  if (!snapshot) return showToast("暂时没有可以恢复的历史版本");
-  if (!snapshot.records.every(isValidImportedRecord) || !snapshot.lifeRecords.every(isValidImportedExpense)) {
-    return showToast("历史版本校验失败，无法恢复");
+async function readBackupVersion(entry) {
+  const saved = await operationStore.getState(entry.id);
+  if (!saved?.snapshot || MiniOperation.equal(saved.snapshot, operationStore.snapshot)) return null;
+  return { ...entry, snapshot: saved.snapshot };
+}
+
+async function findPreviousDataSnapshot() {
+  for (const entry of operationStore.backups) {
+    const version = await readBackupVersion(entry);
+    if (version) return version;
   }
-  if (!window.confirm(`恢复上一个版本吗？将恢复为 ${snapshot.records.length} 条收藏和 ${snapshot.lifeRecords.length} 笔生活支出，当前版本会继续保留。`)) return;
-  if (!backupAllData("恢复上版前自动备份")) return showToast("本机备份空间不足，已取消恢复");
-  const previousRecords = structuredClone(state.records);
-  const previousLifeRecords = structuredClone(state.lifeRecords);
-  const previousCategories = structuredClone(state.collectionCategories);
-  const previousSavings = structuredClone(state.savings);
+  return legacyBackupVersions()[0] || null;
+}
+
+async function openBackupHistory() {
+  if (content.querySelector("#backupHistoryDialog")) return;
   try {
-    state.records = structuredClone(snapshot.records).map(MiniInvestment.normalizeRecord);
-    state.lifeRecords = structuredClone(snapshot.lifeRecords);
-    state.collectionCategories = MiniProgramData.normalizeCategoryConfig(snapshot.collectionCategories, state.records, DEFAULT_COLLECTION_CATEGORIES);
-    state.savings = MiniProgramData.normalizeSavingsData(snapshot.savings || state.savings);
-    await persistAllData(state.records, state.lifeRecords, "恢复上版", state.collectionCategories, state.savings, { note: "通过资料保险箱恢复最近历史版本" });
-    addCollectionBackup("恢复上版");
-    backupAllData("恢复上版");
+    const revision = operationStore.revision;
+    const modern = await Promise.all(operationStore.backups.map(readBackupVersion));
+    if (state.route !== "profile" || revision !== operationStore.revision || content.querySelector("#backupHistoryDialog")) return;
+    const versions = [...modern.filter(Boolean), ...legacyBackupVersions()];
+    if (!versions.length) return showToast("暂时没有可以恢复的历史版本");
+    const options = versions.map(({ createdAt, snapshot, collectionOnly }, index) => {
+      const time = Date.parse(createdAt);
+      const date = Number.isFinite(time) ? new Date(time).toLocaleString("zh-CN", { hour12: false }) : "时间未知";
+      const description = collectionOnly ? `仅收藏 · ${snapshot.records.length} 条` : `${snapshot.records.length} 条收藏 · ${snapshot.lifeRecords.length} 笔支出 · ${Object.keys(snapshot.savings?.months || {}).length} 个月储蓄`;
+      return `<option value="${index}">${escapeHtml(date)} · ${description}</option>`;
+    });
+    const dialog = document.createElement("dialog");
+    dialog.className = "savings-dialog backup-history-dialog";
+    dialog.id = "backupHistoryDialog";
+    dialog.setAttribute("aria-labelledby", "backupHistoryTitle");
+    dialog.innerHTML = `<form method="dialog"><h2 id="backupHistoryTitle">历史版本</h2><label>选择版本<select name="version">${options.join("")}</select></label><div><button type="submit" value="cancel">取消</button><button type="submit" value="restore">恢复所选版本</button></div></form>`;
+    dialog.querySelector("form").addEventListener("submit", event => {
+      if (event.submitter?.value === "cancel") return;
+      event.preventDefault();
+      const selected = versions[Number(event.currentTarget.elements.version.value)];
+      dialog.close();
+      if (selected) restorePreviousData(selected, revision);
+    });
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+    content.append(dialog);
+    dialog.showModal();
+  } catch {
+    showToast("历史版本读取失败，请重试");
+  }
+}
+
+async function restorePreviousData(selected = null, revision = operationStore.revision) {
+  try {
+    const version = selected || await findPreviousDataSnapshot();
+    if (operationStore.revision !== revision) return showToast("本机数据已变化，请重新选择恢复");
+    if (!version) return showToast("暂时没有可以恢复的历史版本");
+    const snapshot = version.legacy ? structuredClone(version.snapshot) : version.snapshot;
+    if (version.legacy) {
+      await recoverLegacyBackupImages(version.collectionOnly ? { ...snapshot, lifeRecords: [] } : snapshot, version.createdAt);
+    }
+    if (operationStore.revision !== revision) return showToast("本机数据已变化，请重新选择恢复");
+    const records = snapshot.records.map(repairBackupRecord);
+    if (!records.every(isValidImportedRecord) || !snapshot.lifeRecords.every(isValidImportedExpense)) {
+      return showToast("历史版本校验失败，无法恢复");
+    }
+    const scope = version.collectionOnly ? `${records.length} 条收藏` : `${records.length} 条收藏、${snapshot.lifeRecords.length} 笔生活支出和该版本的储蓄记录`;
+    if (!window.confirm(`恢复${selected ? "所选" : "上一个"}版本吗？将恢复 ${scope}，当前版本会继续保留。`)) return;
+    const categories = MiniProgramData.normalizeCategoryConfig(snapshot.collectionCategories, records, DEFAULT_COLLECTION_CATEGORIES);
+    MiniProgramData.validateSavingsAmounts(snapshot.savings || state.savings);
+    const savings = MiniProgramData.normalizeSavingsData(snapshot.savings || state.savings);
+    await persistAllData(records.map(MiniInvestment.normalizeRecord), snapshot.lifeRecords, "恢复上版", categories, savings, { restoreBackupId: version.id, note: selected ? "通过资料保险箱恢复所选历史版本" : "通过资料保险箱恢复最近历史版本" });
+    state.loadedImageIds.clear();
+    state.failedImageIds.clear();
     const collectionYears = state.records.map(yearOf).filter(Number.isFinite);
     state.selectedYear = collectionYears.length ? "all" : new Date().getFullYear();
     const lifeYears = state.lifeRecords.map((record) => Number(String(record.date || "").slice(0, 4))).filter(Number.isFinite);
     state.lifeYear = lifeYears.length ? "all" : new Date().getFullYear();
     showToast(`已恢复上版：${state.records.length} 条收藏、${state.lifeRecords.length} 笔支出`);
     render();
-  } catch {
-    state.records = previousRecords;
-    state.lifeRecords = previousLifeRecords;
-    state.collectionCategories = previousCategories;
-    state.savings = previousSavings;
-    applyBusinessSnapshot(operationStore.snapshot);
-    showToast("恢复失败，当前数据未改变");
+  } catch (error) {
+    showToast(error.code === "INVALID_SAVINGS_AMOUNT" ? error.message : "恢复失败，当前数据未改变");
   }
 }
 
 function bindProfileEvents() {
+  const avatarFile = content.querySelector("#profileAvatarFile");
+  const avatarButton = content.querySelector("#changeAvatar");
+  avatarButton.addEventListener("click", () => avatarFile.click());
+  avatarFile.addEventListener("change", async () => {
+    const file = avatarFile.files[0];
+    avatarFile.value = "";
+    if (!file) return;
+    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) return showToast("请选择 JPG、PNG 或 WebP 图片");
+    avatarButton.disabled = true;
+    try {
+      const image = await resizeImage(file, 256, .8);
+      await operationStore.saveAvatar(image);
+      state.profileAvatar = image;
+      if (state.route === "profile") render();
+      showToast("头像已更新");
+    } catch (error) {
+      showToast(error.message || "头像更新失败");
+    } finally {
+      avatarButton.disabled = false;
+    }
+  });
   content.querySelector("#toggleSavingsPrivacy")?.addEventListener("click", () => {
     state.savingsBalanceHidden = !state.savingsBalanceHidden;
     localStorage.setItem(SAVINGS_PRIVACY_KEY, String(state.savingsBalanceHidden));
     render();
   });
   content.querySelector("#exportBackup")?.addEventListener("click", async () => {
-    backupAllData("手动导出");
-    downloadArchive(await buildDataArchive(), `hangar07-backup-${todayValue()}.json`);
-    showToast(`已导出完整数据，包含 ${Object.keys(state.savings.months).length} 个月储蓄记录`);
+    try {
+      const archive = await buildDataArchive();
+      downloadArchive(archive, `hangar07-backup-${todayValue()}.json`);
+      showToast(`已导出完整数据，包含 ${Object.keys(archive.savings.months).length} 个月储蓄记录`);
+    } catch { showToast("导出失败，请重试"); }
   });
   content.querySelector("#copyBackup")?.addEventListener("click", async () => {
     try { await copyBackupToClipboard(); } catch { showToast("复制失败，请改用导出数据"); }
@@ -1976,7 +2176,8 @@ function bindProfileEvents() {
     importInput.value = "";
     if (file) await importBackupFile(file);
   });
-  content.querySelector("#restorePrevious")?.addEventListener("click", restorePreviousData);
+  content.querySelector("#restorePrevious")?.addEventListener("click", () => restorePreviousData());
+  content.querySelector("#backupHistory")?.addEventListener("click", openBackupHistory);
   content.querySelector("#reloadCollectionImages")?.addEventListener("click", () => {
     if (!state.failedImageIds.size) return showToast("当前没有加载失败的收藏图片");
     startCollectionImageQueue.runToken += 1;
@@ -1988,16 +2189,9 @@ function bindProfileEvents() {
   content.querySelector("#clearTestData")?.addEventListener("click", async () => {
     if (!state.records.length && !state.lifeRecords.length) return showToast("当前没有可清空的测试数据");
     if (!window.confirm("确定清空当前设备的全部收藏与生活记账吗？清空前会自动保存本机备份，储蓄记录继续保留。")) return;
-    if (!backupAllData("清空测试数据前自动备份")) return showToast("本机备份空间不足，已取消清空");
-    const previousRecords = state.records;
-    const previousLifeRecords = state.lifeRecords;
-    const previousCategories = state.collectionCategories;
     const categories = DEFAULT_COLLECTION_CATEGORIES.map((name) => ({ name, hidden: false }));
     try {
       await persistAllData([], [], "清空测试数据", categories, state.savings);
-      state.records = [];
-      state.lifeRecords = [];
-      state.collectionCategories = categories;
       state.collectionStatus = "全部";
       state.collectionCategory = "全部分类";
       state.loadedImageIds.clear();
@@ -2008,33 +2202,75 @@ function bindProfileEvents() {
       showToast("收藏与生活记账已清空");
       render();
     } catch {
-      state.records = previousRecords;
-      state.lifeRecords = previousLifeRecords;
-      state.collectionCategories = previousCategories;
       showToast("清空失败：本机存储不可用，当前数据未改变");
     }
   });
 }
 
-function startWallLoading() {
+async function startWallLoading() {
   releaseWallImage();
+  const records = wallRecords();
+  if (!records.length) { render(); return; }
+  const job = new AbortController();
+  wallJob = job;
   state.wallLoading = true;
-  state.wallGenerated = false;
   render();
+  try {
+    const blob = await createCollectionWallImage(records, job.signal, (checked, covers) => {
+      const percent = Math.round(checked / records.length * 100);
+      content.querySelector("#wallLoadingText").textContent = checked === records.length ? "封面检查完成，正在合成收藏墙图片…" : `已检查 ${checked}/${records.length} 条，${covers} 张封面可以上墙`;
+      content.querySelector("#wallProgressBar").style.width = `${percent}%`;
+      content.querySelector("#wallProgressCart").style.left = `${Math.max(1, percent - 4)}%`;
+      content.querySelector("#wallProgressPercent").textContent = `${percent}%`;
+      content.querySelector("#wallProgressCount").textContent = `${covers} / ${records.length} 张封面就位`;
+    });
+    job.signal.throwIfAborted();
+    state.wallImageBlob = blob;
+    state.wallImageUrl = URL.createObjectURL(blob);
+    state.wallGenerated = true;
+  } catch {
+    if (!job.signal.aborted) showToast("收藏墙图片生成失败，请重试");
+  } finally {
+    if (wallJob === job) {
+      wallJob = null;
+      state.wallLoading = false;
+      render();
+    }
+  }
 }
 
-function loadWallImage(url) {
+function loadWallImage(url, signal) {
   return new Promise((resolve) => {
-    if (!url) return resolve(null);
+    if (!url || signal.aborted) return resolve(null);
+    let source;
+    try { source = new URL(url, location.href); } catch { return resolve(null); }
     const image = new Image();
     image.decoding = "async";
-    image.onload = () => resolve(image);
-    image.onerror = () => resolve(null);
-    image.src = new URL(url, location.href).href;
+    if (["https:", "http:"].includes(source.protocol) && source.origin !== location.origin) {
+      image.crossOrigin = "anonymous";
+    }
+    const finish = (result) => {
+      signal.removeEventListener("abort", cancel);
+      image.onload = null;
+      image.onerror = null;
+      resolve(result);
+    };
+    const cancel = () => {
+      finish(null);
+      image.removeAttribute("src");
+    };
+    image.onload = () => finish(image);
+    image.onerror = () => finish(null);
+    signal.addEventListener("abort", cancel, { once: true });
+    image.src = source.href;
   });
 }
 
 function releaseWallImage() {
+  wallJob?.abort();
+  wallJob = null;
+  state.wallLoading = false;
+  state.wallGenerated = false;
   if (String(state.wallImageUrl || "").startsWith("blob:")) URL.revokeObjectURL(state.wallImageUrl);
   state.wallImageUrl = "";
   state.wallImageBlob = null;
@@ -2053,9 +2289,7 @@ function drawCover(context, image, x, y, width, height) {
   context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, x, y, width, height);
 }
 
-async function createCollectionWallImage() {
-  const records = wallRecords();
-  if (!records.length) return "";
+async function createCollectionWallImage(records, signal, reportProgress) {
   const columns = 8;
   const gap = 10;
   const padding = 36;
@@ -2066,6 +2300,7 @@ async function createCollectionWallImage() {
   const width = 1080;
   const height = 310 + rows * (cardHeight + gap);
   const totalValue = records.reduce((sum, record) => sum + recordPrice(record), 0);
+  const totalPaid = MiniInvestment.paidInPeriodCents(records) / 100;
   const totalPieces = records.reduce((sum, record) => sum + quantity(record), 0);
   const preorderCount = records.filter((record) => record.status === "预定中").length;
   const canvas = document.createElement("canvas");
@@ -2083,7 +2318,7 @@ async function createCollectionWallImage() {
   context.fillText("这面墙，花了", padding, 122);
   context.fillStyle = "#c9272d";
   context.font = "900 52px sans-serif";
-  context.fillText(`¥${formatMoney(totalValue)}`, padding, 180);
+  context.fillText(`¥${formatMoney(totalPaid)}`, padding, 180);
   context.fillStyle = "#746e65";
   context.font = "17px sans-serif";
   context.fillText(`藏品总价值 ¥${formatMoney(totalValue)}`, padding, 211);
@@ -2117,9 +2352,12 @@ async function createCollectionWallImage() {
     return value;
   };
   const batchSize = 4;
+  let loaded = 0;
   for (let start = 0; start < records.length; start += batchSize) {
+    signal.throwIfAborted();
     const batch = records.slice(start, start + batchSize);
-    const images = await Promise.all(batch.map((record) => loadWallImage(getRecordImage(record))));
+    const images = await Promise.all(batch.map((record) => loadWallImage(getRecordImage(record), signal)));
+    signal.throwIfAborted();
     images.forEach((image, batchIndex) => {
       const index = start + batchIndex;
       const x = padding + (index % columns) * (tile + gap);
@@ -2128,8 +2366,10 @@ async function createCollectionWallImage() {
       context.fillRect(x, y, tile, cardHeight);
       context.fillStyle = "#e4e0d8";
       context.fillRect(x + 3, y + 3, imageSize, imageSize);
-      if (image?.naturalWidth && image?.naturalHeight) drawCover(context, image, x + 3, y + 3, imageSize, imageSize);
-      else {
+      if (image?.naturalWidth && image?.naturalHeight) {
+        drawCover(context, image, x + 3, y + 3, imageSize, imageSize);
+        loaded++;
+      } else {
         context.fillStyle = "#aaa198";
         context.font = "42px sans-serif";
         context.textAlign = "center";
@@ -2144,19 +2384,18 @@ async function createCollectionWallImage() {
       context.fillText(`¥${formatMoney(recordPrice(records[index]))}`, x + 5, y + 153);
       if (image) image.src = "";
     });
+    reportProgress(start + batch.length, loaded);
     await nextPaint();
   }
-  const blob = await new Promise((resolve, reject) => {
+  signal.throwIfAborted();
+  return new Promise((resolve, reject) => {
     canvas.toBlob((value) => value ? resolve(value) : reject(new Error("image encode failed")), "image/png");
   });
-  state.wallImageBlob = blob;
-  return URL.createObjectURL(blob);
 }
 
 async function saveCollectionWall() {
-  const imageUrl = state.wallImageUrl || await createCollectionWallImage();
-  if (!imageUrl) return showToast("当前没有可保存的收藏");
-  const blob = state.wallImageBlob || await fetch(imageUrl).then((response) => response.blob());
+  const { wallImageBlob: blob, wallImageUrl: imageUrl } = state;
+  if (!blob || !imageUrl) return showToast("当前没有可保存的收藏");
   const filename = `我的收藏墙-${new Date().toISOString().slice(0, 10)}.png`;
   const imageFile = new File([blob], filename, { type: "image/png" });
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -2193,75 +2432,31 @@ function openIOSImageSaver(imageUrl) {
 }
 
 function bindCollectionWallEvents() {
-  content.querySelector("#wallYear")?.addEventListener("change", (event) => {
-    state.wallYear = event.target.value;
-    state.wallGenerated = false;
-    releaseWallImage();
-    render();
-  });
-  content.querySelector("#wallCategory")?.addEventListener("change", (event) => {
-    state.wallCategory = event.target.value;
-    state.wallGenerated = false;
-    releaseWallImage();
-    render();
-  });
+  for (const field of ["wallYear", "wallCategory"]) {
+    content.querySelector("#" + field)?.addEventListener("change", (event) => {
+      state[field] = event.target.value;
+      if (state.wallLoading) startWallLoading();
+      else { releaseWallImage(); render(); }
+    });
+  }
   content.querySelector("#generateWall")?.addEventListener("click", startWallLoading);
   content.querySelector("#openWallImage")?.addEventListener("click", () => {
     if (state.wallImageUrl) window.open(state.wallImageUrl, "_blank", "noopener,noreferrer");
   });
   content.querySelector("#saveWall")?.addEventListener("click", async (event) => {
-    event.currentTarget.disabled = true;
-    event.currentTarget.textContent = "正在准备图片…";
+    const button = event.currentTarget;
+    button.disabled = true;
+    button.textContent = "正在准备图片…";
     try { await saveCollectionWall(); }
     catch (error) { if (error?.name !== "AbortError") showToast("图片保存失败，请稍后重试"); }
     finally {
-      event.currentTarget.disabled = false;
-      event.currentTarget.innerHTML = '<i data-lucide="image-down"></i>保存到相册';
-      window.lucide?.createIcons?.();
+      if (button.isConnected) {
+        button.disabled = false;
+        button.innerHTML = '<i data-lucide="image-down"></i>保存到相册';
+        window.lucide?.createIcons?.();
+      }
     }
   });
-  if (state.wallLoading) {
-    const records = wallRecords();
-    let checked = 0;
-    window.clearInterval(bindCollectionWallEvents.progressTimer);
-    bindCollectionWallEvents.progressTimer = window.setInterval(() => {
-      if (state.route !== "collection-wall") return window.clearInterval(bindCollectionWallEvents.progressTimer);
-      checked = Math.min(records.length, checked + Math.max(1, Math.ceil(records.length / 22)));
-      const covers = records.slice(0, checked).filter(getRecordImage).length;
-      const percent = records.length ? Math.round(checked / records.length * 100) : 100;
-      const loadingText = content.querySelector("#wallLoadingText");
-      const progressBar = content.querySelector("#wallProgressBar");
-      const progressCart = content.querySelector("#wallProgressCart");
-      const progressPercent = content.querySelector("#wallProgressPercent");
-      const progressCount = content.querySelector("#wallProgressCount");
-      if (loadingText) loadingText.textContent = `已检查 ${checked}/${records.length} 件，${covers} 张封面可以上墙`;
-      if (progressBar) progressBar.style.width = `${percent}%`;
-      if (progressCart) progressCart.style.left = `${Math.max(1, percent - 4)}%`;
-      if (progressPercent) progressPercent.textContent = `${percent}%`;
-      if (progressCount) progressCount.textContent = `${covers} / ${records.length} 张封面就位`;
-      if (checked >= records.length) {
-        window.clearInterval(bindCollectionWallEvents.progressTimer);
-        const loadingText = content.querySelector("#wallLoadingText");
-        const progressCount = content.querySelector("#wallProgressCount");
-        if (loadingText) loadingText.textContent = `封面检查完成，正在合成收藏墙图片…`;
-        if (progressCount) progressCount.textContent = `已就位 ${covers} 张封面`;
-        window.setTimeout(async () => {
-          if (state.route !== "collection-wall") return;
-          try {
-            state.wallImageUrl = await createCollectionWallImage();
-            state.wallGenerated = Boolean(state.wallImageUrl);
-          } catch {
-            state.wallImageUrl = "";
-            state.wallGenerated = false;
-            showToast("收藏墙图片生成失败，请重试");
-          } finally {
-            state.wallLoading = false;
-            render();
-          }
-        }, 180);
-      }
-    }, records.length ? 125 : 500);
-  }
 }
 
 function bindViewEvents() {
@@ -2293,8 +2488,6 @@ floatingAdd.addEventListener("click", () => navigate(state.route === "life" ? "l
 headerBack.addEventListener("click", () => {
   state.editingId = "";
   state.editingExpenseId = "";
-  state.uploadImage = "";
-  state.lifeUploadImage = "";
   goBack();
 });
 window.addEventListener("hashchange", restoreRouteState);
@@ -2316,7 +2509,16 @@ window.wanwuReady = (async () => {
   // Use the original timestamps for migration; legacy normalizers may fill
   // missing UI dates, which are not evidence of when an operation occurred.
   applyBusinessSnapshot(await operationStore.open(businessSnapshot(), { records: loadRecords(), savings: safeParse(localStorage.getItem(SAVINGS_STORAGE_KEY), {}) }));
-  try { for (const [key, value] of compatibilityEntries(businessSnapshot(), '本机数据加载')) localStorage.setItem(key, value); } catch {}
+  state.profileAvatar = (await operationStore.getState('profile-avatar'))?.src || "";
+  const categories = MiniProgramData.normalizeCategoryConfig(state.collectionCategories, state.records, DEFAULT_COLLECTION_CATEGORIES);
+  const repaired = MiniProgramData.canonicalizeRecordCategories(state.records, categories).map(record => {
+    const reconciled = repairBackupRecord(record);
+    return reconciled.status !== "已卖出" && reconciled.sale?.status === "sold" ? MiniInvestment.normalizeRecord(reconciled) : reconciled;
+  });
+  if (repaired.some((record, index) => record !== state.records[index]) || !MiniOperation.equal(categories, state.collectionCategories)) {
+    try { await persistBusiness({ ...businessSnapshot(), records: repaired, collectionCategories: categories }, '校正藏品分类、状态与付款日期'); } catch (error) { showToast(error.message); }
+  }
+  try { syncCompatibility(businessSnapshot(), '本机数据加载').write(); } catch {}
   state.selectedYear = [...new Set([new Date().getFullYear(), ...state.records.map(yearOf)])].sort((a, b) => b - a)[0];
   if (!location.hash) history.replaceState(null, '', '#/dashboard');
   restoreRouteState();
