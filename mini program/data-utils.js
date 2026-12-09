@@ -9,11 +9,36 @@
     return normalizedText(String(value ?? "").normalize("NFKC"));
   }
 
-  const collectionDetailFields = ["name", "series", "category", "quantity", "note", "imageUrl", "catalogCoverImage"];
-  const collectionLogFields = { name: "名称", series: "厂牌与系列", category: "分类", quantity: "数量", note: "备注", imageUrl: "封面", catalogCoverImage: "封面" };
+  const collectionFieldGroups = {
+    name: ["name"], series: ["series"], category: ["category"], quantity: ["quantity"], note: ["note"],
+    imageUrl: ["imageUrl"], catalogCoverImage: ["catalogCoverImage"],
+    purchaseDate: ["date", "purchaseDate", "purchaseDateUnknown"],
+    status: ["status", "sale", "soldPrice", "soldDate", "wasPreorder"],
+    arrival: ["arrivalCompletedDate", "arrivalCompletedAt"],
+  };
+  const collectionDetailFields = Object.keys(collectionFieldGroups);
+  const collectionLogFields = {
+    name: ["名称"], series: ["厂牌与系列"], category: ["分类"], quantity: ["数量"], note: ["备注"],
+    imageUrl: ["封面"], catalogCoverImage: ["封面"], purchaseDate: ["购买日期"], arrival: ["实际到货日期"],
+    status: ["状态", "成交价", "售出日期", "待卖状态", "挂价", "计划上架日期", "实际上架日期", "商品链接", "售卖备注"],
+  };
 
   function collectionFieldValue(record, field) {
     return field === "quantity" ? Number(record[field] || 1) : String(record[field] ?? "");
+  }
+
+  function collectionFieldChanged(first, second, field) {
+    const props = collectionFieldGroups[field];
+    if (props.length === 1) return collectionFieldValue(first, field) !== collectionFieldValue(second, field);
+    return props.some(prop => {
+      if (["purchaseDateUnknown", "wasPreorder"].includes(prop)) return Boolean(first[prop]) !== Boolean(second[prop]);
+      if (prop === "date" || prop.endsWith("Date") || prop.endsWith("At")) return String(first[prop] || "") !== String(second[prop] || "");
+      return JSON.stringify(first[prop] ?? null) !== JSON.stringify(second[prop] ?? null);
+    });
+  }
+
+  function hasCollectionEditTimes(record) {
+    return collectionDetailFields.every(field => Object.hasOwn(record?.fieldUpdatedAt || {}, field));
   }
 
   function trackCollectionEdit(record, previous) {
@@ -21,9 +46,9 @@
     const time = record.updatedAt;
     const fields = { ...previous.fieldUpdatedAt };
     for (const field of collectionDetailFields) {
-      fields[field] = collectionFieldValue(record, field) === collectionFieldValue(previous, field)
-        ? fields[field] ?? previous.updatedAt ?? previous.createdAt ?? ""
-        : time;
+      fields[field] = collectionFieldChanged(record, previous, field)
+        ? time
+        : fields[field] ?? previous.createdAt ?? previous.updatedAt ?? "";
     }
     if (globalScope.MiniInvestment.canCorrectPurchasePrice(previous)
       && globalScope.MiniInvestment.canCorrectPurchasePrice(record)
@@ -38,30 +63,33 @@
     const history = new Map();
     for (const event of events) {
       const time = Date.parse(event.occurredAt);
-      if (event.module !== "collection" || event.source !== "manual" || !["create", "edit"].includes(event.type) || !Number.isFinite(time)) continue;
+      if (event.module !== "collection" || event.source !== "manual" || !Number.isFinite(time)) continue;
       const key = String(event.entityId);
       if (!conflictingIds.has(key)) continue;
       if (!history.has(key)) history.set(key, []);
       history.get(key).push(event);
     }
     return records.map(record => {
-      if (record.fieldUpdatedAt || !history.has(String(record.id))) return record;
+      if (!record || hasCollectionEditTimes(record) || !history.has(String(record.id))) return record;
       const edits = history.get(String(record.id)).sort((a, b) => Date.parse(b.occurredAt) - Date.parse(a.occurredAt) || (b.sequence || 0) - (a.sequence || 0));
       // A restore may put an older record back under newer journal entries.
       const latest = edits[0];
-      if (latest.type !== "edit" || Math.abs(Date.parse(latest.occurredAt) - updatedTime(record)) > 1000) return record;
+      if (latest.type === "create" || Math.abs(Date.parse(latest.occurredAt) - updatedTime(record)) > 1000) return record;
       const createdAt = record.createdAt || edits.find(event => event.type === "create")?.occurredAt || "";
-      const fieldUpdatedAt = {};
+      const fieldUpdatedAt = { ...record.fieldUpdatedAt };
       for (const field of collectionDetailFields) {
-        const entry = edits.find(event => event.changes.some(change => change.field === collectionLogFields[field]));
-        const change = entry?.changes.find(change => change.field === collectionLogFields[field]);
-        if (field === "imageUrl" || field === "catalogCoverImage") fieldUpdatedAt[field] = entry?.occurredAt || createdAt;
+        if (Object.hasOwn(fieldUpdatedAt, field)) continue;
+        const entry = edits.find(event => event.changes.some(change => collectionLogFields[field].includes(change.field)));
+        const change = entry?.changes.find(change => collectionLogFields[field].includes(change.field));
+        if (field === "imageUrl" || field === "catalogCoverImage" || collectionFieldGroups[field].length > 1) {
+          fieldUpdatedAt[field] = entry?.occurredAt || createdAt;
+        }
         else if (change && String(change.after ?? "") === String(collectionFieldValue(record, field))) fieldUpdatedAt[field] = entry.occurredAt;
         else fieldUpdatedAt[field] = entry ? record.updatedAt : createdAt;
       }
       const purchaseChange = edits.find(event => event.type === "edit" && event.changes.some(change => change.field === "总价")
         && event.changes.some(change => change.field === "实际已付" && Number(change.after) === globalScope.MiniInvestment.paidCents(record) / 100));
-      if (purchaseChange && globalScope.MiniInvestment.canCorrectPurchasePrice(record)) fieldUpdatedAt.purchasePrice = purchaseChange.occurredAt;
+      if (!fieldUpdatedAt.purchasePrice && purchaseChange && globalScope.MiniInvestment.canCorrectPurchasePrice(record)) fieldUpdatedAt.purchasePrice = purchaseChange.occurredAt;
       return { ...record, fieldUpdatedAt };
     });
   }
@@ -107,8 +135,10 @@
         const secondaryTime = secondary.fieldUpdatedAt?.[field] ?? secondary.updatedAt ?? secondary.createdAt ?? "";
         const fromSecondary = (Date.parse(secondaryTime) || 0) > (Date.parse(primaryTime) || 0);
         const source = fromSecondary ? secondary : primary;
-        if (Object.hasOwn(source, field)) merged[field] = source[field];
-        else if (source.fieldUpdatedAt && Object.hasOwn(source.fieldUpdatedAt, field)) delete merged[field];
+        for (const prop of collectionFieldGroups[field]) {
+          if (Object.hasOwn(source, prop)) merged[prop] = source[prop];
+          else if (source.fieldUpdatedAt && Object.hasOwn(source.fieldUpdatedAt, field)) delete merged[prop];
+        }
         times[field] = fromSecondary ? secondaryTime : primaryTime;
       }
       merged.fieldUpdatedAt = times;
@@ -116,7 +146,7 @@
     return globalScope.MiniInvestment.mergeRecordDetails(merged, secondary, primary);
   }
 
-  function mergeRecords(existingRecords, incomingRecords, type = "collection", allowLegacyDedup = true) {
+  function mergeRecords(existingRecords, incomingRecords, type = "collection", allowLegacyDedup = true, { onRecord, onConflict } = {}) {
     const merged = (existingRecords || []).map((record) => ({ ...record }));
     const idIndex = new Map(merged.map((record, index) => [String(record.id), index]));
     const legacyRecord = (record) => allowLegacyDedup && type === "collection" && record.paymentLedgerVersion !== 1 && !Array.isArray(record.payments);
@@ -138,22 +168,30 @@
         idIndex.set(idKey, index);
         if (fingerprint !== null) fingerprintIndex.set(fingerprint, index);
         summary.added += 1;
+        onRecord?.(next, null, next);
         continue;
       }
 
       const index = existingIndex ?? semanticIndex;
       const current = merged[index];
       const sameCollection = type === "collection";
-      if (existingIndex != null && updatedTime(next) > updatedTime(current)) {
-        merged[index] = fillMissingFields(next, current, sameCollection);
-        summary.updated += 1;
-      } else {
-        merged[index] = fillMissingFields(current, next, sameCollection);
-        if (sameCollection && merged[index].fieldUpdatedAt
-          && (collectionDetailFields.some(field => collectionFieldValue(merged[index], field) !== collectionFieldValue(current, field))
-            || globalScope.MiniInvestment?.totalCents(merged[index]) !== globalScope.MiniInvestment?.totalCents(current))) summary.updated += 1;
-        else summary.duplicates += 1;
+      try {
+        if (existingIndex != null && updatedTime(next) > updatedTime(current)) {
+          merged[index] = fillMissingFields(next, current, sameCollection);
+          summary.updated += 1;
+        } else {
+          merged[index] = fillMissingFields(current, next, sameCollection);
+          if (sameCollection && merged[index].fieldUpdatedAt
+            && (collectionDetailFields.some(field => collectionFieldChanged(merged[index], current, field))
+              || globalScope.MiniInvestment?.totalCents(merged[index]) !== globalScope.MiniInvestment?.totalCents(current))) summary.updated += 1;
+          else summary.duplicates += 1;
+        }
+      } catch (error) {
+        if (!onConflict || error.code !== "MERGE_PAYMENT_CONFLICT") throw error;
+        onConflict(next, current, error.message);
+        continue;
       }
+      onRecord?.(next, current, merged[index]);
       if (legacyRecord(current)) {
         const previousFingerprint = recordFingerprint(current);
         if (fingerprintIndex.get(previousFingerprint) === index) fingerprintIndex.delete(previousFingerprint);
@@ -418,6 +456,7 @@
         balanceAfter: Number.isFinite(balanceAfter) ? balanceAfter : 0,
         note: String(log.note || "").trim().slice(0, 60),
         createdAt: log.createdAt || new Date().toISOString(),
+        ...(log.balanceSource === "backup" ? { balanceSource: "backup" } : {}),
       };
     });
 
@@ -471,25 +510,32 @@
     return (currencyCents(nextActual) - currencyCents(previousActual)) / 100;
   }
 
-  function mergeSavingsData(local, incoming, createdAt = new Date().toISOString()) {
+  function mergeSavingsData(local, incoming, createdAt = new Date().toISOString(), { force = false, onConflict } = {}) {
     const next = normalizeSavingsData(local);
     const imported = normalizeSavingsData(incoming);
     const localHasSavings = next.transactions.length || next.logs.length || Object.keys(next.months).length;
-    if (!localHasSavings) return { savings: imported, changedMonths: Object.keys(imported.months).length, usedBackupLedger: true };
+    if (!localHasSavings && !force) return { savings: imported, changedMonths: Object.keys(imported.months).length, usedBackupLedger: true };
 
     const changed = new Set();
     for (const [month, entry] of Object.entries(imported.months)) {
       const previous = next.months[month];
       const importedTime = Date.parse(entry.confirmedAt) || 0;
       const localTime = Date.parse(previous?.confirmedAt) || 0;
-      if (previous && (previous.confirmed && !entry.confirmed || previous.confirmed === entry.confirmed && importedTime <= localTime)) continue;
-      next.months[month] = entry;
-      changed.add(month);
+      if (!force && previous && (previous.confirmed && !entry.confirmed || previous.confirmed === entry.confirmed && importedTime <= localTime)) continue;
 
       const before = previous?.confirmed ? currencyCents(previous.actual) : 0;
       const after = entry.confirmed ? currencyCents(entry.actual) : 0;
+      if (before !== after) {
+        try { validateSavingsChange(next.currentBalance, (after - before) / 100); }
+        catch (error) {
+          if (!onConflict) throw error;
+          onConflict(month, entry, error.message);
+          continue;
+        }
+      }
+      next.months[month] = entry;
+      changed.add(month);
       if (before === after) continue;
-      validateSavingsChange(next.currentBalance, (after - before) / 100);
       const id = `savings-import:${month}:${crypto.randomUUID()}`;
       next.transactions.push({ id, operationId: id, type: before ? "monthly_adjustment" : "monthly_saving", month, title: `${month} 储蓄合并`, amount: (after - before) / 100, note: "合并备份中的月度储蓄", createdAt });
       next.currentBalance = savingsLedgerBalance(next.transactions);
@@ -499,7 +545,7 @@
     for (const entry of imported.logs) {
       if (entry.type === "manual" || !changed.has(entry.month) || knownLogs.has(entry.id)) continue;
       knownLogs.add(entry.id);
-      next.logs.push(entry);
+      next.logs.push({ ...entry, balanceSource: "backup" });
     }
     next.logs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     next.currentBalance = savingsLedgerBalance(next.transactions);
@@ -521,6 +567,7 @@
     currentMonthKey,
     currencyCents,
     filterCollectionRecords,
+    hasCollectionEditTimes,
     collectionPreorderStage,
     ensureCategoryConfig,
     isCentAmount,

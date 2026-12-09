@@ -26,7 +26,7 @@
     return {
       名称: text(record.name), 分类: text(record.category), 厂牌与系列: text(record.series), 数量: Math.max(1, Number(record.quantity || 1)),
       总价: record.pricePending ? null : Number(record.price ?? record.totalPrice ?? 0), 总价待定: Boolean(record.pricePending),
-      实际已付: I().paidCents(record) / 100, 剩余待补: record.status === '预定中' ? (I().dueCents(record) == null ? null : I().dueCents(record) / 100) : 0,
+      实际已付: I().paidCents(record) / 100, 剩余待补: I().dueCents(record) == null ? null : I().dueCents(record) / 100,
       状态: text(record.status), 预定阶段: record.status === '预定中' ? (I().stage(record) === 'payment' ? '待补款' : '待到货') : '',
       购买日期: text(record.purchaseDate || (!(record.arrivalCompletedAt || record.arrivalCompletedDate) ? record.date : '')), 预计补款: I().schedule(record, 'payment').label, 预计到货: I().schedule(record, 'arrival').label,
       实际到货日期: text(record.arrivalCompletedDate), 备注: text(record.note), 封面: image(record.imageUrl || record.catalogCoverImage),
@@ -60,7 +60,7 @@
         if (a && b && newPayments.length && !meta.correctPurchasePrice && meta.mode !== 'import' && meta.mode !== 'restore') {
           type = 'payment'; title = newPayments.every(entry => entry.type === 'balance') ? '预定补款' : '记录付款';
           money = -newPayments.reduce((sum, entry) => sum + cents(entry.amount), 0); businessDate = newPayments.at(-1).date; note = newPayments.map(entry => entry.explanation).filter(Boolean).join('；');
-        } else if (a && b && a.status === '预定中' && b.status === '已入库') { type = 'arrival'; title = '确认到货'; businessDate = b.arrivalCompletedDate || businessDate; }
+        } else if (a && b && b.arrivalCompletedDate && b.arrivalCompletedDate !== a.arrivalCompletedDate) { type = 'arrival'; title = '确认到货'; businessDate = b.arrivalCompletedDate; }
         else if (a && b && a.status !== '已卖出' && b.status === '已卖出') { type = 'sale'; title = '登记售出'; money = cents(b.soldPrice); businessDate = b.soldDate || b.sale?.soldDate || businessDate; }
         else if (a?.status === '已卖出' && b && b.status !== '已卖出') title = '撤销售出登记';
         else if (a?.status === '已卖出' && b?.status === '已卖出') title = '修改售出资料';
@@ -69,6 +69,10 @@
         if (meta.mode && ['import', 'restore', 'clear', 'fixture'].includes(meta.mode)) money = null;
         const payment = (type === 'payment' || type === 'create') && newPayments.length === 1 && !meta.mode ? newPayments[0] : null;
         emit({ ...(payment ? { id: `payment:${entityId}:${payment.id}` } : {}), module, type, title, entityId, entityName: b?.name || a?.name || entityId, before: prev, after: current, changes: diff, amountCents: money, businessDate, note });
+        if (module === 'collection' && !a && b?.status === '已卖出' && !meta.mode) {
+          const sale = { 成交价: b.soldPrice, 售出日期: b.soldDate || b.sale?.soldDate || '' };
+          emit({ module, type: 'sale', title: '补录售出', entityId, entityName: b.name, before: null, after: sale, changes: changes(null, sale), amountCents: cents(b.soldPrice), businessDate: sale.售出日期, note });
+        }
       }
     }
     const oldSavings = before.savings || {}, nextSavings = after.savings || {}; const oldMonths = oldSavings.months || {}, nextMonths = nextSavings.months || {};
@@ -138,6 +142,14 @@
       return { ...clone(row), sortAt: row.occurredAt || '', parentId: row.parentId || '' };
     });
   }
+  function historyMatches(first, second) {
+    return ['module', 'type', 'entityId', 'amountCents'].every(key => equal(first[key], second[key]));
+  }
+  async function validateAsset(asset) {
+    if (!asset || !/^[a-f0-9]{64}$/.test(asset.id) || typeof asset.src !== 'string' || asset.src.length > 400_000 || !/^(?:data:image\/(?:jpeg|png|webp);base64,|https?:\/\/|\.\.\/assets\/)/i.test(asset.src)) throw Error('日志图片备份格式无效');
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(asset.src)))).map(byte => byte.toString(16).padStart(2, '0')).join('');
+    if (digest !== asset.id) throw Error('日志图片校验失败');
+  }
   async function prepare(events) {
     const assets = new Map();
     async function visit(value, field = '') {
@@ -205,11 +217,8 @@
       try {
         const prepared = await prepare(derive(this.snapshot, next, meta)); const incoming = validateEvents(meta.importedEvents || []); const importedAssets = meta.importedAssets || [];
         const snapshotChanged = prepared.events.length > 0 || !equal(this.snapshot, next);
-        if (!Array.isArray(importedAssets) || importedAssets.some(asset => !asset || !/^[a-f0-9]{64}$/.test(asset.id) || typeof asset.src !== 'string' || asset.src.length > 400_000 || !/^(?:data:image\/(?:jpeg|png|webp);base64,|https?:\/\/|\.\.\/assets\/)/i.test(asset.src))) throw Error('日志图片备份格式无效');
-        for (const asset of importedAssets) {
-          const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(asset.src)))).map(byte => byte.toString(16).padStart(2, '0')).join('');
-          if (digest !== asset.id) throw Error('日志图片校验失败，已取消导入');
-        }
+        if (!Array.isArray(importedAssets)) throw Error('日志图片备份格式无效');
+        for (const asset of importedAssets) await validateAsset(asset);
         let mirrored = false; let failure = null; let backups = this.backups;
         await new Promise((resolve, reject) => {
           const tx = this.db.transaction(['state', 'events', 'assets'], 'readwrite'); const events = tx.objectStore('events');
@@ -240,13 +249,40 @@
                   }
                   if (snapshotChanged) stateStore.put({ id: 'current', revision: this.revision + 1, lastSequence: lastSequence + prepared.events.length, snapshot: next, backups });
                   [...importedAssets, ...prepared.assets].forEach(asset => tx.objectStore('assets').put(asset));
+                  if (meta.importResult) {
+                    const receipt = meta.importResult;
+                    const id = `import:${receipt.id}`;
+                    const saved = stateStore.get(id);
+                    saved.onsuccess = () => {
+                      if ((saved.result?.receipt.version || 0) !== receipt.version - 1) {
+                        failure = Object.assign(Error('这次导入的处理结果已变化，请核对最新明细'), { code: 'STALE_IMPORT' });
+                        tx.abort();
+                        return;
+                      }
+                      const index = stateStore.get('import-results');
+                      index.onsuccess = () => {
+                        const previous = index.result?.entries || [];
+                        const pending = receipt.conflicts.filter(conflict => conflict.status === 'pending').length;
+                        const rest = previous.filter(row => row.id !== receipt.id);
+                        const latest = { id: receipt.id, name: receipt.name, pending };
+                        const entries = saved.result ? rest : [latest, ...rest];
+                        if (saved.result) entries.splice(previous.findIndex(row => row.id === receipt.id), 0, latest);
+                        const retained = entries.filter((row, position) => position === 0 || row.pending > 0);
+                        try {
+                          stateStore.put({ id, receipt });
+                          stateStore.put({ id: 'import-results', entries: retained });
+                          for (const row of entries) if (!retained.includes(row)) stateStore.delete(`import:${row.id}`);
+                        } catch (error) { failure = error; tx.abort(); }
+                      };
+                    };
+                  }
                 } catch (error) { failure = error; tx.abort(); }
               };
               if (!remaining) write();
               for (const event of all.values()) {
                 const existing = events.get(event.id);
                 existing.onsuccess = () => {
-                  if (existing.result && ['module', 'type', 'entityId', 'amountCents'].some(key => !equal(existing.result[key], event[key]))) { failure = Error('导入日志编号与本机历史冲突，已取消整批操作'); tx.abort(); return; }
+                  if (existing.result && !historyMatches(existing.result, event)) { failure = Error('导入日志编号与本机历史冲突，当前批次未提交'); tx.abort(); return; }
                   if (!existing.result) events.add(event);
                   if (--remaining === 0) write();
                 };
@@ -265,10 +301,18 @@
       } finally { this.busy = false; }
     }
     get(id) { return new Promise((resolve, reject) => { const request = this.db.transaction('events').objectStore('events').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
-    archive() {
+    archive(context = null) {
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction(['state', 'events', 'assets']); const result = {};
-        const saved = tx.objectStore('state').get('current'); saved.onsuccess = () => { result.snapshot = saved.result.snapshot; };
+        const state = tx.objectStore('state');
+        const saved = state.get('current'); saved.onsuccess = () => {
+          result.snapshot = saved.result.snapshot;
+          if (context) { result.revision = saved.result.revision; result.backups = saved.result.backups || []; }
+        };
+        if (context?.importId) {
+          const receipt = state.get(`import:${context.importId}`);
+          receipt.onsuccess = () => { result.receipt = receipt.result?.receipt; };
+        }
         const events = tx.objectStore('events').getAll(); events.onsuccess = () => { result.operationLogs = events.result; };
         const assets = tx.objectStore('assets').getAll(); assets.onsuccess = () => { result.operationAssets = assets.result; };
         tx.oncomplete = () => resolve(result); tx.onabort = () => reject(Error('备份读取失败，请重试'));
@@ -295,5 +339,5 @@
     }
     children(parentId, limit = 30) { return new Promise((resolve, reject) => { const rows = []; const request = this.db.transaction('events').objectStore('events').index('parent').openCursor(IDBKeyRange.only(parentId)); request.onsuccess = () => { const cursor = request.result; if (!cursor || rows.length >= limit) return resolve({ rows, more: Boolean(cursor) }); rows.push(cursor.value); cursor.continue(); }; request.onerror = () => reject(request.error); }); }
   }
-  scope.MiniOperation = { MAX_NEW_EXPENSE_CENTS, Store, derive, legacy, changes, collection, life, month, stable, equal, modules, types, validateEvents };
+  scope.MiniOperation = { MAX_NEW_EXPENSE_CENTS, Store, derive, legacy, changes, collection, life, month, stable, equal, modules, types, validateEvents, validateAsset, historyMatches };
 })(typeof window === 'undefined' ? globalThis : window);

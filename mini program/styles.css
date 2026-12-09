@@ -607,7 +607,7 @@ img { display: block; max-width: 100%; }
 .quick-categories button { height: 35px; border: 0; border-radius: 5px; background: #f1efeb; font-size: 12px; font-weight: 750; }
 .quick-categories button.active { background: #171411; color: #fff; }
 .life-category-picks { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-.status-segment { display: grid; grid-template-columns: repeat(2, 1fr); padding: 3px; border: 1px solid #d3cfc8; border-radius: 7px; background: #ebe8e2; }
+.status-segment { display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; border: 1px solid #d3cfc8; border-radius: 7px; background: #ebe8e2; }
 .status-segment button { height: 40px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 850; }
 .status-segment button.active { background: #151210; color: #fff; }
 .preorder-stage-segment { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 3px; border: 1px solid #d3cfc8; border-radius: 7px; background: #ebe8e2; }

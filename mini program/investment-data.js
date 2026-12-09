@@ -55,7 +55,7 @@
   function legacyExpense(record) {
     const hasLedger = record.paymentLedgerVersion === 1 || Array.isArray(record.payments);
     const amount = hasLedger ? cents(record.legacyPaid) : paidCents(record);
-    const date = dateValue(record.purchaseDate) || (!record.arrivalCompletedDate && !record.arrivalCompletedAt ? dateValue(record.date) : "");
+    const date = dateValue(record.purchaseDate) || (!record.purchaseDateUnknown && !record.arrivalCompletedDate && !record.arrivalCompletedAt ? dateValue(record.date) : "");
     return { cents: amount, date };
   }
   function dueCents(record) { const total = totalCents(record); return total == null ? null : Math.max(0, total - paidCents(record)); }
@@ -100,7 +100,7 @@
       record.paid = paidCents(record) / 100;
     }
     const overwritten = Boolean(record.arrivalCompletedAt || record.arrivalCompletedDate);
-    record.purchaseDate = dateValue(record.purchaseDate) || (!overwritten ? dateValue(record.date) : "");
+    record.purchaseDate = dateValue(record.purchaseDate) || (!record.purchaseDateUnknown && !overwritten ? dateValue(record.date) : "");
     if (record.status === "预定中") {
       const currentStage = stage(record);
       const payment = schedule(record, "payment");
@@ -149,7 +149,7 @@
   }
 
   function canCorrectPurchasePrice(record) {
-    return record?.status === "已入库" && ordinaryPurchase(record);
+    return ordinaryPurchase(record);
   }
 
   function paymentCompletionDate(record) {
@@ -171,8 +171,7 @@
   }
 
   function purchaseDateConflicts(record, date, payments = record.payments) {
-    const laterSteps = [record.paymentCompletedDate, record.arrivalCompletedDate];
-    if (record.status === "已卖出") laterSteps.push(record.soldDate, record.sale?.soldDate);
+    const laterSteps = record.status === "已卖出" ? [record.soldDate || record.sale?.soldDate] : [];
     return laterSteps.some(value => dateValue(value) && value < date)
       || payments.some(entry => !isInitialPayment(record, entry) && dateValue(entry?.date) && entry.date < date);
   }
@@ -196,20 +195,20 @@
     }
     if (!next.pricePending) moneyInput(next.price ?? next.totalPrice ?? 0, "总价", true);
     if (next.status === "已卖出") moneyInput(next.soldPrice, "成交价", true);
-    const unknownPurchase = previous && !previous.purchaseDate && (previous.arrivalCompletedAt || previous.arrivalCompletedDate) && next.date === previous.date;
+    const unknownPurchase = next.purchaseDateUnknown || (previous && !previous.purchaseDate && (previous.arrivalCompletedAt || previous.arrivalCompletedDate) && next.date === previous.date);
     const result = { ...next, quantity, purchaseDate: unknownPurchase ? "" : dateValue(next.date) || dateValue(next.purchaseDate), wasPreorder: next.status === "预定中" || previous?.wasPreorder || previous?.status === "预定中" };
     if (!previous) {
       if (next.paid != null && next.paid !== "") moneyInput(next.paid, "已付金额", true);
       const paid = paidCents(next);
       result.paymentLedgerVersion = 1;
-      result.legacyPaid = 0;
-      result.payments = paid > 0 ? [{ id: `initial-${next.id}`, type: next.status === "预定中" ? "deposit" : "purchase", amount: paid / 100, date: result.purchaseDate, createdAt: new Date().toISOString() }] : [];
+      result.legacyPaid = result.purchaseDate ? 0 : paid / 100;
+      result.payments = paid > 0 && result.purchaseDate ? [{ id: `initial-${next.id}`, type: next.status === "预定中" ? "deposit" : "purchase", amount: paid / 100, date: result.purchaseDate, createdAt: new Date().toISOString() }] : [];
     } else {
       const original = ensureLedger(previous);
       result.paymentLedgerVersion = 1;
       result.legacyPaid = original.legacyPaid;
       result.payments = original.payments;
-      if (correctPurchasePrice && result.status === "已入库" && canCorrectPurchasePrice(previous)) {
+      if (correctPurchasePrice && ["已入库", "已卖出"].includes(result.status) && canCorrectPurchasePrice(previous)) {
         const newAmount = totalCents(result) / 100;
         if (result.payments.length) result.payments = result.payments.map(entry => ({ ...entry, amount: newAmount }));
         else if (newAmount > 0 && !original.legacyPaid && result.purchaseDate) {
@@ -218,16 +217,13 @@
         else result.legacyPaid = newAmount;
       }
       if (result.purchaseDate && result.purchaseDate !== original.purchaseDate && purchaseDateConflicts(result, result.purchaseDate)) {
-        throw new Error("购买日期不能晚于已登记的付款、到货或售出日期");
+        throw new Error("购买日期不能晚于已登记的付款或售出日期");
       }
       result.paid = paidCents(original) / 100;
       if (excessCents(result) > explainedExcessCents(result)) throw new Error("总价不能低于已有实付金额，请先核对付款记录");
-      if (dueCents(result) > 0 && ["已入库", "已卖出"].includes(result.status)) {
-        if (previous.status === "预定中") throw new Error("请先在藏品详情补齐付款，再确认到货或售出");
-        throw new Error("总价高于这件藏品的已付金额，请核对已有付款明细");
+      if (!correctPurchasePrice && result.status !== "预定中" && ordinaryPurchase(previous) && dueCents(result) > 0) {
+        throw new Error("更正原购买金额前请先核对已有付款明细");
       }
-      if (result.status === "预定中" && next.preorderStage === "arrival" && stage(result) !== "arrival") throw new Error("尚未付清，请先在详情中记录补款");
-      if (previous.status === "预定中" && result.status === "已入库") result.arrivalCompletedDate = currentDate;
     }
     result.paid = paidCents(result) / 100;
     const actualStage = stage(result);
@@ -253,7 +249,7 @@
   function recordPayment(source, input, currentDate = today()) {
     const record = ensureLedger(source);
     if (record.payments.some((entry) => entry.id === input.id)) return record;
-    if (stage(record) !== "payment") throw new Error("该藏品当前不需要补款");
+    if (dueCents(record) === 0) throw new Error("该藏品当前不需要补款");
     if (totalCents(record) == null) throw new Error("请先编辑并确认商品总价");
     const amount = moneyInput(input.amount, "补款金额");
     const date = dateValue(input.date);
@@ -271,7 +267,7 @@
     record.payments.push({ id: input.id, type: "balance", amount: amount / 100, date, expectedDueAmount: beforeDue / 100, excessAmount: excess / 100, explanation, createdAt: timestamp });
     record.paid = paidCents(record) / 100;
     record.preorderStage = stage(record);
-    if (record.preorderStage === "arrival") {
+    if (dueCents(record) === 0) {
       record.preorderPreviewPriority = { date: beforePlan.date, quarter: beforePlan.quarter };
       record.paymentCompletedDate = paymentCompletionDate(record) || date;
       record.paymentCompletedAt = timestamp;
@@ -291,25 +287,23 @@
   }
   function completeArrival(source, date, currentDate = today()) {
     const record = ensureLedger(source);
-    if (stage(record) !== "arrival") throw new Error("请先付清，再确认到货");
+    if (record.status !== "预定中" && !record.wasPreorder) throw new Error("此藏品没有需要确认的预定到货");
     const actual = dateValue(date);
     if (!actual || actual > currentDate) throw new Error("请选择今天或之前的实际到货日期");
-    const earliest = [record.purchaseDate, ...record.payments.map((entry) => entry.date)].filter(Boolean).sort().at(-1);
-    if (earliest && actual < earliest) throw new Error("到货日期不能早于购买或已记录的付款日期");
-    return { ...record, status: "已入库", preorderStage: "", arrivalCompletedDate: actual, arrivalCompletedAt: new Date().toISOString(), wasPreorder: true, updatedAt: new Date().toISOString() };
+    if (record.purchaseDate && actual < record.purchaseDate) throw new Error("到货日期不能早于购买日期");
+    return { ...record, status: record.status === "已卖出" ? record.status : "已入库", preorderStage: "", arrivalCompletedDate: actual, arrivalCompletedAt: new Date().toISOString(), wasPreorder: true, updatedAt: new Date().toISOString() };
   }
   function validateSaleDate(record, value, currentDate) {
     const soldDate = dateValue(value);
     if (!soldDate || soldDate > currentDate) throw new Error("请选择今天或之前的实际售出日期");
-    const knownDates = [record.purchaseDate, record.paymentCompletedDate, record.arrivalCompletedDate, ...paymentEntries(record).map(entry => entry.date)];
-    if (knownDates.some(date => dateValue(date) && date > soldDate)) throw new Error("售出日期不能早于购买、付款或实际到货日期");
+    if (dateValue(record.purchaseDate) && record.purchaseDate > soldDate) throw new Error("售出日期不能早于购买日期");
     const listedDate = dateValue(record.sale?.listedDate);
     if (listedDate && soldDate < listedDate) throw new Error("售出日期不能早于实际上架日期");
     return soldDate;
   }
   function updateSale(source, input, currentDate = today()) {
     const record = normalizeRecord(source);
-    if (record.status !== "已入库" && !(record.status === "已卖出" && input.status === "sold")) throw new Error("仅已入库藏品可以加入待卖");
+    if (record.status === "已卖出" && input.status !== "sold") throw new Error("请在编辑资料中调整收藏状态");
     if (!SALE_STATES.includes(input.status) && input.status !== "cancelled") throw new Error("售卖状态无效");
     if (input.status === "cancelled") return { ...record, sale: null, updatedAt: new Date().toISOString() };
     const targetPrice = String(input.targetPrice ?? "").trim() === "" ? null : moneyInput(input.targetPrice, "挂价", true) / 100;
@@ -322,6 +316,7 @@
     record.sale = { ...record.sale, status: input.status, targetPrice, listedDate, plannedDate, url, note: String(input.note || "").trim().slice(0, 800), updatedAt: new Date().toISOString() };
     if (input.status === "sold") {
       const soldDate = validateSaleDate(record, input.soldDate, currentDate);
+      if (record.status === "预定中") record.wasPreorder = true;
       record.status = "已卖出";
       record.soldPrice = moneyInput(input.soldPrice, "成交价", true) / 100;
       record.soldDate = soldDate;
@@ -349,7 +344,7 @@
     return records.filter((record) => record.status === "预定中").map((record) => ({ record, priority: priority(record) })).sort((a, b) => a.priority.rank - b.priority.rank || a.priority.sort.localeCompare(b.priority.sort) || b.priority.payment - a.priority.payment || String(a.record.id).localeCompare(String(b.record.id))).map(({ record }) => record);
   }
   function activeSales(records) {
-    return records.filter((record) => record.status === "已入库" && ["planned", "listed"].includes(record.sale?.status)).sort((a, b) => {
+    return records.filter((record) => record.status !== "已卖出" && ["planned", "listed"].includes(record.sale?.status)).sort((a, b) => {
       const aDate = a.sale.plannedDate || a.sale.listedDate || "9999-12-31";
       const bDate = b.sale.plannedDate || b.sale.listedDate || "9999-12-31";
       return aDate.localeCompare(bDate) || String(a.id).localeCompare(String(b.id));
@@ -432,12 +427,21 @@
     operationEntries(newer).forEach((entry) => logs.set(entry.id, entry));
     if (logs.size) merged.operationLogs = [...logs.values()];
     merged.paid = paidCents(merged) / 100;
-    if (merged.purchaseDate && merged.payments.some(entry => entry.date < merged.purchaseDate)) {
-      const error = new Error(`「${merged.name || merged.id}」合并后有付款早于购买日期，请先核对两份备份中的日期`);
+    if (paidCents(merged) > MAX_CENTS) {
+      const error = new Error(`「${merged.name || merged.id}」合并后的累计实付超过可记录范围，请先核对两份备份中的付款`);
       error.code = "MERGE_PAYMENT_CONFLICT";
       throw error;
     }
-    if (excessCents(merged) > explainedExcessCents(merged)) throw new Error("合并后的实付超过总价，且缺少对应的超额说明，请核对两份备份中的流水");
+    if (merged.purchaseDate) merged.payments = merged.payments.map(entry => isInitialPayment(merged, entry) ? { ...entry, date: merged.purchaseDate } : entry);
+    if (merged.purchaseDate && purchaseDateConflicts(merged, merged.purchaseDate)) {
+      const dateType = merged.payments.some(entry => entry.date < merged.purchaseDate) ? "付款" : "售出";
+      const error = new Error(`「${merged.name || merged.id}」合并后有${dateType}早于购买日期，请先核对两份备份中的日期`);
+      error.code = "MERGE_PAYMENT_CONFLICT";
+      throw error;
+    }
+    if (excessCents(merged) > explainedExcessCents(merged)) throw Object.assign(
+      Error("合并后的实付超过总价，且缺少对应的超额说明，请核对两份备份中的流水"), { code: "MERGE_PAYMENT_CONFLICT" },
+    );
     return normalizeRecord(merged);
   }
   function calendarCells(month) {
@@ -448,7 +452,8 @@
   }
   function validImportedRecord(record, currentDate = today()) {
     try {
-      if (!record || !String(record.id || "").trim() || !record.name || !record.category || !["预定中", "已入库", "已卖出"].includes(record.status) || !dateValue(record.date)) return false;
+      if (!record || !String(record.id || "").trim() || !record.name || !record.category || !["预定中", "已入库", "已卖出"].includes(record.status)) return false;
+      if (!dateValue(record.date) && !(record.purchaseDateUnknown === true && !record.date && !record.purchaseDate)) return false;
       const quantity = Number(record.quantity ?? 1);
       // Keep exact quantities from backups created before the form enforced its limit.
       if (!Number.isSafeInteger(quantity) || quantity < 1) return false;
@@ -456,6 +461,7 @@
       if (record.paid != null) moneyInput(record.paid, "已付金额", true);
       if (record.status === "已卖出") moneyInput(record.soldPrice, "成交价", true);
       if (record.paymentLedgerVersion === 1 || Array.isArray(record.payments)) {
+        if (paidCents(record) > MAX_CENTS) return false;
         if (record.legacyPaid != null) moneyInput(record.legacyPaid, "历史已付", true);
         const ids = new Set();
         for (const entry of record.payments || []) {

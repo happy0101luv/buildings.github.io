@@ -254,7 +254,11 @@ test("arrival preserves original purchase and payment dates", () => {
   assert.equal(next.arrivalCompletedDate, base);
   assert.equal(next.wasPreorder, true);
   assert.equal(I.stage(next), "");
-  assert.throws(() => I.completeArrival(row("P02"), base, base));
+  const partial = row("P02");
+  const arrivedBeforePayment = I.completeArrival(partial, base, base);
+  assert.equal(arrivedBeforePayment.status, "已入库");
+  assert.equal(I.dueCents(arrivedBeforePayment), I.dueCents(partial));
+  assert.equal(I.recordPayment(arrivedBeforePayment, { id: "after-arrival", amount: 10, date: base }, base).status, "已入库");
   assert.throws(() => I.completeArrival(record, "2026-12-04", base));
 });
 test("historical missing dates and unknown payment amounts are explicitly retained", () => {
@@ -303,7 +307,11 @@ test("sale completion supports loss and zero proceeds but rejects invalid data",
   assert.equal(sold.soldPrice, 0);
   assert.equal(I.activeSales([sold]).length, 0);
   for (const data of [{ status: "sold", soldPrice: "", soldDate: base }, { status: "sold", soldPrice: "1", soldDate: "2026-12-04" }, { status: "listed", listedDate: "2026-12-04" }, { status: "planned", url: "javascript:alert(1)" }]) assert.throws(() => I.updateSale(record, data, base));
-  assert.throws(() => I.updateSale(row("P02"), { status: "planned" }, base));
+  const preorder = row("P02");
+  const soldPreorder = I.updateSale(preorder, { status: "sold", soldPrice: 1, soldDate: base }, base);
+  assert.equal(soldPreorder.status, "已卖出");
+  assert.equal(soldPreorder.arrivalCompletedDate, undefined);
+  assert.equal(I.dueCents(soldPreorder), I.dueCents(preorder));
 });
 test("imports preserve all payment ids and repeated imports do not double count", () => {
   const old = row("P02");
@@ -320,9 +328,12 @@ test("imports preserve all payment ids and repeated imports do not double count"
   const deviceB = I.recordPayment(original, { id: "device-b", amount: "1000", date: base }, base);
   assert.throws(() => I.mergeRecordDetails(deviceA, deviceB), /超过/);
 });
-test("editing cannot silently pay off a preorder or reduce cost below existing payments", () => {
+test("changing collection status does not silently settle a preorder or record arrival", () => {
   const previous = row("P02");
-  assert.throws(() => I.prepareRecord({ ...previous, status: "已入库", paid: 1380 }, previous, base), /先/);
+  const stored = I.prepareRecord({ ...previous, status: "已入库", paid: 1380 }, previous, base);
+  assert.equal(stored.status, "已入库");
+  assert.equal(stored.arrivalCompletedDate, undefined);
+  assert.equal(I.paidCents(stored), I.paidCents(previous));
   assert.throws(() => I.prepareRecord({ ...previous, price: 10 }, previous, base), /低于/);
 });
 test("equal-date ordering is deterministic and quantity never multiplies a whole-record total", () => {

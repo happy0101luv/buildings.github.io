@@ -31,12 +31,12 @@ before(async () => {
   browser = await chromium.launch({ headless: true });
 });
 after(async () => { await browser?.close(); await new Promise((resolve) => server?.close(resolve)); assert.deepEqual(errors, [], "Unexpected browser runtime errors"); });
-async function pageFor(t, seed = null, width = 390, withFixtures = true) {
-  const context = await browser.newContext({ viewport: { width, height: 844 }, timezoneId: "Asia/Shanghai", locale: "zh-CN", reducedMotion: "reduce" });
+async function pageFor(t, seed = null, width = 390, withFixtures = true, { timezoneId = "Asia/Shanghai", instant = `${baseDate}T04:00:00Z` } = {}) {
+  const context = await browser.newContext({ viewport: { width, height: 844 }, timezoneId, locale: "zh-CN", reducedMotion: "reduce" });
   t.after(() => context.close());
   const page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.clock.setFixedTime(new Date(`${baseDate}T04:00:00Z`));
+  await page.clock.setFixedTime(new Date(instant));
   if (seed) await page.addInitScript((data) => { if (!sessionStorage.getItem("test-seeded")) { for (const [key, value] of Object.entries(data)) localStorage.setItem(key, value); sessionStorage.setItem("test-seeded", "1"); } }, seed);
   await page.goto(`${origin}/mini%20program/index.html#/profile`);
   await expect(page.locator("#clearTestData")).toBeAttached();
@@ -67,10 +67,15 @@ async function downloadBackup(page) {
   return readFile(await (await downloaded).path());
 }
 async function importArchiveFile(page, buffer) {
+  await beginImport(page, buffer);
+  await expect(page.locator('#importPage h2')).toHaveText('导入完成');
   await page.locator('#tabbar [data-route="profile"]').click();
-  page.once('dialog', dialog => dialog.accept());
-  await page.locator('#backupImportFile').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer });
-  await expect(page.locator('#toast')).toContainText('合并完成');
+}
+async function beginImport(page, archive, confirmation = "accept") {
+  await page.locator('#tabbar [data-route="profile"]').click();
+  page.once("dialog", dialog => confirmation === "accept" ? dialog.accept() : dialog.dismiss());
+  const buffer = Buffer.isBuffer(archive) ? archive : Buffer.from(JSON.stringify(archive));
+  await page.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer });
 }
 async function openFilteredNote(page, kind, code) {
   await page.locator('#tabbar [data-route="investment"]').click();
@@ -89,13 +94,118 @@ test("an import with conflicting payment dates leaves both local data and its ex
   assert.ok(MiniInvestment.validImportedRecord(incoming, baseDate));
   const page = await pageFor(t, { [key]: JSON.stringify([local]) }, 390, false);
   const before = await page.evaluate(() => operationStore.archive());
-  await page.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ version: 5, records: [incoming], operationLogs: [] })) });
+  await beginImport(page, { version: 5, records: [incoming], operationLogs: [] });
   await expect(page.locator("#toast")).toContainText("跨设备日期」合并后有付款早于购买日期");
   assert.deepEqual(await page.evaluate(() => operationStore.archive()), before);
   const backup = await downloadBackup(page);
   const copy = await pageFor(t, null, 390, false);
   await importArchiveFile(copy, backup);
   assert.equal((await stored(copy))[0].paid, 20);
+});
+
+test("import results show real reading progress, save independent rows, and resume three conflict decisions after reload", async t => {
+  const local = { id: "review-toy", name: "冲突沙扎比", category: "其他", series: "样品", status: "预定中", date: baseDate, purchaseDate: baseDate,
+    price: 100, paid: 20, paymentLedgerVersion: 1, updatedAt: `${baseDate}T03:02:00Z`, payments: [{ id: "initial-review-toy", type: "deposit", amount: 20, date: baseDate }] };
+  const incoming = { ...local, date: "2026-12-01", purchaseDate: "2026-12-01", updatedAt: `${baseDate}T03:01:00Z`,
+    paid: 30, payments: [{ ...local.payments[0], date: "2026-12-01" }, { id: "review-payment", type: "balance", amount: 10, date: "2026-12-02" }] };
+  const savings = { months: { "2026-11": { salary: 2000, actual: 200, confirmed: true, confirmedAt: `${baseDate}T03:01:00Z` } },
+    transactions: [{ id: "opening-qa", amount: 1000 }, { id: "previous-november", amount: 200, month: "2026-11", type: "monthly_saving" }] };
+  const page = await pageFor(t, { [key]: JSON.stringify([local]), [savingsKey]: JSON.stringify(savings) }, 390, false);
+  await page.evaluate(() => {
+    const read = FileReader.prototype.readAsText;
+    FileReader.prototype.readAsText = function (...args) { window.releaseImportRead = () => read.apply(this, args); };
+  });
+  const log = { id: "payment:review-toy:review-payment", module: "collection", type: "payment", entityId: "review-toy", entityName: "冲突沙扎比",
+    title: "备份中的补款", amountCents: -1000, businessDate: "2026-12-02", changes: [] };
+  await beginImport(page, { version: 5, records: [incoming, {
+    id: "safe-toy", name: "已经导入的高达", category: "其他", status: "已入库", date: baseDate, price: 25,
+  }], lifeRecords: [
+    { id: "safe-life", name: "已导入的早餐", category: "食", date: baseDate, amount: 20 },
+    { id: "bad-life", name: "需要丢弃的支出", category: "食", date: baseDate, amount: -10 },
+  ], savings: { months: {
+    "2026-11": { salary: 2000, actual: 300, confirmed: true, confirmedAt: `${baseDate}T03:10:00Z` },
+    "2026-12": { salary: 2000, actual: 100, confirmed: true, confirmedAt: `${baseDate}T03:10:00Z` },
+  } }, operationLogs: [log] });
+  await expect(page.locator("#importProgress progress")).toHaveAttribute("max", /\d+/);
+  await expect(page.locator("#importProgress strong")).toHaveText("正在读取文件");
+  await page.waitForFunction(() => typeof window.releaseImportRead === "function");
+  await page.evaluate(() => window.releaseImportRead());
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  await expect(page.locator("#import-section-collection")).toContainText("已经导入的高达");
+  await expect(page.locator("#import-section-life")).toContainText("已导入的早餐");
+  await expect(page.locator("#import-section-savings")).toContainText("2026-12");
+  assert.equal(await page.evaluate(() => state.savings.currentBalance), 1300);
+  assert.equal(await page.evaluate(id => operationStore.get(id), log.id), undefined);
+  await page.reload();
+  await page.evaluate(() => window.wanwuReady);
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  await page.getByRole("button", { name: "冲突沙扎比", exact: true }).click();
+  await expect(page.locator(".import-preview")).toContainText("累计实付 ¥30");
+  await page.getByRole("button", { name: "直接合并" }).click();
+  await expect(page.locator("#importPage h2")).not.toHaveText("冲突沙扎比");
+  assert.equal((await page.evaluate(id => operationStore.get(id), log.id)).amountCents, -1000);
+  await page.getByRole("combobox", { name: "待处理记录" }).selectOption("savings:2026-11");
+  await expect(page.getByRole("button", { name: "直接合并" })).toBeDisabled();
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+  await page.getByRole("textbox", { name: "实际储蓄", exact: true }).fill("250");
+  await expect(page.locator(".import-preview")).toHaveText("本机入账 +¥50");
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("需要丢弃的支出");
+  await page.getByRole("button", { name: "丢弃这条导入" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(page.locator("#importPage")).toContainText("本机储蓄入账 +¥150.00");
+  const final = await page.evaluate(() => operationStore.snapshot);
+  assert.equal(final.savings.currentBalance, 1350);
+  assert.deepEqual(final.lifeRecords.map(row => row.id), ["safe-life"]);
+  assert.equal(final.records.find(row => row.id === "review-toy").purchaseDate, "2026-12-01");
+  await page.getByRole("button", { name: "返回资料保险箱" }).click();
+  await expect(page.getByRole("button", { name: "上次导入结果", exact: true })).toBeVisible();
+});
+
+test("canceling import confirmation or file reading and malformed JSON all preserve the ledger", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const before = await page.evaluate(() => operationStore.archive());
+  await beginImport(page, { records: [] }, "dismiss");
+  await expect(page.locator("#backupImportFile")).toBeAttached();
+  await page.evaluate(() => { FileReader.prototype.readAsText = function () {}; });
+  await beginImport(page, { records: [] });
+  await page.getByRole("button", { name: "取消导入" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("已取消导入");
+  await page.reload();
+  await page.evaluate(() => window.wanwuReady);
+  await beginImport(page, Buffer.from("{"));
+  await expect(page.locator("#importPage h2")).toHaveText("导入失败");
+  await expect(page.locator("#importPage")).toContainText("JSON");
+  assert.deepEqual(await page.evaluate(() => operationStore.archive()), before);
+});
+
+test("a previous pending import stays accessible and review checks the latest local edit before applying a draft", async t => {
+  const meal = { id: "edit-in-other-tab", name: "同一笔支出", category: "食", amount: 10, date: baseDate };
+  const page = await pageFor(t, { [lifeKey]: JSON.stringify([meal]) }, 390, false);
+  await beginImport(page, { lifeRecords: [{ ...meal, amount: 30 }] });
+  await expect(page.locator("#importPage h2")).toHaveText("有待处理的冲突");
+  await importArchiveFile(page, Buffer.from(JSON.stringify({ records: [{ id: "after-review-start", name: "下个文件", category: "其他", status: "已入库", price: 10, date: baseDate }] })));
+  await page.getByRole("button", { name: /backup.json · 1 项待处理/ }).click();
+  await page.getByRole("button", { name: "同一笔支出", exact: true }).click();
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+  await page.getByRole("textbox", { name: "支出金额" }).fill("25");
+  const parallel = await page.context().newPage();
+  try {
+    await parallel.goto(`${origin}/mini%20program/index.html#/profile`);
+    await parallel.evaluate(() => window.wanwuReady);
+    assert.ok(await parallel.evaluate(async () => {
+      state.lifeRecords[0].amount = 15;
+      return saveLifeRecords();
+    }));
+    await page.getByRole("button", { name: "保存并合并" }).click();
+    await expect(page.locator(".import-error")).toContainText("核对新值");
+    assert.equal(await parallel.evaluate(() => operationStore.snapshot.lifeRecords[0].amount), 15);
+    await page.getByRole("button", { name: "编辑后合并" }).click();
+    await page.getByRole("textbox", { name: "支出金额" }).fill("25");
+    await page.getByRole("button", { name: "保存并合并" }).click();
+    await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+    assert.equal(await page.evaluate(() => operationStore.snapshot.lifeRecords[0].amount), 25);
+  } finally { await parallel.close(); }
 });
 
 test("restoring recent versions repeatedly preserves older snapshots and lets the user select one", async t => {
@@ -234,9 +344,7 @@ test("merging divergent price corrections and descriptive edits preserves both i
   const ambiguousDevice = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
   const ambiguous = JSON.parse(oldPriceBackup);
   ambiguous.operationLogs = [];
-  await ambiguousDevice.locator("#backupImportFile").setInputFiles({
-    name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(ambiguous)),
-  });
+  await beginImport(ambiguousDevice, ambiguous);
   await expect(ambiguousDevice.locator("#toast")).toContainText("无法确定哪次更正较新");
   assert.equal((await stored(ambiguousDevice))[0].paid, 100);
   const archive = await downloadBackup(other);
@@ -277,7 +385,7 @@ test("savings validates amount limits before committing and ordinary balances ro
   const copy = await pageFor(t, null, 390, false);
   await importArchiveFile(copy, await downloadBackup(page));
   const bad = { version: 5, records: [], operationLogs: [], savings: { transactions: [{ id: "oversize", amount: 100000000000000 }] } };
-  await copy.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(bad)) });
+  await beginImport(copy, bad);
   await expect(copy.locator("#toast")).toContainText("储蓄金额或累计余额超出");
   assert.equal(await copy.evaluate(() => operationStore.snapshot.savings.currentBalance), 123.45);
 });
@@ -295,13 +403,13 @@ test("first confirmation credits an old unconfirmed savings month and the log re
   assert.ok(saved.operationLogs.some(event => event.type === "saving" && event.amountCents === 4000));
 });
 
-test("invalid life expenses reject the whole archive before changing totals", async t => {
+test("invalid life expenses are held for review before changing totals", async t => {
   const row = { id: "expense-good", name: "原有支出", category: "食", date: "2026-12-02", amount: 13 };
   const page = await pageFor(t, { [lifeKey]: JSON.stringify([row]) }, 390, false);
   const before = await page.evaluate(() => operationStore.archive());
   for (const invalid of [{ amount: -25 }, { date: "2026-12-32" }, { amount: 1.001 }]) {
     const archive = { version: 5, records: [], operationLogs: [], lifeRecords: [{ ...row, id: "expense-bad", ...invalid }] };
-    await page.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(archive)) });
+    await beginImport(page, archive);
     await expect(page.locator("#toast")).toContainText("生活支出须使用有效日期");
     assert.deepEqual(await page.evaluate(() => operationStore.archive()), before);
   }
@@ -408,6 +516,183 @@ test("profile opens the existing wishlist and contribution panels in the browser
   await page.getByRole("link", { name: "进入补完计划" }).click();
   await expect(page).toHaveURL(/\/app\/index\.html\?contributions$/);
   await expect(page.locator("#contributionPanel")).toBeVisible();
+});
+
+test("new collections can be backfilled as sold with a known sale date and unknown purchase date", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.locator("#floatingAdd").click();
+  const form = page.locator("#collectionForm");
+  await form.locator('[name="name"]').fill("补录卖出的藏品");
+  await form.locator('[name="series"]').fill("测试厂牌");
+  await form.locator('[name="price"]').fill("90");
+  await form.locator('[data-form-status="已卖出"]').click();
+  const purchasePicker = form.locator('[data-input-name="date"]');
+  await purchasePicker.hover();
+  await purchasePicker.locator(".ant-picker-clear").click();
+  await form.locator('[name="soldDate"]').fill("2026-12-02");
+  await form.locator('[name="soldPrice"]').fill("150");
+  await page.locator("#formSaveButton").click();
+  await expect(page.locator("#toast")).toContainText("收藏已保存");
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, await downloadBackup(page));
+  const [record] = (await stored(copy));
+  assert.deepEqual([record.status, record.purchaseDate, record.soldDate, record.paid, record.soldPrice], ["已卖出", "", "2026-12-02", 90, 150]);
+  assert.equal(record.arrivalCompletedDate, undefined);
+  const journal = await copy.evaluate(() => operationStore.all());
+  assert.ok(journal.operationLogs.some(event => event.type === "sale" && event.amountCents === 15000));
+});
+
+test("a preorder may be sold and receive independent payment and arrival records", async t => {
+  const row = { id: "independent-steps", name: "按实际补录", series: "样品", category: "其他", date: "2026-12-01", status: "预定中", price: 100, paid: 20, paymentLedgerVersion: 1, payments: [{ type: "deposit", id: "initial-independent-steps", amount: 20, date: "2026-12-01" }] };
+  const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.getByRole("button", { name: "编辑 按实际补录", exact: true }).click();
+  await page.getByRole("button", { name: "登记售出", exact: true }).click();
+  const dialog = page.locator("dialog.inv-modal");
+  await dialog.locator('[name="soldDate"]').fill("2026-12-02");
+  await dialog.locator('[name="soldPrice"]').fill("150");
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  const [sold] = await stored(page);
+  assert.deepEqual([sold.status, sold.paid, sold.arrivalCompletedDate], ["已卖出", 20, undefined]);
+  await page.getByRole("button", { name: "确认到货", exact: true }).click();
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await page.getByRole("button", { name: "记录补款", exact: true }).click();
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  const [completed] = await stored(page);
+  assert.deepEqual([completed.status, completed.paid, completed.soldDate, completed.arrivalCompletedDate], ["已卖出", 100, "2026-12-02", baseDate]);
+});
+
+test("archived sale, purchase date and the initial payment date survive a different device's newer note", async t => {
+  const row = { id: "separate-state", name: "合并时保留售出", series: "样品", category: "其他", date: "2026-12-01", purchaseDate: "2026-12-01", status: "已入库", price: 100, paid: 100, paymentLedgerVersion: 1, updatedAt: `${baseDate}T03:00:00Z`, payments: [{ type: "purchase", id: "initial-separate-state", amount: 100, date: "2026-12-01" }] };
+  const main = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
+  const other = await pageFor(t, null, 390, false);
+  await importArchiveFile(other, await downloadBackup(main));
+  const edit = async page => {
+    await page.locator('#tabbar [data-route="collection"]').click();
+    await page.getByRole("button", { name: "编辑 合并时保留售出", exact: true }).click();
+    await page.getByRole("button", { name: "编辑资料" }).click();
+  };
+  await edit(main);
+  await main.locator('[data-input-name="date"] input').click();
+  await main.locator('.ant-picker-cell-in-view[title="2026-12-02"]').click();
+  await main.locator('[data-form-status="已卖出"]').click();
+  await main.locator('[name="soldPrice"]').fill("150");
+  await main.locator("#formSaveButton").click();
+  await expect(main.locator("#toast")).toContainText("收藏已更新");
+  await other.clock.setFixedTime(new Date(`${baseDate}T04:10:00Z`));
+  await edit(other);
+  await other.locator('[name="note"]').fill("另一设备只写备注");
+  await other.locator("#formSaveButton").click();
+  await expect(other.locator("#toast")).toContainText("收藏已更新");
+  const withoutRecentFields = async page => {
+    const archive = JSON.parse(await downloadBackup(page));
+    for (const field of ["purchaseDate", "status", "arrival"]) delete archive.records[0].fieldUpdatedAt[field];
+    return Buffer.from(JSON.stringify(archive));
+  };
+  const oldSales = await withoutRecentFields(main), oldNote = await withoutRecentFields(other);
+  const remote = await downloadBackup(other);
+  await importArchiveFile(main, remote);
+  await importArchiveFile(other, oldSales);
+  const old = await pageFor(t, null, 390, false);
+  await importArchiveFile(old, oldSales);
+  await importArchiveFile(old, oldNote);
+  for (const page of [main, other, old]) {
+    const [record] = await stored(page);
+    assert.deepEqual([record.status, record.soldPrice, record.purchaseDate, record.payments[0].date, record.note], ["已卖出", 150, "2026-12-02", "2026-12-02", "另一设备只写备注"]);
+  }
+});
+
+test("the sum of valid payments from multiple backups must remain within the supported range", async t => {
+  const source = { id: "limit-merge", name: "累计上限", category: "其他", status: "预定中", date: baseDate, purchaseDate: baseDate, pricePending: true, paymentLedgerVersion: 1, paid: 6000000000 };
+  const archive = id => ({ ...source, payments: [{ id, type: "balance", date: baseDate, amount: 6000000000 }] });
+  const page = await pageFor(t, { [key]: JSON.stringify([archive("local-payment")]) }, 390, false);
+  const before = await page.evaluate(() => operationStore.archive());
+  const incoming = { version: 5, records: [archive("other-payment")], operationLogs: [] };
+  await beginImport(page, incoming);
+  await expect(page.locator("#toast")).toContainText("累计实付超过可记录范围");
+  assert.deepEqual(await page.evaluate(() => operationStore.archive()), before);
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, await downloadBackup(page));
+  assert.equal((await stored(copy))[0].paid, 6000000000);
+});
+
+test("savings month drafts are independent and a negative balance dialog can be canceled", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.locator('#tabbar [data-route="savings"]').click();
+  await page.locator("#savingsSalary").fill("5200");
+  await page.locator("#savingsActual").fill("-50");
+  await page.locator("#savingsNote").fill("十二月草稿");
+  await page.locator("#savingsNextMonth").click();
+  await page.locator("#savingsSalary").fill("4800");
+  await page.locator("#savingsPrevMonth").click();
+  await expect(page.locator("#savingsSalary")).toHaveValue("5200");
+  await expect(page.locator("#savingsActual")).toHaveValue("-50");
+  await expect(page.locator("#savingsNote")).toHaveValue("十二月草稿");
+  await page.locator("#saveSavingsMonth").click();
+  await expect(page.locator(".savings-balance-amount")).toHaveText("-¥50.00");
+  await page.locator("#adjustSavingsBalance").click();
+  const dialog = page.locator("#savingsBalanceDialog");
+  await dialog.getByRole("button", { name: "取消" }).click();
+  await expect(dialog).not.toBeVisible();
+  await page.locator("#savingsNextMonth").click();
+  await expect(page.locator("#savingsSalary")).toHaveValue("4800");
+});
+
+test("after importing a monthly saving, the source balance is labeled separately from the local ledger", async t => {
+  const page = await pageFor(t, { [savingsKey]: JSON.stringify({ currentBalance: 1000 }) }, 390, false);
+  const backup = { version: 5, records: [], operationLogs: [], savings: {
+    months: { "2026-12": { salary: 3000, actual: 100, confirmed: true, confirmedAt: `${baseDate}T03:00:00Z` } },
+    transactions: [{ id: "other-opening", amount: 500 }, { id: "other-month", amount: 100 }],
+    logs: [{ id: "other-log", type: "month", month: "2026-12", title: "来源月份已确认", balance: 600, actual: 100 }],
+  } };
+  await importArchiveFile(page, Buffer.from(JSON.stringify(backup)));
+  await page.locator('#tabbar [data-route="savings"]').click();
+  await expect(page.locator(".savings-balance-amount")).toHaveText("¥1,100.00");
+  await page.getByRole("tab", { name: "操作日志" }).click();
+  await expect(page.locator(".savings-log-item")).toContainText("来源备份余额¥600.00");
+  const exported = JSON.parse(await downloadBackup(page));
+  assert.equal(exported.savings.logs[0].balanceSource, "backup");
+});
+
+test("Chinese business dates agree across life and savings when the device local date is a different year", async t => {
+  const page = await pageFor(t, null, 390, false, { timezoneId: "America/Los_Angeles", instant: "2026-12-31T16:30:00Z" });
+  await page.locator('#tabbar [data-route="savings"]').click();
+  await expect(page.locator("#savingsMonthInput")).toHaveValue("2027-01");
+  await page.locator('#tabbar [data-route="life"]').click();
+  await page.locator('[data-life-period="month"]').click();
+  await expect(page.locator(".life-card-title")).toHaveText("2027 年 01 月生活支出");
+  await page.locator("#floatingAdd").click();
+  const form = page.locator("#lifeExpenseForm");
+  await expect(form.locator('[name="date"]')).toHaveValue("2027-01-01");
+  await form.locator('[name="name"]').fill("跨时区支出");
+  await form.locator('[name="amount"]').fill("30");
+  await page.locator("#formSaveButton").click();
+  await expect(page.locator(".life-investment .big-money")).toHaveText("¥30");
+});
+
+test("legacy backups are counted and late profile hydration preserves the backup chooser", async t => {
+  const record = { id: "legacy-history", name: "旧版快照", series: "样品", category: "其他", date: baseDate, status: "已入库", price: 100 };
+  const backupKey = "hangar07-backups-v1:本地镜像";
+  const page = await pageFor(t, { [backupKey]: JSON.stringify([{ createdAt: `${baseDate}T03:00:00Z`, payload: JSON.stringify([record]) }]) }, 390, false);
+  let release;
+  const delayed = new Promise(resolve => { release = resolve; });
+  await page.route("**/api-snapshots/app-session.json", async route => {
+    await delayed;
+    await route.fulfill({ json: { authenticated: true, user: { username: "已加载的账号" } } });
+  });
+  try {
+    await page.reload();
+    await page.evaluate(() => window.wanwuReady);
+    await expect(page.locator(".data-backup-status")).toContainText("已自动保存 1 个版本");
+    await page.locator("#backupHistory").click();
+    const dialog = page.locator("#backupHistoryDialog");
+    await expect(dialog).toBeVisible();
+    release();
+    await expect(page.locator("#profileUsername")).toHaveText("已加载的账号");
+    await expect(dialog.locator("option")).toContainText("仅收藏 · 1 条");
+    await expect(dialog).toBeVisible();
+  } finally { release(); }
 });
 
 test("editing a legacy collection note preserves monthly expenses and the savings estimate", async t => {
@@ -720,10 +1005,10 @@ test("confirming an unknown preorder price preserves the payment plan separately
   assert.equal(saved.arrivalDate, "");
 });
 
-test("sale rejects dates before arrival and payment and a reversed sale leaves the sold list", async t => {
+test("sale may predate arrival and later payments, but not purchase, and a reversed sale leaves the sold list", async t => {
   const record = {
     id: "sale-chronology", name: "检查售出日期", category: "其他", series: "测试", status: "已入库",
-    date: "2026-11-29", arrivalCompletedDate: baseDate, price: 100, paymentLedgerVersion: 1,
+    date: "2026-11-29", purchaseDate: "2026-11-29", arrivalCompletedDate: baseDate, price: 100, paymentLedgerVersion: 1,
     payments: [{ id: "initial-sale-chronology", type: "deposit", amount: 20, date: "2026-11-29" },
       { id: "sale-chronology-payment", type: "balance", amount: 80, date: "2026-12-02" }],
   };
@@ -734,12 +1019,10 @@ test("sale rejects dates before arrival and payment and a reversed sale leaves t
   const dialog = page.locator("dialog.inv-modal");
   await dialog.locator('[name="status"]').selectOption("sold");
   await dialog.locator('[name="soldPrice"]').fill("120");
-  for (const early of ["2026-12-01", "2026-12-02"]) {
-    await dialog.locator('[name="soldDate"]').fill(early);
-    await dialog.getByRole("button", { name: "确认保存" }).click();
-    await expect(dialog.locator(".inv-form-error")).toContainText("售出日期不能早于");
-  }
-  await dialog.locator('[name="soldDate"]').fill(baseDate);
+  await dialog.locator('[name="soldDate"]').fill("2026-11-28");
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await expect(dialog.locator(".inv-form-error")).toContainText("售出日期不能早于购买日期");
+  await dialog.locator('[name="soldDate"]').fill("2026-12-01");
   await dialog.getByRole("button", { name: "确认保存" }).click();
   await expect(page.locator(".inv-detail-title")).toContainText("已卖出");
   await page.getByRole("button", { name: "编辑资料" }).click();
@@ -997,19 +1280,21 @@ test('log archives round-trip with image references, deduplicate, reject conflic
   await page.evaluate(async () => { state.lifeRecords = [{ id: 'image-log', name: '有凭证的支出', category: '食', amount: 30, date: '2026-12-03', imageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2kAAAAASUVORK5CYII=' }]; await saveLifeRecords(); });
   const archive = await page.evaluate(() => buildDataArchive()); assert.equal(archive.version, 5); assert.equal(archive.operationAssets.length, 1);
   await page.locator('#openOperationLogs').click(); await page.locator('.op-row').click(); await expect(page.locator('.op-image')).toHaveCount(1);
-  const copy = await pageFor(t, null, 390, false); copy.on('dialog', dialog => dialog.accept());
+  const copy = await pageFor(t, null, 390, false);
   const importFile = async data => {
-    await copy.locator('#toast').evaluate(element => element.textContent = '');
-    await copy.locator('#backupImportFile').setInputFiles({ name: '日志备份.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
-    await expect(copy.locator('#toast')).toContainText(/合并完成|导入失败/);
+    await beginImport(copy, data);
+    await expect(copy.locator('#importPage h2')).toHaveText(/导入完成|无冲突记录已导入|有待处理的冲突/);
+    await copy.locator('#tabbar [data-route="profile"]').click();
   };
   await importFile(archive); const first = await copy.evaluate(() => operationStore.archive()); assert.equal(first.snapshot.lifeRecords.length, 1); assert.equal(first.operationAssets.length, 1);
   await importFile(archive); assert.equal((await copy.evaluate(() => operationStore.all())).operationLogs.length, first.operationLogs.length);
   const corrupted = structuredClone(archive); corrupted.lifeRecords[0].name = '不应保存的篡改'; corrupted.operationLogs[0].amountCents = -99900;
   await copy.locator('#toast').evaluate(element => element.textContent = ''); await importFile(corrupted);
   assert.deepEqual(await copy.evaluate(() => operationStore.archive()), first);
+  copy.once("dialog", dialog => dialog.accept());
   await copy.locator('#clearTestData').click(); await copy.waitForFunction(() => !operationSaving); assert.equal(await copy.evaluate(() => state.lifeRecords.length), 0);
   const cleared = await copy.evaluate(() => operationStore.all()); assert.ok(cleared.operationLogs.some(entry => entry.type === 'clear')); assert.ok(cleared.operationLogs.some(entry => entry.id === archive.operationLogs[0].id));
+  copy.once("dialog", dialog => dialog.accept());
   await copy.locator('#restorePrevious').click(); await expect(copy.locator('#toast')).toContainText('已恢复上版'); assert.equal(await copy.evaluate(() => state.lifeRecords.length), 1);
   assert.ok((await copy.evaluate(() => operationStore.all())).operationLogs.some(entry => entry.type === 'restore'));
   await copy.locator('#openOperationLogs').click(); await expect(copy.locator('.op-row')).not.toHaveCount(0); const parent = await copy.evaluate(async () => (await operationStore.all()).operationLogs.find(entry => entry.type === 'restore'));
@@ -1824,6 +2109,7 @@ test("repeated JSON import preserves event ids and does not duplicate fixture co
   page.on("dialog", (dialog) => dialog.accept());
   const fixture = globalThis.MiniInvestmentFixtures.create(baseDate);
   for (let index = 0; index < 2; index++) {
+    await page.locator('#tabbar [data-route="profile"]').click();
     await page.locator("#backupImportFile").setInputFiles({ name: "fixtures.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ version: 4, records: fixture.records })) });
     await expect(page.locator("#toast")).toContainText("合并完成");
     assert.equal((await stored(page)).length, 43);
@@ -1834,8 +2120,8 @@ test("invalid imported amounts are rejected before modifying existing data", asy
   await writeFixtures(page);
   const original = await stored(page);
   const invalid = { ...globalThis.MiniInvestmentFixtures.create(baseDate).records[0], price: -1 };
-  await page.locator("#backupImportFile").setInputFiles({ name: "invalid.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ records: [invalid] })) });
-  await expect(page.locator("#toast")).toContainText("导入失败");
+  await beginImport(page, { records: [invalid] });
+  await expect(page.locator("#importPage h2")).toHaveText("有待处理的冲突");
   assert.deepEqual(await stored(page), original);
 });
 test("390px complete board, profile entry, detail edit and calendar are usable", async (t) => {
