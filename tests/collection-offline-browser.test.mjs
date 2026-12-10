@@ -31,6 +31,7 @@ let revision = "first";
 let appVersion = "1.0.0";
 let brokenDeployment = false;
 let brokenStylesheetRequests = 0;
+let delayedStylesheet;
 
 before(async () => {
   server = createServer(async (req, res) => {
@@ -53,6 +54,7 @@ before(async () => {
       brokenStylesheetRequests++;
       return res.writeHead(503).end();
     }
+    if (pathname.endsWith("/styles.css") && delayedStylesheet) await delayedStylesheet;
     try {
       let body = await readFile(file);
       if (file === resolve(root, "mini program", "index.html")) {
@@ -129,7 +131,12 @@ test("107 saved collections open offline, warm covers survive reopening, and fai
   const result = page.getByRole("dialog", { name: "封面检查完成" });
   await expect(result).toContainText("0 张加载失败");
   await expect(page.locator("#collectionCoverStatus")).toHaveCount(0);
-  await result.getByRole("button", { name: "确定" }).click();
+  await expect(result.getByRole("heading")).toBeFocused();
+  const confirm = result.getByRole("button", { name: "确定" });
+  await page.keyboard.press("Tab");
+  await expect(confirm).toBeFocused();
+  await expect(confirm).toHaveCSS("outline-style", "none");
+  await confirm.click();
   await expect(result).toHaveCount(0);
   await failed.scrollIntoViewIfNeeded();
   await expect(failed.locator("img.loaded")).toHaveCount(1);
@@ -225,11 +232,28 @@ test("profile shows the running release and restarts only after its replacement 
   await refresh.click();
   await expect(status).toHaveText("新版下载失败，点击重试");
   await expect(version).toHaveText("当前版本 v1.0.0");
+  const progress = page.locator("#appUpdateProgress");
+  await expect(progress).toHaveAttribute("data-stage", "failed");
+  await expect(progress.locator("details")).toHaveAttribute("open", "");
+  await expect(progress.locator("li[data-state=failed]")).toContainText("下载失败（HTTP 503）");
+  await expect(refresh).toHaveText("重试更新");
 
   brokenDeployment = false;
+  let releaseStylesheet;
+  delayedStylesheet = new Promise(resolve => { releaseStylesheet = resolve; });
+  t.after(() => { releaseStylesheet(); delayedStylesheet = undefined; });
   await refresh.click();
+  await expect(progress.locator("progress")).toHaveAttribute("max", "16");
+  await expect(progress.locator("progress")).toHaveAttribute("value", "2");
+  await expect(progress.locator("#appUpdatePercent")).toHaveText("12%");
+  await expect(progress.locator("li[data-state=downloading]")).toContainText("页面样式");
+  await expect(version).toHaveText("当前版本 v1.0.0");
+  releaseStylesheet();
+  delayedStylesheet = undefined;
   await expect(version).toHaveText("当前版本 v1.0.1");
   await expect(status).toHaveText("已是最新版");
+  await expect(progress).toBeHidden();
+  await expect(page.locator("#toast")).toHaveText("已更新到 v1.0.1");
   await expect(refresh).toHaveText("检查更新");
   assert.match(page.url(), /\?v=offline-1#\/profile$/);
   assert.equal(await page.evaluate(() => state.records[0]?.name), "保留收藏");

@@ -22,27 +22,68 @@ function isLocalAsset(url) {
   );
 }
 
-function refreshShell(force = false) {
-  if (force && refreshingShell) return refreshingShell.catch(() => {}).then(() => refreshShell(true));
-  refreshingShell ??= stageShell(force).finally(() => { refreshingShell = undefined; });
-  return refreshingShell;
+function shellRefreshTask(force = false, expectedVersion = "") {
+  if (refreshingShell) return refreshingShell;
+  const task = { progress: { stage: "checking", version: "", files: [] }, listeners: new Set() };
+  refreshingShell = task;
+  const report = updates => {
+    Object.assign(task.progress, updates);
+    for (const listener of task.listeners) listener(task.progress);
+  };
+  task.promise = stageShell(force, expectedVersion, report).catch(error => {
+    report({ stage: "failed", error: error.message });
+    throw error;
+  }).finally(() => { refreshingShell = undefined; });
+  return task;
 }
 
-async function stageShell(force) {
+function refreshShell() {
+  return shellRefreshTask().promise;
+}
+
+async function stageUpdateForClient({ version, showProgress }, port) {
+  const observe = async task => {
+    const listener = progress => {
+      if (showProgress && (!version || !progress.version || progress.version === version)) {
+        try { port.postMessage({ type: "progress", ...progress }); } catch {}
+      }
+    };
+    task.listeners.add(listener);
+    listener(task.progress);
+    try {
+      return await task.promise;
+    } finally {
+      task.listeners.delete(listener);
+    }
+  };
+  const existing = refreshingShell;
+  if (existing) {
+    try {
+      const ready = await observe(existing);
+      if (!version || ready === version) return ready;
+    } catch (error) {
+      if (version && existing.progress.version === version) throw error;
+    }
+  }
+  return observe(shellRefreshTask(true, version));
+}
+
+async function stageShell(force, expectedVersion, report) {
   const sourceUrl = new URL(indexUrl);
   if (force) sourceUrl.searchParams.set("wanwu-version-check", Date.now());
-  const response = await fetch(sourceUrl, { cache: force ? "no-store" : "no-cache" });
+  const response = await fetch(sourceUrl, { cache: force ? "no-store" : "no-cache" })
+    .catch(() => { throw new Error("无法连接更新服务器"); });
   if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
-    throw new Error("Unable to load the app page");
+    throw new Error(`新版入口获取失败（HTTP ${response.status}）`);
   }
   const html = await response.text();
   const version = /<meta name="wanwu-app-version" content="([^"]+)"/i.exec(html)?.[1] || "";
+  if (expectedVersion && version !== expectedVersion) throw new Error("新版资源尚在发布，请稍后重试");
+  report({ version });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
   const revision = Array.from(new Uint8Array(digest).slice(0, 12), byte => byte.toString(16).padStart(2, "0")).join("");
   const cache = await caches.open(shellCacheName);
   const previous = (await cache.match(indexUrl))?.headers.get(shellRevisionHeader);
-  if (previous === revision) return version;
-
   const assets = new Map();
   // The app declares its scripts and styles directly in its HTML.
   const page = html.replace(/(<script\b[^>]*?\bsrc="|<link\b[^>]*?\brel="stylesheet"[^>]*?\bhref=")([^"]+)"/gi,
@@ -54,18 +95,45 @@ async function stageShell(force) {
       assets.set(versioned.href, url);
       return prefix + versioned.href.replaceAll("&", "&amp;") + '"';
     });
-  if (!assets.size) throw new Error("The app page has no local assets");
+  if (!assets.size) throw new Error("新版入口缺少依赖清单");
+  const entries = [...assets].map(([key, url]) => ({
+    key, url, file: { name: decodeURIComponent(url.pathname.split("/").pop()), state: "waiting" },
+  }));
+  const entryPage = { name: "index.html", state: "waiting" };
+  const files = [...entries.map(entry => entry.file), entryPage];
+  if (previous === revision) {
+    const at = Date.now();
+    for (const file of files) Object.assign(file, { state: "ready", at });
+    report({ stage: "ready", files });
+    return version;
+  }
+  report({ stage: "downloading", files });
+  const setFile = (file, state, reason = "") => {
+    Object.assign(file, { state, reason, at: Date.now() });
+    report({ files });
+  };
 
   // Publish the entry page only once all of its versioned dependencies are stored.
   try {
-    const entries = [...assets];
     for (let start = 0; start < entries.length; start += 3) {
-      const batch = await Promise.allSettled(entries.slice(start, start + 3).map(async ([key, url]) => {
-        const asset = await fetch(url, { cache: "no-cache" });
-        if (!asset.ok || asset.headers.get("content-type")?.includes("text/html")) {
-          throw new Error("Unable to load app dependency " + url.pathname);
+      const batch = await Promise.allSettled(entries.slice(start, start + 3).map(async ({ key, url, file }) => {
+        setFile(file, "downloading");
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 45000);
+        try {
+          const asset = await fetch(url, { cache: "no-cache", signal: controller.signal })
+            .catch(() => { throw new Error("网络请求失败"); });
+          if (!asset.ok) throw new Error(`下载失败（HTTP ${asset.status}）`);
+          if (asset.headers.get("content-type")?.includes("text/html")) throw new Error("服务器返回的文件类型有误");
+          await cache.put(key, asset).catch(() => { throw new Error("写入手机缓存失败"); });
+          setFile(file, "ready");
+        } catch (error) {
+          const reason = controller.signal.aborted ? "下载超时" : error.message;
+          setFile(file, "failed", reason);
+          throw new Error(reason);
+        } finally {
+          clearTimeout(timeout);
         }
-        await cache.put(key, asset);
       }));
       const failed = batch.find(result => result.status === "rejected");
       if (failed) throw failed.reason;
@@ -74,7 +142,18 @@ async function stageShell(force) {
     for (const header of ["content-encoding", "content-length", "etag"]) headers.delete(header);
     headers.set("content-type", "text/html; charset=utf-8");
     headers.set(shellRevisionHeader, revision);
-    await cache.put(indexUrl, new Response(page, { headers }));
+    report({ stage: "activating" });
+    setFile(entryPage, "downloading");
+    try {
+      await cache.put(indexUrl, new Response(page, { headers }));
+      entryPage.state = "ready";
+      entryPage.at = Date.now();
+      report({ stage: "ready", files });
+    } catch {
+      const reason = "写入新版入口失败";
+      setFile(entryPage, "failed", reason);
+      throw new Error(reason);
+    }
   } catch (error) {
     await Promise.allSettled([...assets.keys()].map(key => cache.delete(key)));
     throw error;
@@ -216,7 +295,7 @@ async function warmCollectionCovers(values) {
 self.addEventListener("message", event => {
   if (event.data?.type === "prepare-app-update" && event.ports[0]) {
     const port = event.ports[0];
-    event.waitUntil(refreshShell(true).then(
+    event.waitUntil(stageUpdateForClient(event.data, port).then(
       version => port.postMessage({ version }),
       () => port.postMessage({ version: "" }),
     ));

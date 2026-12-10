@@ -10,7 +10,8 @@ const SAVINGS_PRIVACY_KEY = "wanwu-savings-balance-hidden-v1";
 const STORAGE_COMPACTED_KEY = "wanwu-storage-compacted-v2";
 const COVER_RETRY_PARAMETER = "wanwu-cover-retry";
 const appVersion = document.querySelector('meta[name="wanwu-app-version"]')?.content || "";
-const profileVersion = { latest: "", message: "", checkedAt: null, request: null, applying: false };
+const APP_UPDATE_TARGET_KEY = "wanwu-app-update-target";
+const profileVersion = { latest: "", message: "", checkedAt: null, request: null, applying: false, progress: null, detailsOpen: false };
 const COMPRESSED_IMAGE_MAX_BYTES = 180 * 1024;
 const COMPRESSED_IMAGE_MAX_SIDE = 1280;
 const businessYear = () => Number(MiniInvestment.today().slice(0, 4));
@@ -946,6 +947,12 @@ function profileView() {
       <div><h3>当前版本 ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
       <button class="app-version-button" id="refreshAppVersion" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>检查更新</span></button>
     </div>
+    <section class="app-update-progress" id="appUpdateProgress" aria-labelledby="appUpdateTitle" hidden>
+      <div class="app-update-heading"><h3 id="appUpdateTitle"></h3><strong id="appUpdatePercent"></strong></div>
+      <progress aria-label="版本更新进度"></progress>
+      <p id="appUpdateStatus" role="status"></p>
+      <details id="appUpdateDetails"${profileVersion.detailsOpen ? " open" : ""}><summary>查看更新明细</summary><ol></ol></details>
+    </section>
     ${profileSavingsCard()}
     <p class="profile-section-title">收藏画像</p>
     <div class="collection-portrait"><p class="eyebrow">MY COLLECTION</p><h3>${escapeHtml(count ? `${favorite}收藏者` : "等待第一件收藏")}</h3><p>${count ? `最常收藏 ${favorite}` : "从第一件藏品开始生成收藏画像"}</p><div class="portrait-stats"><div><strong>${count}</strong><span>件收藏</span></div><div><strong>${yearCount}</strong><span>今年新增</span></div><div><strong>${preorders}</strong><span>仍在预定</span></div></div><div class="portrait-actions"><div class="portrait-link" data-go="collection" role="button" tabindex="0">打开收藏库 <b>›</b></div><button type="button" data-go="collection-wall">生成收藏墙</button></div></div>
@@ -1276,7 +1283,7 @@ function showCollectionCoverResult({ total, available, restored, failed, missing
   dialog.className = "savings-dialog cover-check-dialog";
   dialog.setAttribute("aria-labelledby", "collectionCoverResultTitle");
   dialog.setAttribute("aria-describedby", "collectionCoverResultSummary");
-  dialog.innerHTML = `<form method="dialog"><h2 id="collectionCoverResultTitle">封面检查完成</h2><p id="collectionCoverResultSummary">${escapeHtml(summary)}</p><div><button type="submit" autofocus>确定</button></div></form>`;
+  dialog.innerHTML = `<form method="dialog"><h2 id="collectionCoverResultTitle" tabindex="-1" autofocus>封面检查完成</h2><p id="collectionCoverResultSummary">${escapeHtml(summary)}</p><div><button type="submit">确定</button></div></form>`;
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   shell.append(dialog);
   dialog.showModal();
@@ -2226,7 +2233,55 @@ function renderProfileVersionStatus() {
   card.dataset.updateAvailable = String(updateAvailable);
   card.querySelector("#appVersionStatus").textContent = profileVersion.message;
   button.disabled = Boolean(profileVersion.request || profileVersion.applying);
-  button.querySelector("span").textContent = profileVersion.applying ? "正在更新…" : updateAvailable ? "更新并重启" : "检查更新";
+  button.querySelector("span").textContent = profileVersion.applying ? "正在更新…"
+    : profileVersion.progress?.stage === "failed" ? "重试更新" : updateAvailable ? "更新并重启" : "检查更新";
+  renderAppUpdateProgress();
+}
+
+function renderAppUpdateProgress() {
+  const panel = content.querySelector("#appUpdateProgress");
+  if (!panel) return;
+  const progress = profileVersion.progress;
+  panel.hidden = !progress;
+  if (!progress) return;
+  const { stage, version, files, error } = progress;
+  const ready = files.filter(file => file.state === "ready").length;
+  const meter = panel.querySelector("progress");
+  const count = files.length ? `已准备 ${ready} / ${files.length} 项` : "";
+  const current = files.find(file => file.state === "downloading");
+  const failed = files.find(file => file.state === "failed");
+  const labels = {
+    "index.html": "新版页面入口", "app.js": "收藏库页面脚本", "styles.css": "页面样式",
+    "operation-store.js": "本地数据模块", "import-data.js": "备份导入模块",
+  };
+  const label = file => labels[file?.name] || file?.name || "";
+  const stages = {
+    checking: "正在检查新版资源…",
+    downloading: current ? `正在下载 ${label(current)}` : "正在准备新版资源",
+    activating: "正在保存新版入口",
+    ready: "新版资源已准备好",
+    restarting: "正在重启页面…",
+    failed: failed ? `${label(failed)} · ${failed.reason}` : error || "更新暂时中断，请重试",
+  };
+  panel.dataset.stage = stage;
+  panel.querySelector("#appUpdateTitle").textContent = version ? `更新到 v${version}` : "检查更新";
+  panel.querySelector("#appUpdatePercent").textContent = files.length ? `${Math.floor(ready / files.length * 100)}%` : "";
+  panel.querySelector("#appUpdateStatus").textContent = [count, stages[stage]].filter(Boolean).join(" · ");
+  if (files.length) {
+    meter.max = files.length;
+    meter.value = ready;
+  } else {
+    meter.removeAttribute("value");
+  }
+  meter.hidden = stage === "failed" && !files.length;
+  const details = panel.querySelector("details");
+  details.hidden = !files.length;
+  if (details.open !== profileVersion.detailsOpen) details.open = profileVersion.detailsOpen;
+  const messages = { waiting: "等待下载", downloading: "正在准备", ready: "已缓存", failed: "失败" };
+  details.querySelector("ol").innerHTML = files.map(({ name, state, reason, at }) => {
+    const time = at ? new Date(at).toLocaleTimeString("zh-CN", { hour12: false }) : "";
+    return `<li data-state="${escapeHtml(state)}"><span>${escapeHtml(labels[name] || name)}</span><span>${messages[state] || ""}</span>${time || reason ? `<small>${escapeHtml([time, reason].filter(Boolean).join(" · "))}</small>` : ""}</li>`;
+  }).join("");
 }
 
 function checkProfileVersion() {
@@ -2260,9 +2315,10 @@ function checkProfileVersion() {
   return profileVersion.request;
 }
 
-function prepareProfileUpdate(serviceWorker) {
+function prepareProfileUpdate(serviceWorker, version) {
   return new Promise((resolve, reject) => {
     let channel;
+    let timeout;
     const finish = (error, version) => {
       window.clearTimeout(timeout);
       serviceWorker.removeEventListener("controllerchange", requestUpdate);
@@ -2270,18 +2326,32 @@ function prepareProfileUpdate(serviceWorker) {
       if (error) reject(error);
       else resolve(version);
     };
+    const armTimeout = () => {
+      window.clearTimeout(timeout);
+      timeout = window.setTimeout(() => finish(new Error("等待更新响应超时")), 60000);
+    };
     const requestUpdate = () => {
       if (!serviceWorker.controller) return;
       channel?.port1.close();
       channel = new MessageChannel();
-      channel.port1.onmessage = event => finish(null, event.data?.version);
+      channel.port1.onmessage = event => {
+        const payload = event.data;
+        if (payload?.type === "progress") {
+          armTimeout();
+          profileVersion.progress = payload;
+          if (payload.stage === "failed") profileVersion.detailsOpen = true;
+          renderAppUpdateProgress();
+          return;
+        }
+        finish(null, payload?.version);
+      };
       try {
-        serviceWorker.controller.postMessage({ type: "prepare-app-update" }, [channel.port2]);
+        serviceWorker.controller.postMessage({ type: "prepare-app-update", version, showProgress: true }, [channel.port2]);
       } catch (error) {
         finish(error);
       }
     };
-    const timeout = window.setTimeout(() => finish(new Error("App update timed out")), 25000);
+    armTimeout();
     serviceWorker.addEventListener("controllerchange", requestUpdate);
     requestUpdate();
   });
@@ -2290,23 +2360,42 @@ function prepareProfileUpdate(serviceWorker) {
 async function updateFromProfile() {
   if (profileVersion.applying) return;
   profileVersion.applying = true;
+  profileVersion.progress = { stage: "checking", version: "", files: [] };
   try {
     const version = await checkProfileVersion();
-    if (!version || version === appVersion || state.route !== "profile") return;
+    if (!version) {
+      Object.assign(profileVersion.progress, { stage: "failed", error: profileVersion.message });
+      return;
+    }
+    if (version === appVersion || state.route !== "profile") {
+      profileVersion.progress = null;
+      return;
+    }
+    profileVersion.progress.version = version;
     profileVersion.message = `正在获取 v${version}…`;
     renderProfileVersionStatus();
     const serviceWorker = navigator.serviceWorker;
     if (serviceWorker?.controller) {
-      const prepared = await prepareProfileUpdate(serviceWorker);
-      if (!prepared || prepared === appVersion) throw new Error("The updated app is not ready");
-      if (state.route === "profile" && !operationSaving) location.reload();
+      const prepared = await prepareProfileUpdate(serviceWorker, version);
+      if (prepared !== version) throw new Error("新版资料暂未准备好");
+      if (state.route === "profile" && !operationSaving) {
+        profileVersion.progress.stage = "restarting";
+        renderAppUpdateProgress();
+        try { sessionStorage.setItem(APP_UPDATE_TARGET_KEY, prepared); } catch {}
+        location.reload();
+      }
       else profileVersion.message = `新版 v${prepared} 已准备好，需要重启`;
     } else if (!operationSaving) {
+      profileVersion.progress.stage = "restarting";
+      renderAppUpdateProgress();
+      try { sessionStorage.setItem(APP_UPDATE_TARGET_KEY, version); } catch {}
       const url = new URL(location.href);
       url.searchParams.set("wanwu-version-check", Date.now());
       location.replace(url);
     }
-  } catch {
+  } catch (error) {
+    if (profileVersion.progress.stage !== "failed") Object.assign(profileVersion.progress, { stage: "failed", error: error.message });
+    profileVersion.detailsOpen = true;
     profileVersion.message = "新版下载失败，点击重试";
   } finally {
     profileVersion.applying = false;
@@ -2316,6 +2405,9 @@ async function updateFromProfile() {
 
 function bindProfileEvents() {
   content.querySelector("#refreshAppVersion").addEventListener("click", updateFromProfile);
+  content.querySelector("#appUpdateDetails").addEventListener("toggle", event => {
+    if (event.target.isConnected) profileVersion.detailsOpen = event.target.open;
+  });
   renderProfileVersionStatus();
   if (!profileVersion.applying && (profileVersion.checkedAt == null || Date.now() - profileVersion.checkedAt > 30000)) checkProfileVersion();
   const avatarFile = content.querySelector("#profileAvatarFile");
@@ -2781,6 +2873,13 @@ window.wanwuReady = (async () => {
   state.selectedYear = [...new Set([businessYear(), ...state.records.map(yearOf)])].sort((a, b) => b - a)[0];
   if (!location.hash) history.replaceState(null, '', '#/dashboard');
   restoreRouteState();
+  try {
+    const target = sessionStorage.getItem(APP_UPDATE_TARGET_KEY);
+    if (target === appVersion) {
+      sessionStorage.removeItem(APP_UPDATE_TARGET_KEY);
+      showToast(`已更新到 v${appVersion}`);
+    }
+  } catch {}
   hydrateProfileSnapshot();
 })().catch(error => {
   content.innerHTML = `<section class="page"><div class="empty-state"><p>${escapeHtml(error.message)}</p><button type="button" id="retryOperationStorage">重新加载</button></div></section>`;
