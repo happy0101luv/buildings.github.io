@@ -169,7 +169,7 @@
   }
   class Store {
     constructor(name = 'wanwu-operation-journal-v1') { this.name = name; this.db = null; this.revision = 0; this.snapshot = null; this.backups = []; this.busy = false; }
-    async open(initial, original = initial) {
+    async open(loadLegacy) {
       this.db = await new Promise((resolve, reject) => {
         const request = indexedDB.open(this.name, 2);
         request.onupgradeneeded = () => {
@@ -187,20 +187,28 @@
         request.onblocked = () => reject(Error('日志存储正在升级，请关闭其他页面后重试'));
       });
       const found = await this.getState();
-      if (found) { this.snapshot = clone(found.snapshot); this.revision = found.revision; this.backups = found.backups || []; return clone(found.snapshot); }
+      if (found) {
+        this.snapshot = clone(found.snapshot);
+        this.revision = found.revision;
+        this.backups = found.backups || [];
+        return { snapshot: clone(this.snapshot), migrated: false };
+      }
+      const { snapshot, original } = loadLegacy();
       const history = await prepare(legacy(original));
+      let migrated = false;
       await new Promise((resolve, reject) => {
         const tx = this.db.transaction(['state', 'events', 'assets'], 'readwrite');
         const request = tx.objectStore('state').get('current');
         request.onsuccess = () => {
           if (request.result) { this.snapshot = request.result.snapshot; this.revision = request.result.revision; this.backups = request.result.backups || []; return; }
-          this.snapshot = clone(initial); this.revision = 1;
+          this.snapshot = clone(snapshot); this.revision = 1;
+          migrated = true;
           tx.objectStore('state').add({ id: 'current', revision: 1, snapshot: this.snapshot });
           history.events.forEach(event => tx.objectStore('events').put({ ...event, sequence: 0 })); history.assets.forEach(asset => tx.objectStore('assets').put(asset));
         };
         tx.oncomplete = resolve; tx.onabort = () => reject(Error('原有数据迁移失败，原存储仍保留，请重试'));
       });
-      return clone(this.snapshot);
+      return { snapshot: clone(this.snapshot), migrated };
     }
     getState(id = 'current') { return new Promise((resolve, reject) => { const request = this.db.transaction('state').objectStore('state').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
     saveAvatar(src) {

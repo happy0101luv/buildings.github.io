@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { extname, resolve, sep } from "node:path";
+import { after, before, test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const require = createRequire(new URL("../../../auto/package.json", import.meta.url));
+const { chromium, expect } = await import("@playwright/test").catch(() => require("@playwright/test"));
+const root = fileURLToPath(new URL("../", import.meta.url));
+const prefix = "/buildings.github.io/";
+const appPath = prefix + "mini%20program/";
+const readyCover = prefix + "assets/offline-ready.png";
+const repairedCover = prefix + "assets/offline-retry.png";
+const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2kAAAAASUVORK5CYII=";
+const png = Buffer.from(image.split(",")[1], "base64");
+const coverRequests = [];
+const requests = [];
+const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
+
+let browser;
+let server;
+let origin;
+let retryAvailable = false;
+let revision = "first";
+let brokenDeployment = false;
+let brokenStylesheetRequests = 0;
+
+before(async () => {
+  server = createServer(async (req, res) => {
+    const url = new URL(req.url, "http://localhost");
+    requests.push(url.pathname + url.search);
+    if ([readyCover, repairedCover].includes(url.pathname)) {
+      coverRequests.push(url);
+      if (url.pathname === repairedCover && !retryAvailable) {
+        res.writeHead(404, { "cache-control": "no-store" }).end();
+      } else {
+        res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(png);
+      }
+      return;
+    }
+    const pathname = decodeURIComponent(url.pathname);
+    if (!pathname.startsWith(prefix)) return res.writeHead(404).end();
+    const file = resolve(root, pathname.slice(prefix.length) + (pathname.endsWith("/") ? "index.html" : ""));
+    if (!file.startsWith(resolve(root) + sep)) return res.writeHead(403).end();
+    if (brokenDeployment && pathname.endsWith("/styles.css")) {
+      brokenStylesheetRequests++;
+      return res.writeHead(503).end();
+    }
+    try {
+      let body = await readFile(file);
+      if (file === resolve(root, "mini program", "index.html")) {
+        body = body.toString("utf8").replace("<head>", '<head><meta name="test-release" content="' + revision + '">');
+      }
+      res.writeHead(200, { "content-type": (mime[extname(file)] || "application/octet-stream") + "; charset=utf-8", "cache-control": "no-store" }).end(body);
+    } catch {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  origin = "http://127.0.0.1:" + server.address().port;
+  browser = await chromium.launch();
+});
+
+after(async () => {
+  await browser?.close();
+  if (server) await new Promise(resolve => server.close(resolve));
+});
+
+async function waitForOfflineWorker(page) {
+  try {
+    await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 6000 });
+  } catch (error) {
+    const cacheKeys = await page.evaluate(() => caches.keys());
+    throw new Error(`Offline worker did not activate. Cache keys: ${cacheKeys}. Requests: ${requests.join(", ")}`, { cause: error });
+  }
+}
+
+test("107 saved collections open offline, warm covers survive reopening, and failed covers can be retried", async t => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, deviceScaleFactor: 2 });
+  t.after(() => context.close());
+  const records = Array.from({ length: 107 }, (_, index) => ({
+    id: "offline-" + index, name: "离线测试 " + index,
+    date: "2026-12-03", purchaseDate: "2026-12-03",
+    category: "高达模型", status: "已入库", quantity: 1, price: 100, paid: 100,
+    imageUrl: index === 0 ? repairedCover : index === 106 ? readyCover : image,
+  }));
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "?v=20260814-12#/collection");
+  await page.evaluate(() => window.wanwuReady);
+  await page.evaluate(async records => {
+    state.records = records.map(MiniInvestment.normalizeRecord);
+    if (!await saveRecords("离线测试")) throw new Error("Failed to seed data");
+    render();
+  }, records);
+  await waitForOfflineWorker(page);
+
+  const collection = page.locator(".record-list");
+  const failed = collection.locator('[data-record-id="offline-0"]');
+  await expect(collection.locator(".record-card")).toHaveCount(107);
+  await expect(page.locator("#collectionImageProgress")).toHaveCount(0);
+  await expect(page.locator(".investment-card")).toContainText("10,700");
+  await expect.poll(() => page.evaluate(async url => Boolean(await caches.match(url)), origin + readyCover)).toBe(true);
+  await failed.scrollIntoViewIfNeeded();
+  await expect(failed.locator(".image-load-failed")).toBeVisible();
+
+  const readyBeforeRetry = coverRequests.filter(url => url.pathname === readyCover).length;
+  retryAvailable = true;
+  await page.locator('#tabbar [data-route="profile"]').click();
+  await page.locator("#reloadCollectionImages").click();
+  await failed.scrollIntoViewIfNeeded();
+  await expect(failed.locator("img.loaded")).toHaveCount(1);
+  await expect(failed.locator("img")).toHaveAttribute("src", /wanwu-cover-retry=/);
+  await expect.poll(() => page.evaluate(async url => Boolean(await caches.match(url)), origin + repairedCover)).toBe(true);
+  assert.equal(coverRequests.filter(url => url.pathname === readyCover).length, readyBeforeRetry);
+
+  const beforeReopen = coverRequests.length;
+  await page.reload();
+  await failed.scrollIntoViewIfNeeded();
+  await expect(failed.locator("img.loaded")).toHaveCount(1);
+  assert.equal(coverRequests.length, beforeReopen);
+  await page.close();
+  const reopened = await context.newPage();
+  await context.setOffline(true);
+  await reopened.goto(origin + appPath + "?v=20260814-12#/collection");
+  await expect(reopened.locator(".record-card")).toHaveCount(107);
+  await expect(reopened.locator(".investment-card")).toContainText("10,700");
+  const reopenedCover = reopened.locator('[data-record-id="offline-106"]');
+  await reopenedCover.scrollIntoViewIfNeeded();
+  await expect(reopenedCover.locator("img.loaded")).toHaveCount(1);
+  assert.equal(coverRequests.length, beforeReopen);
+
+  await reopened.evaluate(async () => {
+    state.records = state.records.map(record => record.id === "offline-106" ? { ...record, note: "保存于离线状态" } : record);
+    if (!await saveRecords("离线修改备注")) throw new Error("Failed to save offline");
+  });
+  await reopened.reload();
+  await reopened.evaluate(() => window.wanwuReady);
+  assert.equal(await reopened.evaluate(() => state.records.find(record => record.id === "offline-106").note), "保存于离线状态");
+});
+
+test("background updates leave the running page readable and only publish a complete version", async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/collection");
+  await waitForOfflineWorker(page);
+
+  const release = page.locator('meta[name="test-release"]');
+  const cachedHtml = () => page.evaluate(async path => (await caches.match(path))?.text(), origin + appPath + "index.html");
+  await expect(release).toHaveAttribute("content", "first");
+
+  revision = "second";
+  brokenDeployment = true;
+  await page.reload();
+  await expect(release).toHaveAttribute("content", "first");
+  await expect.poll(() => brokenStylesheetRequests).toBeGreaterThan(0);
+  await expect.poll(cachedHtml).toContain('name="test-release" content="first"');
+
+  brokenDeployment = false;
+  await expect.poll(async () => {
+    await page.reload();
+    return cachedHtml();
+  }).toContain('name="test-release" content="second"');
+  await page.reload();
+  await expect(release).toHaveAttribute("content", "second");
+
+  revision = "first";
+  await expect.poll(async () => {
+    await page.reload();
+    return cachedHtml();
+  }).toContain('name="test-release" content="first"');
+  await context.setOffline(true);
+  await page.reload();
+  await expect(release).toHaveAttribute("content", "first");
+  await expect(page.locator(".archive-intro")).toBeVisible();
+});

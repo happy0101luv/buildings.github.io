@@ -137,8 +137,8 @@
   }
 
   function refreshBusinessViews() {
-    state.loadedImageIds.clear();
-    state.failedImageIds.clear();
+    state.failedCovers.clear();
+    state.coverRetries.clear();
     state.selectedYear = state.records.length ? "all" : businessYear();
     state.lifeYear = state.lifeRecords.length ? "all" : businessYear();
   }

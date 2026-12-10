@@ -292,8 +292,6 @@ img { display: block; max-width: 100%; }
 .record-card { position: relative; display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; gap: 10px; min-height: 85px; padding: 9px; border: 1px solid var(--line); border-radius: 9px; background: #fff; cursor: pointer; }
 .record-image { width: 66px; height: 66px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #f1efeb; display: grid; place-items: center; color: var(--soft); }
 .record-image img { width: 100%; height: 100%; object-fit: cover; }
-.record-image img[data-record-image], .showcase-item img[data-record-image] { opacity: 0; transition: opacity .18s ease; }
-.record-image img[data-record-image].loaded, .showcase-item img[data-record-image].loaded { opacity: 1; }
 .record-image svg { width: 25px; }
 .record-image.image-load-failed, .showcase-item.image-load-failed { color: var(--soft); }
 .record-image.image-load-failed svg, .showcase-item.image-load-failed svg { width: 24px; height: 24px; }
@@ -408,13 +406,6 @@ img { display: block; max-width: 100%; }
 .category-manager-foot .category-done { border-color: #151210; background: #151210; color: #fff; }
 .category-manager-foot .category-reset { color: var(--soft); }
 .list-meta { display: flex; justify-content: space-between; align-items: center; margin: 11px 0; color: var(--muted); font-size: 12px; font-weight: 700; }
-.collection-image-progress { margin: -3px 0 10px; padding: 9px 10px; border: 1px solid #ddd8d0; border-radius: 6px; background: #fff; transition: opacity .3s ease; }
-.collection-image-progress[hidden] { display: none; }
-.collection-image-progress.complete { opacity: .58; }
-.collection-image-progress > div { display: flex; justify-content: space-between; color: var(--muted); font-size: 9px; font-weight: 750; }
-.collection-image-progress > div b { color: var(--red); }
-.collection-image-progress > i { display: block; height: 4px; margin-top: 7px; overflow: hidden; border-radius: 3px; background: #e4e0d9; }
-.collection-image-progress > i em { display: block; width: 0; height: 100%; border-radius: inherit; background: var(--red); transition: width .22s ease-out; }
 .view-switch { display: flex; padding: 2px; border: 1px solid #d6d2cc; border-radius: 7px; background: #edeae4; }
 .view-switch button { height: 30px; padding: 0 12px; border: 0; border-radius: 5px; background: transparent; font-size: 11px; font-weight: 800; color: var(--muted); }
 .view-switch button.active { background: #fff; color: #111; }

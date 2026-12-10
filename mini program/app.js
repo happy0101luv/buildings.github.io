@@ -8,6 +8,7 @@ const COLLECTION_CATEGORIES_KEY = "wanwu-collection-categories-v1";
 const SAVINGS_STORAGE_KEY = "wanwu-savings-v1";
 const SAVINGS_PRIVACY_KEY = "wanwu-savings-balance-hidden-v1";
 const STORAGE_COMPACTED_KEY = "wanwu-storage-compacted-v2";
+const COVER_RETRY_PARAMETER = "wanwu-cover-retry";
 const COMPRESSED_IMAGE_MAX_BYTES = 180 * 1024;
 const COMPRESSED_IMAGE_MAX_SIDE = 1280;
 const businessYear = () => Number(MiniInvestment.today().slice(0, 4));
@@ -52,6 +53,9 @@ const toast = document.querySelector("#toast");
 let scrollIndicatorTimer = 0;
 let wallJob = null;
 const savingsDrafts = new Map();
+const warmedCoverSources = new Set();
+let coverWarmScheduled = false;
+let localProfileData;
 
 const state = {
   route: "dashboard",
@@ -82,9 +86,8 @@ const state = {
   wallGenerated: false,
   wallImageUrl: "",
   wallImageBlob: null,
-  loadedImageIds: new Set(),
-  failedImageIds: new Set(),
-  retryFailedImages: false,
+  failedCovers: new Map(),
+  coverRetries: new Map(),
   profile: { username: "本地镜像", authenticated: true },
   profileAvatar: "",
   savings: { currentBalance: 0, months: {}, transactions: [], logs: [] },
@@ -118,8 +121,20 @@ function loadCollectionCategories(records) {
   return MiniProgramData.normalizeCategoryConfig(saved, records, DEFAULT_COLLECTION_CATEGORIES);
 }
 
-function loadSavingsData() {
-  return MiniProgramData.normalizeSavingsData(safeParse(localStorage.getItem(SAVINGS_STORAGE_KEY), null));
+function loadLegacyBusinessData() {
+  const records = loadRecords();
+  const savings = safeParse(localStorage.getItem(SAVINGS_STORAGE_KEY), {});
+  const normalizedRecords = records.map(MiniInvestment.normalizeRecord);
+  // Only the original dates are evidence for migrating the operation history.
+  return {
+    snapshot: {
+      records: normalizedRecords,
+      lifeRecords: loadLifeRecords(),
+      collectionCategories: loadCollectionCategories(normalizedRecords),
+      savings: MiniProgramData.normalizeSavingsData(savings),
+    },
+    original: { records, savings },
+  };
 }
 
 const operationStore = new MiniOperation.Store();
@@ -293,19 +308,6 @@ function recordPrice(record) {
   return Number.isFinite(value) ? value : 0;
 }
 
-function compactLegacyStorageOnce() {
-  if (localStorage.getItem(STORAGE_COMPACTED_KEY) === "1") return;
-  try {
-    const lightRecords = imageLightRecords(state.records);
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(lightRecords));
-    const pending = safeParse(localStorage.getItem(PENDING_SYNC_KEY), null);
-    if (pending?.records) {
-      localStorage.setItem(PENDING_SYNC_KEY, JSON.stringify({ ...pending, records: lightRecords }));
-    }
-    localStorage.setItem(STORAGE_COMPACTED_KEY, "1");
-  } catch {}
-}
-
 function soldPrice(record) {
   const value = Number(record.soldPrice ?? 0);
   return Number.isFinite(value) ? value : 0;
@@ -468,7 +470,7 @@ function goBack() {
   else navigate(state.route === "test-data-guide" ? "profile" : ["preorder-notes", "sale-notes", "investment-calendar", "record-detail"].includes(state.route) ? "investment" : state.addReturnRoute || "collection");
 }
 
-function recordCard(record) {
+function recordCard(record, index) {
   const image = getRecordImage(record);
   const price = recordPrice(record);
   const isSold = record.status === "已卖出";
@@ -485,7 +487,7 @@ function recordCard(record) {
   return `
     <article class="record-card" data-record-id="${escapeHtml(record.id)}" tabindex="0" role="button" aria-label="编辑 ${escapeHtml(record.name)}">
       <div class="record-image">
-        ${collectionImageMarkup(record, image, record.name)}
+        ${collectionImageMarkup(record, image, index < 4)}
       </div>
       <div class="record-main">
         <h3>${escapeHtml(record.name || "未命名收藏")}</h3>
@@ -499,20 +501,21 @@ function recordCard(record) {
     </article>`;
 }
 
-function showcaseItem(record) {
+function showcaseItem(record, index) {
   const image = getRecordImage(record);
   return `
     <article class="showcase-item" data-record-id="${escapeHtml(record.id)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(record.name || "未命名收藏")}" title="${escapeHtml(record.name || "未命名收藏")}">
-      ${image ? collectionImageMarkup(record, image, record.name || "藏品图片") : `<span class="showcase-placeholder"><i data-lucide="package-open"></i></span>`}
+      ${image ? collectionImageMarkup(record, image, index < 8) : `<span class="showcase-placeholder"><i data-lucide="package-open"></i></span>`}
     </article>`;
 }
 
-function collectionImageMarkup(record, image, alt) {
+function collectionImageMarkup(record, image, eager) {
   if (!image) return `<i data-lucide="package-open"></i>`;
-  const imageId = String(record.id);
-  if (state.loadedImageIds.has(imageId)) return `<img class="loaded" src="${escapeHtml(image)}" alt="${escapeHtml(alt || "藏品图片")}" loading="lazy" decoding="async" />`;
-  if (state.failedImageIds.has(imageId) && !state.retryFailedImages) return `<i data-lucide="image-off"></i>`;
-  return `<img data-record-image data-image-id="${escapeHtml(imageId)}" data-src="${escapeHtml(image)}" alt="${escapeHtml(alt || "藏品图片")}" decoding="async" />`;
+  const id = String(record.id);
+  if (state.failedCovers.get(id) === image) return `<i class="image-load-failed" data-lucide="image-off"></i>`;
+  const retry = state.coverRetries.get(id);
+  const url = retry?.image === image ? retry.url : image;
+  return `<img data-record-image src="${escapeHtml(url)}" alt="${escapeHtml(record.name || "藏品图片")}" loading="${eager ? "eager" : "lazy"}" decoding="async" />`;
 }
 
 function wallRecords() {
@@ -754,7 +757,6 @@ function collectionView() {
     </div>
     <div class="filter-row"><span class="filter-label">分类</span><div class="category-filter-scroll"><button class="chip ${state.collectionCategory === "全部分类" ? "active" : ""}" type="button" data-category="全部分类">全部分类</button>${visibleCollectionCategories().map((category) => `<button class="chip ${state.collectionCategory === category.name ? "active" : ""}" type="button" data-category="${escapeHtml(category.name)}">${escapeHtml(category.name)}</button>`).join("")}</div><button class="chip manage-chip" id="manageCategories" type="button" aria-haspopup="dialog">管理</button></div>
     <div class="list-meta"><span>当前显示 ${totalCount} 件</span><div class="view-switch"><button type="button" data-list-view="list" class="${state.collectionView === "list" ? "active" : ""}">清单</button><button type="button" data-list-view="grid" class="${state.collectionView === "grid" ? "active" : ""}">展柜</button></div></div>
-    <div class="collection-image-progress" id="collectionImageProgress" hidden><div><span id="collectionImageProgressText">正在加载图片 0/0</span><b id="collectionImageProgressPercent">0%</b></div><i><em id="collectionImageProgressBar"></em></i></div>
     ${filtered.length ? `<div class="record-list ${state.collectionView}">${filtered.map(state.collectionView === "grid" ? showcaseItem : recordCard).join("")}</div>` : `<div class="empty-state collection-empty"><p>没有匹配的藏品${hasActiveFilters ? '<button class="clear-collection-filters" id="clearCollectionFilters" type="button">清空筛选</button>' : ""}</p></div>`}
     ${state.categoryManagerOpen ? categoryManagerView() : ""}
   </section>`;
@@ -1038,7 +1040,6 @@ function render() {
   if (state.route === "life-add") state.editingExpenseId = editId;
   if (state.route !== "savings") state.savingsEditing = false;
   else if (savingsDrafts.has(state.savingsMonth)) state.savingsEditing = savingsDrafts.get(state.savingsMonth).editing;
-  if (state.route !== "collection") startCollectionImageQueue.runToken += 1;
   pageTitle.textContent = state.route === "add" && state.editingId ? "修改收藏" : state.route === "life-add" && state.editingExpenseId ? "修改支出" : TITLES[state.route];
   const formMode = state.route === "add" || state.route === "life-add";
   const wallMode = state.route === "collection-wall";
@@ -1168,101 +1169,49 @@ function bindCollectionEvents() {
     await saveCollectionCategories("恢复默认分类");
     render();
   });
-  startCollectionImageQueue();
+  scheduleCoverWarmup();
 }
 
-function startCollectionImageQueue() {
-  const images = [...content.querySelectorAll("img[data-record-image]")];
-  const progress = content.querySelector("#collectionImageProgress");
-  if (!progress || !images.length) return;
-  const runToken = ++startCollectionImageQueue.runToken;
-  const textElement = content.querySelector("#collectionImageProgressText");
-  const percentElement = content.querySelector("#collectionImageProgressPercent");
-  const barElement = content.querySelector("#collectionImageProgressBar");
-  let completed = 0;
-  let failed = 0;
-  const forceReload = Boolean(startCollectionImageQueue.forceReload);
-  startCollectionImageQueue.forceReload = false;
-  state.retryFailedImages = false;
-  progress.hidden = false;
-
-  const updateProgress = () => {
-    if (runToken !== startCollectionImageQueue.runToken) return;
-    const percent = Math.round(completed / images.length * 100);
-    if (textElement) textElement.textContent = completed >= images.length
-      ? (failed ? `图片处理完成，${failed} 张加载失败` : `图片已加载 ${completed}/${images.length}`)
-      : `正在加载图片 ${completed}/${images.length}`;
-    if (percentElement) percentElement.textContent = `${percent}%`;
-    if (barElement) barElement.style.width = `${percent}%`;
-    if (completed >= images.length) window.setTimeout(() => {
-      if (runToken === startCollectionImageQueue.runToken) {
-        progress.classList.add("complete");
-        window.lucide?.createIcons?.();
-      }
-    }, 500);
-  };
-
-  const loadOne = (image, retry = true) => new Promise((resolve) => {
-    let source = image.dataset.src;
-    if (!source) return resolve();
-    if (forceReload && !source.startsWith("data:") && !source.startsWith("blob:")) {
+function scheduleCoverWarmup() {
+  if (!navigator.serviceWorker?.controller || coverWarmScheduled) return;
+  coverWarmScheduled = true;
+  const warm = () => {
+    coverWarmScheduled = false;
+    const worker = navigator.serviceWorker.controller;
+    if (!worker || state.route !== "collection") return;
+    const sources = new Set();
+    for (const record of state.records) {
+      const image = getRecordImage(record);
+      if (!image || image.startsWith("data:") || image.startsWith("blob:")) continue;
       try {
-        const refreshedUrl = new URL(source, location.href);
-        refreshedUrl.searchParams.set("reload", String(Date.now()));
-        source = refreshedUrl.href;
+        const url = new URL(image, document.baseURI);
+        if (["https:", "http:"].includes(url.protocol) && !warmedCoverSources.has(url.href)) sources.add(url.href);
       } catch {}
     }
-    let finished = false;
-    const finish = async (loaded) => {
-      if (finished) return;
-      finished = true;
-      image.onload = null;
-      image.onerror = null;
-      if (runToken !== startCollectionImageQueue.runToken || !image.isConnected) return resolve();
-      if (!loaded && retry) {
-        image.removeAttribute("src");
-        await new Promise((next) => setTimeout(next, 180));
-        if (runToken !== startCollectionImageQueue.runToken || !image.isConnected) return resolve();
-        return loadOne(image, false).then(resolve);
-      }
-      if (loaded) {
-        try { await image.decode?.(); } catch {}
-        if (runToken !== startCollectionImageQueue.runToken || !image.isConnected) return resolve();
-        state.loadedImageIds.add(String(image.dataset.imageId || ""));
-        state.failedImageIds.delete(String(image.dataset.imageId || ""));
-        image.classList.add("loaded");
-      } else {
-        failed += 1;
-        state.failedImageIds.add(String(image.dataset.imageId || ""));
-        state.loadedImageIds.delete(String(image.dataset.imageId || ""));
-        const holder = image.parentElement;
-        image.remove();
-        holder?.classList.add("image-load-failed");
-        if (holder) holder.innerHTML = '<i data-lucide="image-off"></i>';
-      }
-      resolve();
-    };
-    image.onload = () => finish(true);
-    image.onerror = () => finish(false);
-    image.src = source;
-    if (image.complete) finish(image.naturalWidth > 0);
-  });
-
-  let nextIndex = 0;
-  const worker = async () => {
-    while (runToken === startCollectionImageQueue.runToken && nextIndex < images.length) {
-      const image = images[nextIndex++];
-      await loadOne(image);
-      completed += 1;
-      updateProgress();
-      await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (sources.size) {
+      worker.postMessage({ type: "warm-collection-covers", urls: [...sources] });
+      for (const url of sources) warmedCoverSources.add(url);
     }
   };
-  updateProgress();
-  Promise.all(Array.from({ length: Math.min(3, images.length) }, worker));
+  if ("requestIdleCallback" in window) window.requestIdleCallback(warm, { timeout: 1500 });
+  else window.setTimeout(warm, 500);
 }
-startCollectionImageQueue.runToken = 0;
-startCollectionImageQueue.forceReload = false;
+
+function retryCollectionCovers() {
+  const stamp = String(Date.now());
+  for (const [id, image] of state.failedCovers) {
+    let retryUrl = image;
+    try {
+      const url = new URL(image, document.baseURI);
+      if (["https:", "http:"].includes(url.protocol)) {
+        url.searchParams.set(COVER_RETRY_PARAMETER, stamp);
+        retryUrl = url.href;
+      }
+    } catch {}
+    state.coverRetries.set(id, { image, url: retryUrl });
+  }
+  state.failedCovers.clear();
+}
 
 function bindLifeEvents() {
   content.querySelector("#lifeYearSelect")?.addEventListener("change", (event) => {
@@ -1815,8 +1764,8 @@ function bindAddEvents() {
     if (!await saveRecords(existing ? "修改收藏" : "新增收藏", { correctPurchasePrice })) { state.records = previousRecords; return; }
     if (existing && getRecordImage(existing) !== getRecordImage(prepared)) {
       const id = String(existing.id);
-      state.loadedImageIds.delete(id);
-      state.failedImageIds.delete(id);
+      state.failedCovers.delete(id);
+      state.coverRetries.delete(id);
     }
     state.editingId = "";
     showToast(categoryResult.added
@@ -2064,8 +2013,8 @@ async function restorePreviousData(selected = null, revision = operationStore.re
     MiniProgramData.validateSavingsAmounts(snapshot.savings || state.savings);
     const savings = MiniProgramData.normalizeSavingsData(snapshot.savings || state.savings);
     await persistAllData(records.map(MiniInvestment.normalizeRecord), snapshot.lifeRecords, "恢复上版", categories, savings, { restoreBackupId: version.id, note: selected ? "通过资料保险箱恢复所选历史版本" : "通过资料保险箱恢复最近历史版本" });
-    state.loadedImageIds.clear();
-    state.failedImageIds.clear();
+    state.failedCovers.clear();
+    state.coverRetries.clear();
     const collectionYears = state.records.map(yearOf).filter(Number.isFinite);
     state.selectedYear = collectionYears.length ? "all" : businessYear();
     const lifeYears = state.lifeRecords.map((record) => Number(String(record.date || "").slice(0, 4))).filter(Number.isFinite);
@@ -2124,11 +2073,10 @@ function bindProfileEvents() {
   content.querySelector("#restorePrevious")?.addEventListener("click", () => restorePreviousData());
   content.querySelector("#backupHistory")?.addEventListener("click", openBackupHistory);
   content.querySelector("#reloadCollectionImages")?.addEventListener("click", () => {
-    if (!state.failedImageIds.size) return showToast("当前没有加载失败的收藏图片");
-    startCollectionImageQueue.runToken += 1;
-    startCollectionImageQueue.forceReload = true;
-    state.retryFailedImages = true;
-    showToast(`正在重试 ${state.failedImageIds.size} 张失败图片`);
+    const count = state.failedCovers.size;
+    if (!count) return showToast("当前没有加载失败的收藏图片");
+    retryCollectionCovers();
+    showToast(`正在重试 ${count} 张失败图片`);
     navigate("collection");
   });
   content.querySelector("#clearTestData")?.addEventListener("click", async () => {
@@ -2139,9 +2087,8 @@ function bindProfileEvents() {
       await persistAllData([], [], "清空测试数据", categories, state.savings);
       state.collectionStatus = "全部";
       state.collectionCategory = "全部分类";
-      state.loadedImageIds.clear();
-      state.failedImageIds.clear();
-      startCollectionImageQueue.runToken += 1;
+      state.failedCovers.clear();
+      state.coverRetries.clear();
       state.selectedYear = businessYear();
       state.lifeYear = businessYear();
       showToast("收藏与生活记账已清空");
@@ -2412,10 +2359,30 @@ function bindViewEvents() {
   if (state.route === "life") bindLifeEvents();
   if (state.route === "savings") bindSavingsEvents();
   if (state.route === "collection") bindCollectionEvents();
-  if (state.route === "profile") bindProfileEvents();
+  if (state.route === "profile") {
+    bindProfileEvents();
+    if (!localProfileData) {
+      loadLocalProfile().then(() => {
+        if (state.route !== "profile") return;
+        const scrollTop = content.scrollTop;
+        render();
+        content.scrollTop = scrollTop;
+      });
+    }
+  }
   if (state.route === "collection-wall") bindCollectionWallEvents();
   if (state.route === "add") bindAddEvents();
   if (state.route === "life-add") bindLifeAddEvents();
+}
+
+function loadLocalProfile() {
+  localProfileData ??= Promise.allSettled([
+    operationStore.getState("profile-avatar").then(saved => {
+      state.profileAvatar ||= saved?.src || "";
+    }),
+    MiniImportUI.loadIndex(),
+  ]);
+  return localProfileData;
 }
 
 async function hydrateProfileSnapshot() {
@@ -2445,6 +2412,22 @@ headerBack.addEventListener("click", () => {
 window.addEventListener("hashchange", restoreRouteState);
 window.addEventListener("popstate", restoreRouteState);
 window.addEventListener("pagehide", rememberRouteState);
+content.addEventListener("load", (event) => {
+  if (event.target.matches?.("img[data-record-image]")) event.target.classList.add("loaded");
+}, true);
+content.addEventListener("error", (event) => {
+  const image = event.target;
+  if (!image.matches?.("img[data-record-image]")) return;
+  const id = image.closest("[data-record-id]")?.dataset.recordId;
+  const record = state.records.find(item => String(item.id) === id);
+  const holder = image.parentElement;
+  if (!record || !holder) return;
+  state.failedCovers.set(id, getRecordImage(record));
+  holder.classList.add("image-load-failed");
+  image.remove();
+  holder.insertAdjacentHTML("afterbegin", '<i data-lucide="image-off"></i>');
+  window.lucide?.createIcons?.();
+}, true);
 content.addEventListener("scroll", () => {
   content.classList.add("is-scrolling");
   window.clearTimeout(scrollIndicatorTimer);
@@ -2454,15 +2437,9 @@ content.addEventListener("scroll", () => {
 document.addEventListener('submit', event => { if (operationSaving) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
 document.addEventListener('click', event => { if (operationSaving && event.target.closest('button,a,[role=button]')) { event.preventDefault(); event.stopImmediatePropagation(); showToast('正在保存，请稍候'); } }, true);
 window.wanwuReady = (async () => {
-  state.records = loadRecords().map(MiniInvestment.normalizeRecord);
-  state.lifeRecords = loadLifeRecords();
-  state.collectionCategories = loadCollectionCategories(state.records);
-  state.savings = loadSavingsData();
-  // Use the original timestamps for migration; legacy normalizers may fill
-  // missing UI dates, which are not evidence of when an operation occurred.
-  applyBusinessSnapshot(await operationStore.open(businessSnapshot(), { records: loadRecords(), savings: safeParse(localStorage.getItem(SAVINGS_STORAGE_KEY), {}) }));
-  state.profileAvatar = (await operationStore.getState('profile-avatar'))?.src || "";
-  await MiniImportUI.loadIndex().catch(() => {});
+  const { snapshot, migrated } = await operationStore.open(loadLegacyBusinessData);
+  applyBusinessSnapshot(snapshot);
+  if (currentRoute() === "profile") await loadLocalProfile();
   const categories = MiniProgramData.normalizeCategoryConfig(state.collectionCategories, state.records, DEFAULT_COLLECTION_CATEGORIES);
   const repaired = MiniProgramData.canonicalizeRecordCategories(state.records, categories).map(record => {
     const reconciled = repairBackupRecord(record);
@@ -2470,15 +2447,20 @@ window.wanwuReady = (async () => {
   });
   if (repaired.some((record, index) => record !== state.records[index]) || !MiniOperation.equal(categories, state.collectionCategories)) {
     try { await persistBusiness({ ...businessSnapshot(), records: repaired, collectionCategories: categories }, '校正藏品分类、状态与付款日期'); } catch (error) { showToast(error.message); }
+  } else if (migrated) {
+    try { syncCompatibility(snapshot, "迁移本机数据").write(); } catch {}
   }
-  try { syncCompatibility(businessSnapshot(), '本机数据加载').write(); } catch {}
   state.selectedYear = [...new Set([businessYear(), ...state.records.map(yearOf)])].sort((a, b) => b - a)[0];
   if (!location.hash) history.replaceState(null, '', '#/dashboard');
   restoreRouteState();
   hydrateProfileSnapshot();
-  if ('requestIdleCallback' in window) window.requestIdleCallback(compactLegacyStorageOnce, { timeout: 3000 });
-  else window.setTimeout(compactLegacyStorageOnce, 1200);
 })().catch(error => {
   content.innerHTML = `<section class="page"><div class="empty-state"><p>${escapeHtml(error.message)}</p><button type="button" id="retryOperationStorage">重新加载</button></div></section>`;
   content.querySelector('#retryOperationStorage').onclick = () => location.reload();
 });
+
+if (navigator.serviceWorker) {
+  navigator.serviceWorker.addEventListener("controllerchange", scheduleCoverWarmup);
+  // Start after the page's own scripts and initial view are ready.
+  window.wanwuReady.then(() => navigator.serviceWorker.register("./offline-worker.js")).catch(() => {});
+}
