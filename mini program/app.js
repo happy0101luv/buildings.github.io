@@ -9,6 +9,8 @@ const SAVINGS_STORAGE_KEY = "wanwu-savings-v1";
 const SAVINGS_PRIVACY_KEY = "wanwu-savings-balance-hidden-v1";
 const STORAGE_COMPACTED_KEY = "wanwu-storage-compacted-v2";
 const COVER_RETRY_PARAMETER = "wanwu-cover-retry";
+const appVersion = document.querySelector('meta[name="wanwu-app-version"]')?.content || "";
+const profileVersion = { latest: "", message: "", checkedAt: null, request: null, applying: false };
 const COMPRESSED_IMAGE_MAX_BYTES = 180 * 1024;
 const COMPRESSED_IMAGE_MAX_SIDE = 1280;
 const businessYear = () => Number(MiniInvestment.today().slice(0, 4));
@@ -932,6 +934,10 @@ function profileView() {
   const wishCount = Array.isArray(wishes) ? new Set(wishes).size : 0;
   return `<section class="page">
     <div class="profile-head"><div class="avatar">${state.profileAvatar ? `<img src="${escapeHtml(state.profileAvatar)}" alt="当前头像" />` : `<span id="profileInitial">${escapeHtml(username.slice(0, 1))}</span>`}</div><div class="profile-name"><h2><span id="profileUsername">${escapeHtml(username)}</span> <span class="login-badge">已登录</span></h2><p>收藏与储蓄数据已保存在当前设备</p></div><button class="avatar-action" id="changeAvatar" type="button">更换头像 ›</button><input id="profileAvatarFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /></div>
+    <div class="account-card app-version-card" id="appVersionCard">
+      <div><h3>当前版本 ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
+      <button class="app-version-button" id="refreshAppVersion" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>检查更新</span></button>
+    </div>
     ${profileSavingsCard()}
     <p class="profile-section-title">收藏画像</p>
     <div class="collection-portrait"><p class="eyebrow">MY COLLECTION</p><h3>${escapeHtml(count ? `${favorite}收藏者` : "等待第一件收藏")}</h3><p>${count ? `最常收藏 ${favorite}` : "从第一件藏品开始生成收藏画像"}</p><div class="portrait-stats"><div><strong>${count}</strong><span>件收藏</span></div><div><strong>${yearCount}</strong><span>今年新增</span></div><div><strong>${preorders}</strong><span>仍在预定</span></div></div><div class="portrait-actions"><div class="portrait-link" data-go="collection" role="button" tabindex="0">打开收藏库 <b>›</b></div><button type="button" data-go="collection-wall">生成收藏墙</button></div></div>
@@ -2026,7 +2032,106 @@ async function restorePreviousData(selected = null, revision = operationStore.re
   }
 }
 
+function renderProfileVersionStatus() {
+  const card = content.querySelector("#appVersionCard");
+  if (!card) return;
+  const updateAvailable = Boolean(profileVersion.latest && profileVersion.latest !== appVersion);
+  const button = card.querySelector("#refreshAppVersion");
+  card.dataset.updateAvailable = String(updateAvailable);
+  card.querySelector("#appVersionStatus").textContent = profileVersion.message;
+  button.disabled = Boolean(profileVersion.request || profileVersion.applying);
+  button.querySelector("span").textContent = profileVersion.applying ? "正在更新…" : updateAvailable ? "更新并重启" : "检查更新";
+}
+
+function checkProfileVersion() {
+  if (profileVersion.request) return profileVersion.request;
+  profileVersion.message = "正在检查更新…";
+  profileVersion.checkedAt = Date.now();
+  profileVersion.request = (async () => {
+    const url = new URL("./index.html", document.baseURI);
+    url.searchParams.set("wanwu-version-check", Date.now());
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 8000);
+    try {
+      const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+      if (!response.ok) throw new Error("Version check failed");
+      const latestPage = new DOMParser().parseFromString(await response.text(), "text/html");
+      const version = latestPage.querySelector('meta[name="wanwu-app-version"]')?.content;
+      if (!/^\d+\.\d+\.\d+$/.test(version || "")) throw new Error("Version is unavailable");
+      profileVersion.latest = version;
+      profileVersion.message = version === appVersion ? "已是最新版" : `发现新版 v${version}，需要重启`;
+      return version;
+    } catch {
+      profileVersion.message = navigator.onLine ? "暂时无法检查更新，请重试" : "当前离线，联网后可检查更新";
+      return "";
+    } finally {
+      window.clearTimeout(timeout);
+      profileVersion.request = null;
+      renderProfileVersionStatus();
+    }
+  })();
+  renderProfileVersionStatus();
+  return profileVersion.request;
+}
+
+function prepareProfileUpdate(serviceWorker) {
+  return new Promise((resolve, reject) => {
+    let channel;
+    const finish = (error, version) => {
+      window.clearTimeout(timeout);
+      serviceWorker.removeEventListener("controllerchange", requestUpdate);
+      channel?.port1.close();
+      if (error) reject(error);
+      else resolve(version);
+    };
+    const requestUpdate = () => {
+      if (!serviceWorker.controller) return;
+      channel?.port1.close();
+      channel = new MessageChannel();
+      channel.port1.onmessage = event => finish(null, event.data?.version);
+      try {
+        serviceWorker.controller.postMessage({ type: "prepare-app-update" }, [channel.port2]);
+      } catch (error) {
+        finish(error);
+      }
+    };
+    const timeout = window.setTimeout(() => finish(new Error("App update timed out")), 25000);
+    serviceWorker.addEventListener("controllerchange", requestUpdate);
+    requestUpdate();
+  });
+}
+
+async function updateFromProfile() {
+  if (profileVersion.applying) return;
+  profileVersion.applying = true;
+  try {
+    const version = await checkProfileVersion();
+    if (!version || version === appVersion || state.route !== "profile") return;
+    profileVersion.message = `正在获取 v${version}…`;
+    renderProfileVersionStatus();
+    const serviceWorker = navigator.serviceWorker;
+    if (serviceWorker?.controller) {
+      const prepared = await prepareProfileUpdate(serviceWorker);
+      if (!prepared || prepared === appVersion) throw new Error("The updated app is not ready");
+      if (state.route === "profile" && !operationSaving) location.reload();
+      else profileVersion.message = `新版 v${prepared} 已准备好，需要重启`;
+    } else if (!operationSaving) {
+      const url = new URL(location.href);
+      url.searchParams.set("wanwu-version-check", Date.now());
+      location.replace(url);
+    }
+  } catch {
+    profileVersion.message = "新版下载失败，点击重试";
+  } finally {
+    profileVersion.applying = false;
+    renderProfileVersionStatus();
+  }
+}
+
 function bindProfileEvents() {
+  content.querySelector("#refreshAppVersion").addEventListener("click", updateFromProfile);
+  renderProfileVersionStatus();
+  if (!profileVersion.applying && (profileVersion.checkedAt == null || Date.now() - profileVersion.checkedAt > 30000)) checkProfileVersion();
   const avatarFile = content.querySelector("#profileAvatarFile");
   const avatarButton = content.querySelector("#changeAvatar");
   avatarButton.addEventListener("click", () => avatarFile.click());
@@ -2412,6 +2517,9 @@ headerBack.addEventListener("click", () => {
 window.addEventListener("hashchange", restoreRouteState);
 window.addEventListener("popstate", restoreRouteState);
 window.addEventListener("pagehide", rememberRouteState);
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && state.route === "profile" && !profileVersion.applying) checkProfileVersion();
+});
 content.addEventListener("load", (event) => {
   if (event.target.matches?.("img[data-record-image]")) event.target.classList.add("loaded");
 }, true);

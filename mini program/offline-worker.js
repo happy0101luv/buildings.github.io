@@ -19,22 +19,26 @@ function isLocalAsset(url) {
   );
 }
 
-function refreshShell() {
-  refreshingShell ??= stageShell().finally(() => { refreshingShell = undefined; });
+function refreshShell(force = false) {
+  if (force && refreshingShell) return refreshingShell.catch(() => {}).then(() => refreshShell(true));
+  refreshingShell ??= stageShell(force).finally(() => { refreshingShell = undefined; });
   return refreshingShell;
 }
 
-async function stageShell() {
-  const response = await fetch(indexUrl, { cache: "no-cache" });
+async function stageShell(force) {
+  const sourceUrl = new URL(indexUrl);
+  if (force) sourceUrl.searchParams.set("wanwu-version-check", Date.now());
+  const response = await fetch(sourceUrl, { cache: force ? "no-store" : "no-cache" });
   if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
     throw new Error("Unable to load the app page");
   }
   const html = await response.text();
+  const version = /<meta name="wanwu-app-version" content="([^"]+)"/i.exec(html)?.[1] || "";
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
   const revision = Array.from(new Uint8Array(digest).slice(0, 12), byte => byte.toString(16).padStart(2, "0")).join("");
   const cache = await caches.open(shellCacheName);
   const previous = (await cache.match(indexUrl))?.headers.get(shellRevisionHeader);
-  if (previous === revision) return;
+  if (previous === revision) return version;
 
   const assets = new Map();
   // The app declares its scripts and styles directly in its HTML.
@@ -80,6 +84,7 @@ async function stageShell() {
     });
     await Promise.allSettled(oldAssets.map(request => cache.delete(request)));
   } catch {}
+  return version;
 }
 
 self.addEventListener("install", event => {
@@ -169,6 +174,14 @@ async function warmCollectionCovers(values) {
 }
 
 self.addEventListener("message", event => {
+  if (event.data?.type === "prepare-app-update" && event.ports[0]) {
+    const port = event.ports[0];
+    event.waitUntil(refreshShell(true).then(
+      version => port.postMessage({ version }),
+      () => port.postMessage({ version: "" }),
+    ));
+    return;
+  }
   if (event.data?.type === "warm-collection-covers" && Array.isArray(event.data.urls)) {
     event.waitUntil(warmCollectionCovers(event.data.urls).catch(() => {}));
   }
@@ -183,7 +196,7 @@ self.addEventListener("fetch", event => {
       && [appScope.pathname, indexUrl.pathname].includes(url.pathname)) {
     const page = caches.match(indexUrl, { cacheName: shellCacheName }).catch(() => undefined);
     event.respondWith(page.then(cached => cached || fetch(request)));
-    event.waitUntil(page.then(refreshShell).catch(() => {}));
+    event.waitUntil(page.then(() => refreshShell()).catch(() => {}));
     return;
   }
 

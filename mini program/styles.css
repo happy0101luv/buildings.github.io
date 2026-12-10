@@ -548,6 +548,11 @@ img { display: block; max-width: 100%; }
 .account-card h3 { margin: 0 0 4px; font-size: 15px; }
 .account-card p { margin: 0; color: var(--muted); font-size: 11px; }
 .account-card a { color: var(--red); text-decoration: none; font-size: 12px; font-weight: 800; }
+.app-version-card { gap: 10px; margin-top: 12px; padding-block: 9px; }
+.app-version-card[data-update-available="true"] p { color: var(--red); }
+.app-version-button { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 44px; padding: 0 10px; border: 1px solid var(--line); border-radius: 5px; background: #fff; color: var(--red); font-size: 12px; font-weight: 800; }
+.app-version-button svg { width: 15px; height: 15px; }
+.app-version-button:disabled { opacity: .55; }
 .data-vault { padding: 14px 13px 12px; border: 1px solid var(--line); border-radius: 7px; background: #fff; }
 .data-vault-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .data-vault-head h3 { margin: 0 0 4px; font-size: 15px; }

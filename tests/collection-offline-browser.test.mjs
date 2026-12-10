@@ -24,6 +24,7 @@ let server;
 let origin;
 let retryAvailable = false;
 let revision = "first";
+let appVersion = "1.0.0";
 let brokenDeployment = false;
 let brokenStylesheetRequests = 0;
 
@@ -51,7 +52,9 @@ before(async () => {
     try {
       let body = await readFile(file);
       if (file === resolve(root, "mini program", "index.html")) {
-        body = body.toString("utf8").replace("<head>", '<head><meta name="test-release" content="' + revision + '">');
+        body = body.toString("utf8")
+          .replace("<head>", '<head><meta name="test-release" content="' + revision + '">')
+          .replace(/(name="wanwu-app-version" content=")[^"]+/, (tag, start) => start + appVersion);
       }
       res.writeHead(200, { "content-type": (mime[extname(file)] || "application/octet-stream") + "; charset=utf-8", "cache-control": "no-store" }).end(body);
     } catch {
@@ -175,4 +178,45 @@ test("background updates leave the running page readable and only publish a comp
   await page.reload();
   await expect(release).toHaveAttribute("content", "first");
   await expect(page.locator(".archive-intro")).toBeVisible();
+});
+
+test("profile shows the running release and restarts only after its replacement is cached", async t => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "?v=offline-1#/collection");
+  await waitForOfflineWorker(page);
+  await page.evaluate(async () => {
+    state.records = [MiniInvestment.normalizeRecord({
+      id: "release-record", name: "保留收藏", status: "已入库", price: 100, paid: 100,
+    })];
+    if (!await saveRecords("版本测试")) throw new Error("Failed to seed a record");
+  });
+
+  appVersion = "1.0.1";
+  brokenDeployment = true;
+  await page.locator('#tabbar [data-route="profile"]').click();
+  const version = page.locator("#appVersionCard h3");
+  const status = page.locator("#appVersionStatus");
+  const refresh = page.locator("#refreshAppVersion");
+  await expect(version).toHaveText("当前版本 v1.0.0");
+  await expect(status).toHaveText("发现新版 v1.0.1，需要重启");
+  await expect(refresh).toHaveText("更新并重启");
+
+  await refresh.click();
+  await expect(status).toHaveText("新版下载失败，点击重试");
+  await expect(version).toHaveText("当前版本 v1.0.0");
+
+  brokenDeployment = false;
+  await refresh.click();
+  await expect(version).toHaveText("当前版本 v1.0.1");
+  await expect(status).toHaveText("已是最新版");
+  await expect(refresh).toHaveText("检查更新");
+  assert.match(page.url(), /\?v=offline-1#\/profile$/);
+  assert.equal(await page.evaluate(() => state.records[0]?.name), "保留收藏");
+
+  await context.setOffline(true);
+  await page.reload();
+  await expect(version).toHaveText("当前版本 v1.0.1");
+  await expect(status).toHaveText("当前离线，联网后可检查更新");
 });
