@@ -17,11 +17,15 @@ const image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAw
 const png = Buffer.from(image.split(",")[1], "base64");
 const coverRequests = [];
 const requests = [];
+const signedPath = "/signed-cover.png?name=old%20photo&signature=%7e%2b";
+const externalCoverRequests = [];
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
 
 let browser;
 let server;
 let origin;
+let externalServer;
+let externalOrigin;
 let retryAvailable = false;
 let revision = "first";
 let appVersion = "1.0.0";
@@ -63,12 +67,22 @@ before(async () => {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   origin = "http://127.0.0.1:" + server.address().port;
+  externalServer = createServer((req, res) => {
+    externalCoverRequests.push(req.url);
+    if (req.url !== signedPath || externalCoverRequests.filter(path => path === signedPath).length === 1) {
+      return res.writeHead(503, { "cache-control": "no-store" }).end();
+    }
+    res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(png);
+  });
+  await new Promise(resolve => externalServer.listen(0, "127.0.0.1", resolve));
+  externalOrigin = "http://127.0.0.1:" + externalServer.address().port;
   browser = await chromium.launch();
 });
 
 after(async () => {
   await browser?.close();
   if (server) await new Promise(resolve => server.close(resolve));
+  if (externalServer) await new Promise(resolve => externalServer.close(resolve));
 });
 
 async function waitForOfflineWorker(page) {
@@ -219,4 +233,43 @@ test("profile shows the running release and restarts only after its replacement 
   await page.reload();
   await expect(version).toHaveText("当前版本 v1.0.1");
   await expect(status).toHaveText("当前离线，联网后可检查更新");
+});
+
+test("older covers recover from one failure or use a saved alternate, and rendered external covers survive offline reopening", async t => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/collection");
+  await waitForOfflineWorker(page);
+  const signed = externalOrigin + signedPath;
+  const broken = externalOrigin + "/gone.png";
+  const original = prefix + "assets/cover-no-longer-available.png";
+  await page.evaluate(({signed, broken, original, readyCover}) => {
+    state.records = [
+      { id: "signed", name: "旧版外链", imageUrl: signed },
+      { id: "alternate", name: "保留备用封面", imageUrl: original, catalogCoverImage: readyCover },
+      { id: "gone", name: "已失效外链", imageUrl: broken },
+    ].map(record => MiniInvestment.normalizeRecord({ ...record, status: "已入库", price: 100, paid: 100 }));
+    return saveRecords("旧版封面测试").then(saved => {
+      if (!saved) throw new Error("Failed to seed previous collection");
+      render();
+    });
+  }, {signed, broken, original, readyCover});
+  const external = page.locator('[data-record-id="signed"]');
+  const alternate = page.locator('[data-record-id="alternate"]');
+  await expect(external.locator("img.loaded")).toHaveCount(1);
+  assert.deepEqual(externalCoverRequests.filter(path => path.startsWith("/signed-cover.png")), [signedPath, signedPath]);
+  await expect(alternate.locator("img.loaded")).toHaveAttribute("src", readyCover);
+  await expect(page.locator('[data-record-id="gone"] .image-load-failed')).toBeVisible();
+  await expect.poll(() => page.evaluate(async url => {
+    return (await caches.match(url, { cacheName: "wanwu-mini-rendered-covers-v1" }))?.type;
+  }, signed)).toBe("opaque");
+  assert.equal(await page.evaluate(async url => Boolean(await caches.match(url)), broken), false);
+  assert.equal(await page.evaluate(() => state.records.find(record => record.id === "alternate").imageUrl), original);
+
+  await context.setOffline(true);
+  await page.reload();
+  await expect(external.locator("img.loaded")).toHaveCount(1);
+  await expect(alternate.locator("img.loaded")).toHaveAttribute("src", readyCover);
+  await expect(page.locator("#collectionImageProgress")).toHaveCount(0);
 });

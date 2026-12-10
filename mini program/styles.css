@@ -292,6 +292,7 @@ img { display: block; max-width: 100%; }
 .record-card { position: relative; display: grid; grid-template-columns: 66px minmax(0, 1fr) auto; gap: 10px; min-height: 85px; padding: 9px; border: 1px solid var(--line); border-radius: 9px; background: #fff; cursor: pointer; }
 .record-image { width: 66px; height: 66px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #f1efeb; display: grid; place-items: center; color: var(--soft); }
 .record-image img { width: 100%; height: 100%; object-fit: cover; }
+img[data-record-image]:not(.loaded) { opacity: 0; }
 .record-image svg { width: 25px; }
 .record-image.image-load-failed, .showcase-item.image-load-failed { color: var(--soft); }
 .record-image.image-load-failed svg, .showcase-item.image-load-failed svg { width: 24px; height: 24px; }

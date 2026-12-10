@@ -4,12 +4,15 @@ const projectScope = new URL("../", appScope);
 const assetsPath = new URL("assets/", projectScope).pathname;
 const shellCacheName = "wanwu-mini-shell-v1";
 const coverCacheName = "wanwu-mini-covers-v1";
+const renderedCoverCacheName = "wanwu-mini-rendered-covers-v1";
 const shellRevisionParam = "wanwu-shell";
 const shellRevisionHeader = "x-wanwu-shell-revision";
 const coverRetryParam = "wanwu-cover-retry";
 const maxCoverEntries = 600;
+const maxRenderedCoverEntries = 160;
 const maxCoverBytes = 5 * 1024 * 1024;
 const pendingCovers = new Map();
+const pendingRenderedCovers = new Map();
 let refreshingShell;
 
 function isLocalAsset(url) {
@@ -95,18 +98,56 @@ self.addEventListener("activate", event => {
   event.waitUntil(self.clients.claim());
 });
 
+function isCoverRetryParameter(field) {
+  return /^wanwu-cover-retry=\d+$/.test(field);
+}
+
 function asCoverUrl(value) {
   let url;
   try { url = new URL(value); } catch { return null; }
   if (url.username || url.password) return null;
-  if (url.origin === appScope.origin ? !isLocalAsset(url) : url.protocol !== "https:") return null;
+  const allowedProtocol = url.protocol === "https:" || (appScope.protocol === "http:" && url.protocol === "http:");
+  if (url.origin === appScope.origin ? !isLocalAsset(url) : !allowedProtocol) return null;
   url.hash = "";
-  url.searchParams.delete(coverRetryParam);
+  const fields = url.search.slice(1).split("&");
+  if (fields.some(isCoverRetryParameter)) url.search = fields.filter(field => !isCoverRetryParameter(field)).join("&");
   return url;
 }
 
 function coverCache() {
   return caches.open(coverCacheName).catch(() => null);
+}
+
+function renderedCoverKey(clientId, requestUrl) {
+  const url = new URL(requestUrl);
+  url.hash = "";
+  return clientId + "\n" + url.href;
+}
+
+async function trimCoverCache(cache, limit) {
+  const stored = await cache.keys();
+  const surplus = stored.slice(0, Math.max(0, stored.length - limit));
+  await Promise.allSettled(surplus.map(entry => cache.delete(entry)));
+}
+
+function cacheAfterCoverRenders(event, url, response) {
+  const key = renderedCoverKey(event.clientId, event.request.url);
+  // The worker cannot read an opaque response's status. Keep it only if the page decoded the image.
+  const copy = response.clone();
+  let confirm;
+  const rendered = new Promise(resolve => { confirm = resolve; });
+  pendingRenderedCovers.get(key)?.(false);
+  pendingRenderedCovers.set(key, confirm);
+  const timer = setTimeout(() => confirm(false), 30000);
+  event.waitUntil(rendered.then(async loaded => {
+    if (!loaded) return;
+    const cache = await caches.open(renderedCoverCacheName);
+    await cache.put(url.href, copy);
+    await trimCoverCache(cache, maxRenderedCoverEntries);
+  }).catch(() => {}).finally(() => {
+    clearTimeout(timer);
+    if (pendingRenderedCovers.get(key) === confirm) pendingRenderedCovers.delete(key);
+  }));
 }
 
 async function storeCover(cache, url, response) {
@@ -137,27 +178,30 @@ function fetchCover(url, reload = false) {
   return pendingCovers.get(key).then(response => response.clone());
 }
 
-async function serveCover(request, url, reload) {
+async function serveCover(event, url, reload) {
+  const { request } = event;
   if (url.origin === appScope.origin) {
     try { return await fetchCover(url, reload); } catch { return fetch(request); }
   }
 
-  const cache = await coverCache();
   if (!reload) {
-    const cached = await cache?.match(url.href);
+    const cached = await caches.match(url.href, { cacheName: coverCacheName }).catch(() => undefined);
     if (cached) return cached;
-    // A regular image request can still display providers that do not allow CORS.
-    return fetch(request);
+    if (request.mode === "no-cors") {
+      const rendered = await caches.match(url.href, { cacheName: renderedCoverCacheName }).catch(() => undefined);
+      if (rendered) return rendered;
+    }
   }
-  const refreshed = await fetchCover(url, true).catch(() => null);
-  if (refreshed?.ok && refreshed.headers.get("content-type")?.startsWith("image/")) return refreshed;
-  // Keep the provider's original query string, including any access signature.
-  return fetch(url, { mode: request.mode, credentials: request.credentials, cache: "reload" });
+  const response = reload
+    ? await fetch(url, { mode: request.mode, credentials: request.credentials, referrer: request.referrer, cache: "reload" })
+    : await fetch(request);
+  if (response.type === "opaque" && event.clientId) cacheAfterCoverRenders(event, url, response);
+  return response;
 }
 
 async function warmCollectionCovers(values) {
   const urls = [...new Set(values.filter(value => typeof value === "string"))]
-    .slice(0, maxCoverEntries).map(asCoverUrl).filter(Boolean);
+    .slice(0, maxCoverEntries).map(asCoverUrl).filter(url => url?.origin === appScope.origin);
   let next = 0;
   const warm = async () => {
     while (next < urls.length) {
@@ -166,11 +210,7 @@ async function warmCollectionCovers(values) {
   };
   await Promise.all(Array.from({ length: Math.min(3, urls.length) }, warm));
   const cache = await coverCache();
-  if (cache) {
-    const stored = await cache.keys();
-    const surplus = stored.slice(0, Math.max(0, stored.length - maxCoverEntries));
-    await Promise.allSettled(surplus.map(entry => cache.delete(entry)));
-  }
+  if (cache) await trimCoverCache(cache, maxCoverEntries);
 }
 
 self.addEventListener("message", event => {
@@ -184,6 +224,13 @@ self.addEventListener("message", event => {
   }
   if (event.data?.type === "warm-collection-covers" && Array.isArray(event.data.urls)) {
     event.waitUntil(warmCollectionCovers(event.data.urls).catch(() => {}));
+    return;
+  }
+  const { type, url } = event.data || {};
+  if ((type === "collection-cover-rendered" || type === "collection-cover-failed")
+      && event.source?.id && typeof url === "string" && asCoverUrl(url)) {
+    const confirm = pendingRenderedCovers.get(renderedCoverKey(event.source.id, url));
+    confirm?.(type === "collection-cover-rendered");
   }
 });
 
@@ -212,6 +259,6 @@ self.addEventListener("fetch", event => {
 
   if (request.destination === "image") {
     const source = asCoverUrl(url.href);
-    if (source) event.respondWith(serveCover(request, source, url.searchParams.has(coverRetryParam)));
+    if (source) event.respondWith(serveCover(event, source, url.search.slice(1).split("&").some(isCoverRetryParameter)));
   }
 });

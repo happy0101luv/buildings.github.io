@@ -374,7 +374,7 @@ function yearOptions(records, selectedYear) {
 }
 
 function normalizeAssetUrl(url = "") {
-  const value = String(url);
+  const value = String(url).trim();
   if (value.startsWith("./assets/")) return `../${value.slice(2)}`;
   if (value.startsWith("/assets/")) return `../${value.slice(1)}`;
   return value;
@@ -516,8 +516,8 @@ function collectionImageMarkup(record, image, eager) {
   const id = String(record.id);
   if (state.failedCovers.get(id) === image) return `<i class="image-load-failed" data-lucide="image-off"></i>`;
   const retry = state.coverRetries.get(id);
-  const url = retry?.image === image ? retry.url : image;
-  return `<img data-record-image src="${escapeHtml(url)}" alt="${escapeHtml(record.name || "藏品图片")}" loading="${eager ? "eager" : "lazy"}" decoding="async" />`;
+  const saved = retry?.image === image ? retry : null;
+  return `<img data-record-image data-cover-attempt="${saved?.attempt || "initial"}" src="${escapeHtml(saved?.url || image)}" alt="${escapeHtml(record.name || "藏品图片")}" loading="${eager ? "eager" : "lazy"}" decoding="async" />`;
 }
 
 function wallRecords() {
@@ -1191,7 +1191,7 @@ function scheduleCoverWarmup() {
       if (!image || image.startsWith("data:") || image.startsWith("blob:")) continue;
       try {
         const url = new URL(image, document.baseURI);
-        if (["https:", "http:"].includes(url.protocol) && !warmedCoverSources.has(url.href)) sources.add(url.href);
+        if (url.origin === location.origin && !warmedCoverSources.has(url.href)) sources.add(url.href);
       } catch {}
     }
     if (sources.size) {
@@ -1203,20 +1203,33 @@ function scheduleCoverWarmup() {
   else window.setTimeout(warm, 500);
 }
 
+function coverRetryUrl(image) {
+  if (!navigator.serviceWorker?.controller) return image;
+  try {
+    const url = new URL(image, document.baseURI);
+    if (url.protocol === "https:" || (url.protocol === "http:" && location.protocol === "http:")) {
+      // Preserve the exact encoding of an external provider's signed query.
+      url.search += `${url.search ? "&" : "?"}${COVER_RETRY_PARAMETER}=${Date.now()}`;
+      return url.href;
+    }
+  } catch {}
+  return image;
+}
+
 function retryCollectionCovers() {
-  const stamp = String(Date.now());
   for (const [id, image] of state.failedCovers) {
-    let retryUrl = image;
-    try {
-      const url = new URL(image, document.baseURI);
-      if (["https:", "http:"].includes(url.protocol)) {
-        url.searchParams.set(COVER_RETRY_PARAMETER, stamp);
-        retryUrl = url.href;
-      }
-    } catch {}
-    state.coverRetries.set(id, { image, url: retryUrl });
+    state.coverRetries.set(id, { image, url: coverRetryUrl(image), attempt: "retry" });
   }
   state.failedCovers.clear();
+}
+
+function reportExternalCover(image, type) {
+  const worker = navigator.serviceWorker?.controller;
+  const source = image.currentSrc || image.src;
+  if (!worker || !/^https?:\/\//i.test(source)) return;
+  try {
+    if (new URL(source).origin !== location.origin) worker.postMessage({ type, url: source });
+  } catch {}
 }
 
 function bindLifeEvents() {
@@ -2521,7 +2534,18 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state.route === "profile" && !profileVersion.applying) checkProfileVersion();
 });
 content.addEventListener("load", (event) => {
-  if (event.target.matches?.("img[data-record-image]")) event.target.classList.add("loaded");
+  const image = event.target;
+  if (!image.matches?.("img[data-record-image]")) return;
+  image.classList.add("loaded");
+  const id = image.closest("[data-record-id]")?.dataset.recordId;
+  state.failedCovers.delete(id);
+  if (image.dataset.coverAttempt === "fallback") {
+    const record = state.records.find(item => String(item.id) === id);
+    if (record) state.coverRetries.set(id, { image: getRecordImage(record), url: image.src, attempt: "fallback" });
+  } else {
+    state.coverRetries.delete(id);
+  }
+  reportExternalCover(image, "collection-cover-rendered");
 }, true);
 content.addEventListener("error", (event) => {
   const image = event.target;
@@ -2530,12 +2554,38 @@ content.addEventListener("error", (event) => {
   const record = state.records.find(item => String(item.id) === id);
   const holder = image.parentElement;
   if (!record || !holder) return;
-  state.failedCovers.set(id, getRecordImage(record));
+  reportExternalCover(image, "collection-cover-failed");
+  const source = getRecordImage(record);
+  const attempt = image.dataset.coverAttempt;
+  if (attempt === "initial" && navigator.onLine && /^(https?:|\/\/)/i.test(image.src)) {
+    image.dataset.coverAttempt = "retry";
+    window.setTimeout(() => {
+      if (image.isConnected) {
+        image.removeAttribute("src");
+        image.src = coverRetryUrl(source);
+      }
+    }, 200);
+    return;
+  }
+  const fallback = normalizeAssetUrl(record.catalogCoverImage || "");
+  if (fallback && fallback !== source && attempt !== "fallback") {
+    image.dataset.coverAttempt = "fallback";
+    image.src = fallback;
+    return;
+  }
+  state.failedCovers.set(id, source);
   holder.classList.add("image-load-failed");
   image.remove();
   holder.insertAdjacentHTML("afterbegin", '<i data-lucide="image-off"></i>');
   window.lucide?.createIcons?.();
 }, true);
+window.addEventListener("online", () => {
+  if (state.route !== "collection" || !state.failedCovers.size) return;
+  const scrollTop = content.scrollTop;
+  retryCollectionCovers();
+  render();
+  content.scrollTop = scrollTop;
+});
 content.addEventListener("scroll", () => {
   content.classList.add("is-scrolling");
   window.clearTimeout(scrollIndicatorTimer);
