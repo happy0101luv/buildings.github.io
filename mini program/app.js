@@ -766,7 +766,7 @@ function collectionView() {
     </div>
     <div class="filter-row"><span class="filter-label">分类</span><div class="category-filter-scroll"><button class="chip ${state.collectionCategory === "全部分类" ? "active" : ""}" type="button" data-category="全部分类">全部分类</button>${visibleCollectionCategories().map((category) => `<button class="chip ${state.collectionCategory === category.name ? "active" : ""}" type="button" data-category="${escapeHtml(category.name)}">${escapeHtml(category.name)}</button>`).join("")}</div><button class="chip manage-chip" id="manageCategories" type="button" aria-haspopup="dialog">管理</button></div>
     <div class="list-meta"><span>当前显示 ${totalCount} 件</span><div class="view-switch"><button type="button" data-list-view="list" class="${state.collectionView === "list" ? "active" : ""}">清单</button><button type="button" data-list-view="grid" class="${state.collectionView === "grid" ? "active" : ""}">展柜</button></div></div>
-    ${coverAudit ? `<p class="collection-cover-status" id="collectionCoverStatus" role="status">${escapeHtml(collectionCoverStatus())}</p>` : ""}
+    ${coverAudit ? `<p class="collection-cover-status" id="collectionCoverStatus" role="status">${collectionCoverProgress()}</p>` : ""}
     ${filtered.length ? `<div class="record-list ${state.collectionView}">${filtered.map(state.collectionView === "grid" ? showcaseItem : recordCard).join("")}</div>` : `<div class="empty-state collection-empty"><p>没有匹配的藏品${hasActiveFilters ? '<button class="clear-collection-filters" id="clearCollectionFilters" type="button">清空筛选</button>' : ""}</p></div>`}
     ${state.categoryManagerOpen ? categoryManagerView() : ""}
   </section>`;
@@ -1266,10 +1266,20 @@ function reportExternalCover(image, type) {
   } catch {}
 }
 
-function collectionCoverStatus() {
-  const { checked, total, available, restored, failed, missing, running, writeFailed } = coverAudit;
-  if (running) return `正在检查封面 ${checked}/${total}`;
-  return `已检查 ${total} 张 · ${available} 张可显示${restored ? `（补回 ${restored} 张）` : ""} · ${failed} 张加载失败 · ${missing} 张未找到原图${writeFailed ? " · 补回结果本次可用，保存失败" : ""}`;
+function collectionCoverProgress() {
+  return `正在检查封面 ${coverAudit.checked}/${coverAudit.total}`;
+}
+
+function showCollectionCoverResult({ total, available, restored, failed, missing, writeFailed }) {
+  const summary = `已检查 ${total} 张 · ${available} 张可显示${restored ? `（补回 ${restored} 张）` : ""} · ${failed} 张加载失败 · ${missing} 张未找到原图${writeFailed ? " · 补回结果本次可用，保存失败" : ""}`;
+  const dialog = document.createElement("dialog");
+  dialog.className = "savings-dialog cover-check-dialog";
+  dialog.setAttribute("aria-labelledby", "collectionCoverResultTitle");
+  dialog.setAttribute("aria-describedby", "collectionCoverResultSummary");
+  dialog.innerHTML = `<form method="dialog"><h2 id="collectionCoverResultTitle">封面检查完成</h2><p id="collectionCoverResultSummary">${escapeHtml(summary)}</p><div><button type="submit" autofocus>确定</button></div></form>`;
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  shell.append(dialog);
+  dialog.showModal();
 }
 
 function probeCollectionCover(url) {
@@ -1323,9 +1333,9 @@ async function previousCollectionCovers() {
 
 async function checkAllCollectionCovers() {
   if (!state.records.length) return showToast("当前没有收藏可检查");
-  if (coverAudit?.running) return navigate("collection");
+  if (coverAudit) return navigate("collection");
   const records = state.records.slice();
-  coverAudit = { total: records.length, checked: 0, available: 0, restored: 0, failed: 0, missing: 0, running: true };
+  coverAudit = { total: records.length, checked: 0, available: 0, restored: 0, failed: 0, missing: 0 };
   navigate("collection");
   let previous;
   const changes = new Map();
@@ -1377,7 +1387,7 @@ async function checkAllCollectionCovers() {
       }
       coverAudit.checked++;
       const status = content.querySelector("#collectionCoverStatus");
-      if (status) status.textContent = collectionCoverStatus();
+      if (status) status.textContent = collectionCoverProgress();
     }
   };
   await Promise.all(Array.from({ length: Math.min(records.length, 4) }, checkNext));
@@ -1385,12 +1395,14 @@ async function checkAllCollectionCovers() {
     try { await operationStore.saveRecoveredCovers([...changes.values()]); }
     catch { coverAudit.writeFailed = true; }
   }
-  coverAudit.running = false;
+  const result = coverAudit;
+  coverAudit = null;
   if (state.route === "collection") {
     const scrollTop = content.scrollTop;
     render();
     content.scrollTop = scrollTop;
   }
+  showCollectionCoverResult(result);
 }
 
 function bindLifeEvents() {

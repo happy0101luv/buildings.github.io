@@ -747,6 +747,7 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .savings-dialog form > div:last-child { display: grid; grid-template-columns: 1fr 1.2fr; gap: 7px; margin-top: 15px; }
 .savings-dialog form > div:last-child button { height: 42px; border: 1px solid #d5d0c9; border-radius: 6px; background: #fff; color: var(--muted); font-size: 12px; font-weight: 850; }
 .savings-dialog form > div:last-child button:last-child { border-color: var(--red); background: var(--red); color: #fff; }
+.cover-check-dialog form > div:last-child button { grid-column: 1 / -1; min-height: 44px; }
 .backup-history-dialog label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; }
 .backup-history-dialog select { width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 6px; padding: 6px; background: #fff; color: var(--ink); font: inherit; }
 

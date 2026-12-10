@@ -126,7 +126,11 @@ test("107 saved collections open offline, warm covers survive reopening, and fai
   retryAvailable = true;
   await page.locator('#tabbar [data-route="profile"]').click();
   await page.locator("#reloadCollectionImages").click();
-  await expect(page.locator("#collectionCoverStatus")).toContainText("0 张加载失败");
+  const result = page.getByRole("dialog", { name: "封面检查完成" });
+  await expect(result).toContainText("0 张加载失败");
+  await expect(page.locator("#collectionCoverStatus")).toHaveCount(0);
+  await result.getByRole("button", { name: "确定" }).click();
+  await expect(result).toHaveCount(0);
   await failed.scrollIntoViewIfNeeded();
   await expect(failed.locator("img.loaded")).toHaveCount(1);
   await expect(failed.locator("img")).toHaveAttribute("src", /offline-retry\.png/);
@@ -301,8 +305,11 @@ test("checking images from profile includes unvisited covers and recovers missin
   }, {inline:image, late, broken});
   await expect(page.locator("[data-record-id]")).toHaveCount(0);
   await page.locator("#reloadCollectionImages").click();
-  const status = page.locator("#collectionCoverStatus");
-  await expect(status).toHaveText("已检查 107 张 · 105 张可显示（补回 1 张） · 1 张加载失败 · 1 张未找到原图");
+  const result = page.getByRole("dialog", { name: "封面检查完成" });
+  await expect(result).toContainText("已检查 107 张 · 105 张可显示（补回 1 张） · 1 张加载失败 · 1 张未找到原图");
+  await expect(page.locator("#collectionCoverStatus")).toHaveCount(0);
+  await result.getByRole("button", { name: "确定" }).click();
+  await expect(result).toHaveCount(0);
   assert.equal(await page.evaluate(() => state.records.find(record => record.id === "historical").imageUrl), "");
   await page.locator('[data-list-view="grid"]').click();
   const historical = page.locator('[data-record-id="historical"] img');
