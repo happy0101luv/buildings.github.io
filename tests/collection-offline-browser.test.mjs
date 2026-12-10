@@ -126,9 +126,10 @@ test("107 saved collections open offline, warm covers survive reopening, and fai
   retryAvailable = true;
   await page.locator('#tabbar [data-route="profile"]').click();
   await page.locator("#reloadCollectionImages").click();
+  await expect(page.locator("#collectionCoverStatus")).toContainText("0 张加载失败");
   await failed.scrollIntoViewIfNeeded();
   await expect(failed.locator("img.loaded")).toHaveCount(1);
-  await expect(failed.locator("img")).toHaveAttribute("src", /wanwu-cover-retry=/);
+  await expect(failed.locator("img")).toHaveAttribute("src", /offline-retry\.png/);
   await expect.poll(() => page.evaluate(async url => Boolean(await caches.match(url)), origin + repairedCover)).toBe(true);
   assert.equal(coverRequests.filter(url => url.pathname === readyCover).length, readyBeforeRetry);
 
@@ -272,4 +273,46 @@ test("older covers recover from one failure or use a saved alternate, and render
   await expect(external.locator("img.loaded")).toHaveCount(1);
   await expect(alternate.locator("img.loaded")).toHaveAttribute("src", readyCover);
   await expect(page.locator("#collectionImageProgress")).toHaveCount(0);
+});
+
+test("checking images from profile includes unvisited covers and recovers missing photos from local history", async t => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/profile");
+  await waitForOfflineWorker(page);
+  const late = prefix + "assets/offline-ready.png";
+  const broken = prefix + "assets/cover-audit-missing.png";
+  await page.evaluate(async ({inline, late, broken}) => {
+    const id = "historical";
+    const makeRecord = (id, imageUrl) => MiniInvestment.normalizeRecord({
+      id, name: id, imageUrl, status: "已入库", price: 100, paid: 100,
+    });
+    state.records = [makeRecord(id, inline)];
+    if (!await saveRecords("保留老封面")) throw new Error("Fixture failed");
+    state.records = [
+      ...Array.from({ length: 103 }, (_, index) => makeRecord("saved-" + index, inline)),
+      makeRecord(id, ""),
+      makeRecord("unvisited", late),
+      makeRecord("unavailable", broken),
+      makeRecord("no-source", ""),
+    ];
+    if (!await saveRecords("收藏数据")) throw new Error("Fixture failed");
+  }, {inline:image, late, broken});
+  await expect(page.locator("[data-record-id]")).toHaveCount(0);
+  await page.locator("#reloadCollectionImages").click();
+  const status = page.locator("#collectionCoverStatus");
+  await expect(status).toHaveText("已检查 107 张 · 105 张可显示（补回 1 张） · 1 张加载失败 · 1 张未找到原图");
+  assert.equal(await page.evaluate(() => state.records.find(record => record.id === "historical").imageUrl), "");
+  await page.locator('[data-list-view="grid"]').click();
+  const historical = page.locator('[data-record-id="historical"] img');
+  await historical.scrollIntoViewIfNeeded();
+  await expect(historical).toHaveClass(/loaded/);
+  const unvisited = page.locator('[data-record-id="unvisited"] img');
+  await unvisited.scrollIntoViewIfNeeded();
+  await expect(unvisited).toHaveClass(/loaded/);
+  await context.setOffline(true);
+  await page.reload();
+  await historical.scrollIntoViewIfNeeded();
+  await expect(historical).toHaveClass(/loaded/);
 });

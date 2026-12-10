@@ -407,6 +407,7 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .category-manager-foot .category-done { border-color: #151210; background: #151210; color: #fff; }
 .category-manager-foot .category-reset { color: var(--soft); }
 .list-meta { display: flex; justify-content: space-between; align-items: center; margin: 11px 0; color: var(--muted); font-size: 12px; font-weight: 700; }
+.collection-cover-status { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
 .view-switch { display: flex; padding: 2px; border: 1px solid #d6d2cc; border-radius: 7px; background: #edeae4; }
 .view-switch button { height: 30px; padding: 0 12px; border: 0; border-radius: 5px; background: transparent; font-size: 11px; font-weight: 800; color: var(--muted); }
 .view-switch button.active { background: #fff; color: #111; }

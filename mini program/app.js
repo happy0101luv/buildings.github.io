@@ -57,6 +57,9 @@ let wallJob = null;
 const savingsDrafts = new Map();
 const warmedCoverSources = new Set();
 let coverWarmScheduled = false;
+let collectionCoverObserver;
+let coverAudit;
+const recoveredCollectionCovers = new Map();
 let localProfileData;
 
 const state = {
@@ -381,7 +384,11 @@ function normalizeAssetUrl(url = "") {
 }
 
 function getRecordImage(record) {
-  return normalizeAssetUrl(record.imageUrl || record.catalogCoverImage || "");
+  const original = normalizeAssetUrl(record.imageUrl || "");
+  const alternate = normalizeAssetUrl(record.catalogCoverImage || "");
+  const recovered = recoveredCollectionCovers.get(String(record.id));
+  return recovered?.original === original && recovered.alternate === alternate
+    ? recovered.url : original || alternate;
 }
 
 function showToast(message) {
@@ -517,7 +524,7 @@ function collectionImageMarkup(record, image, eager) {
   if (state.failedCovers.get(id) === image) return `<i class="image-load-failed" data-lucide="image-off"></i>`;
   const retry = state.coverRetries.get(id);
   const saved = retry?.image === image ? retry : null;
-  return `<img data-record-image data-cover-attempt="${saved?.attempt || "initial"}" src="${escapeHtml(saved?.url || image)}" alt="${escapeHtml(record.name || "藏品图片")}" loading="${eager ? "eager" : "lazy"}" decoding="async" />`;
+  return `<img data-record-image data-cover-attempt="${saved?.attempt || "initial"}" ${eager ? "src" : "data-cover-src"}="${escapeHtml(saved?.url || image)}" alt="${escapeHtml(record.name || "藏品图片")}" decoding="async" />`;
 }
 
 function wallRecords() {
@@ -759,6 +766,7 @@ function collectionView() {
     </div>
     <div class="filter-row"><span class="filter-label">分类</span><div class="category-filter-scroll"><button class="chip ${state.collectionCategory === "全部分类" ? "active" : ""}" type="button" data-category="全部分类">全部分类</button>${visibleCollectionCategories().map((category) => `<button class="chip ${state.collectionCategory === category.name ? "active" : ""}" type="button" data-category="${escapeHtml(category.name)}">${escapeHtml(category.name)}</button>`).join("")}</div><button class="chip manage-chip" id="manageCategories" type="button" aria-haspopup="dialog">管理</button></div>
     <div class="list-meta"><span>当前显示 ${totalCount} 件</span><div class="view-switch"><button type="button" data-list-view="list" class="${state.collectionView === "list" ? "active" : ""}">清单</button><button type="button" data-list-view="grid" class="${state.collectionView === "grid" ? "active" : ""}">展柜</button></div></div>
+    ${coverAudit ? `<p class="collection-cover-status" id="collectionCoverStatus" role="status">${escapeHtml(collectionCoverStatus())}</p>` : ""}
     ${filtered.length ? `<div class="record-list ${state.collectionView}">${filtered.map(state.collectionView === "grid" ? showcaseItem : recordCard).join("")}</div>` : `<div class="empty-state collection-empty"><p>没有匹配的藏品${hasActiveFilters ? '<button class="clear-collection-filters" id="clearCollectionFilters" type="button">清空筛选</button>' : ""}</p></div>`}
     ${state.categoryManagerOpen ? categoryManagerView() : ""}
   </section>`;
@@ -953,7 +961,7 @@ function profileView() {
         <button id="copyBackup" type="button"><i data-lucide="copy"></i><span>复制备份<small>复制完整 JSON</small></span></button>
         <button id="importBackup" type="button"><i data-lucide="upload"></i><span>合并导入<small>自动去重并保留本机</small></span></button>
         <button id="restorePrevious" type="button"><i data-lucide="history"></i><span>恢复上版<small>恢复最近历史版本</small></span></button>
-        <button id="reloadCollectionImages" type="button"><i data-lucide="refresh-cw"></i><span>重新加载图片<small>重试收藏封面</small></span></button>
+        <button id="reloadCollectionImages" type="button"><i data-lucide="refresh-cw"></i><span>重新加载图片<small>检查并补载所有封面</small></span></button>
         <button id="openOperationLogs" type="button" data-go="operation-logs"><i data-lucide="clipboard-list"></i><span>操作日志<small>查看全部变更记录</small></span></button>
       </div>
       <p class="data-backup-status">已自动保存 ${fullBackupCount()} 个版本 · ${state.records.length} 条收藏、${state.lifeRecords.length} 笔支出、${Object.keys(state.savings.months).length} 个月储蓄</p>
@@ -1040,6 +1048,7 @@ function lifeAddView() {
 }
 
 function render() {
+  collectionCoverObserver?.disconnect();
   state.route = currentRoute();
   const editId = new URLSearchParams(location.hash.split("?")[1] || "").get("edit") || "";
   if (state.route === "add") state.editingId = editId;
@@ -1175,7 +1184,32 @@ function bindCollectionEvents() {
     await saveCollectionCategories("恢复默认分类");
     render();
   });
+  observeCollectionCovers();
   scheduleCoverWarmup();
+}
+
+function observeCollectionCovers() {
+  const deferred = content.querySelectorAll("img[data-cover-src]");
+  const start = image => {
+    const url = image.dataset.coverSrc;
+    delete image.dataset.coverSrc;
+    image.src = url;
+    markCollectionCoverLoaded(image);
+  };
+  if (typeof IntersectionObserver === "function") {
+    const observer = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting || !target.isConnected || !target.dataset.coverSrc) continue;
+        observer.unobserve(target);
+        start(target);
+      }
+    }, { root: content, rootMargin: "240px 0px" });
+    collectionCoverObserver = observer;
+    for (const image of deferred) observer.observe(image);
+  } else {
+    for (const image of deferred) start(image);
+  }
+  for (const image of content.querySelectorAll("img[data-record-image][src]")) markCollectionCoverLoaded(image);
 }
 
 function scheduleCoverWarmup() {
@@ -1230,6 +1264,133 @@ function reportExternalCover(image, type) {
   try {
     if (new URL(source).origin !== location.origin) worker.postMessage({ type, url: source });
   } catch {}
+}
+
+function collectionCoverStatus() {
+  const { checked, total, available, restored, failed, missing, running, writeFailed } = coverAudit;
+  if (running) return `正在检查封面 ${checked}/${total}`;
+  return `已检查 ${total} 张 · ${available} 张可显示${restored ? `（补回 ${restored} 张）` : ""} · ${failed} 张加载失败 · ${missing} 张未找到原图${writeFailed ? " · 补回结果本次可用，保存失败" : ""}`;
+}
+
+function probeCollectionCover(url) {
+  return new Promise(resolve => {
+    const image = new Image();
+    const finish = loaded => {
+      clearTimeout(timeout);
+      image.onload = image.onerror = null;
+      reportExternalCover(image, loaded ? "collection-cover-rendered" : "collection-cover-failed");
+      if (!loaded) image.removeAttribute("src");
+      resolve(loaded);
+    };
+    const timeout = window.setTimeout(() => finish(false), 8000);
+    image.onload = () => finish(image.naturalWidth > 0);
+    image.onerror = () => finish(false);
+    image.src = url;
+  });
+}
+
+async function previousCollectionCovers() {
+  const sources = new Map();
+  const add = (id, ...values) => {
+    const entry = sources.get(String(id)) || new Set();
+    for (const value of values) {
+      const url = normalizeAssetUrl(value || "");
+      if (url) entry.add(url);
+    }
+    if (entry.size) sources.set(String(id), entry);
+  };
+  const addRecords = records => {
+    if (!Array.isArray(records)) return;
+    for (const record of records) {
+      if (record?.id != null) add(record.id, record.imageUrl, record.catalogCoverImage);
+    }
+  };
+  const snapshots = await Promise.allSettled(operationStore.backups.map(entry => operationStore.getState(entry.id)));
+  for (const result of snapshots) if (result.status === "fulfilled") addRecords(result.value?.snapshot?.records);
+  for (const entry of getLegacyFullBackups()) addRecords(safeParse(entry?.payload, null)?.records);
+  for (const entry of getCollectionBackups()) addRecords(safeParse(entry?.payload, null));
+
+  try {
+    const { operationLogs, operationAssets } = await operationStore.all();
+    const assets = new Map(operationAssets.map(asset => [asset.id, asset.src]));
+    const coverAsset = value => assets.get(value?.assetId);
+    const logs = operationLogs.filter(event => event.module === "collection" && event.entityId)
+      .sort((a, b) => (b.sequence || 0) - (a.sequence || 0) || String(b.occurredAt).localeCompare(String(a.occurredAt)));
+    for (const event of logs) add(event.entityId, coverAsset(event.after?.封面), coverAsset(event.before?.封面));
+  } catch {}
+  return sources;
+}
+
+async function checkAllCollectionCovers() {
+  if (!state.records.length) return showToast("当前没有收藏可检查");
+  if (coverAudit?.running) return navigate("collection");
+  const records = state.records.slice();
+  coverAudit = { total: records.length, checked: 0, available: 0, restored: 0, failed: 0, missing: 0, running: true };
+  navigate("collection");
+  let previous;
+  const changes = new Map();
+  let nextIndex = 0;
+  const checkNext = async () => {
+    while (nextIndex < records.length) {
+      const record = records[nextIndex++];
+      const id = String(record.id);
+      const original = normalizeAssetUrl(record.imageUrl || "");
+      const alternate = normalizeAssetUrl(record.catalogCoverImage || "");
+      const displayed = getRecordImage(record);
+      const known = new Set([original, displayed, alternate].filter(Boolean));
+      let usable = "";
+      for (const url of known) {
+        if (await probeCollectionCover(state.failedCovers.has(id) ? coverRetryUrl(url) : url)) { usable = url; break; }
+      }
+      if (!usable) {
+        previous ??= previousCollectionCovers().catch(() => new Map());
+        for (const url of (await previous).get(id) || []) {
+          if (known.has(url)) continue;
+          known.add(url);
+          if (await probeCollectionCover(url)) { usable = url; break; }
+        }
+      }
+      const live = state.records.find(row => String(row.id) === id);
+      if (live && normalizeAssetUrl(live.imageUrl || "") === original && normalizeAssetUrl(live.catalogCoverImage || "") === alternate) {
+        if (usable) {
+          state.failedCovers.delete(id);
+          state.coverRetries.delete(id);
+          if (usable !== (original || alternate) && usable !== displayed) {
+            const entry = { id, original, alternate, url: usable };
+            recoveredCollectionCovers.set(id, entry);
+            changes.set(id, entry);
+          } else if (usable === (original || alternate) && recoveredCollectionCovers.delete(id)) {
+            changes.set(id, { id, url: "" });
+          }
+        } else if (known.size) {
+          const image = getRecordImage(live);
+          if (image) state.failedCovers.set(id, image);
+        }
+      }
+      if (usable) {
+        coverAudit.available++;
+        if (usable !== displayed) coverAudit.restored++;
+      } else if (known.size) {
+        coverAudit.failed++;
+      } else {
+        coverAudit.missing++;
+      }
+      coverAudit.checked++;
+      const status = content.querySelector("#collectionCoverStatus");
+      if (status) status.textContent = collectionCoverStatus();
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(records.length, 4) }, checkNext));
+  if (changes.size) {
+    try { await operationStore.saveRecoveredCovers([...changes.values()]); }
+    catch { coverAudit.writeFailed = true; }
+  }
+  coverAudit.running = false;
+  if (state.route === "collection") {
+    const scrollTop = content.scrollTop;
+    render();
+    content.scrollTop = scrollTop;
+  }
 }
 
 function bindLifeEvents() {
@@ -2190,13 +2351,7 @@ function bindProfileEvents() {
   });
   content.querySelector("#restorePrevious")?.addEventListener("click", () => restorePreviousData());
   content.querySelector("#backupHistory")?.addEventListener("click", openBackupHistory);
-  content.querySelector("#reloadCollectionImages")?.addEventListener("click", () => {
-    const count = state.failedCovers.size;
-    if (!count) return showToast("当前没有加载失败的收藏图片");
-    retryCollectionCovers();
-    showToast(`正在重试 ${count} 张失败图片`);
-    navigate("collection");
-  });
+  content.querySelector("#reloadCollectionImages")?.addEventListener("click", checkAllCollectionCovers);
   content.querySelector("#clearTestData")?.addEventListener("click", async () => {
     if (!state.records.length && !state.lifeRecords.length) return showToast("当前没有可清空的测试数据");
     if (!window.confirm("确定清空当前设备的全部收藏与生活记账吗？清空前会自动保存本机备份，储蓄记录继续保留。")) return;
@@ -2533,9 +2688,8 @@ window.addEventListener("pagehide", rememberRouteState);
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && state.route === "profile" && !profileVersion.applying) checkProfileVersion();
 });
-content.addEventListener("load", (event) => {
-  const image = event.target;
-  if (!image.matches?.("img[data-record-image]")) return;
+function markCollectionCoverLoaded(image) {
+  if (!image.matches?.("img[data-record-image]") || !image.complete || !image.naturalWidth || image.classList.contains("loaded")) return;
   image.classList.add("loaded");
   const id = image.closest("[data-record-id]")?.dataset.recordId;
   state.failedCovers.delete(id);
@@ -2546,7 +2700,9 @@ content.addEventListener("load", (event) => {
     state.coverRetries.delete(id);
   }
   reportExternalCover(image, "collection-cover-rendered");
-}, true);
+}
+
+content.addEventListener("load", event => markCollectionCoverLoaded(event.target), true);
 content.addEventListener("error", (event) => {
   const image = event.target;
   if (!image.matches?.("img[data-record-image]")) return;
@@ -2597,6 +2753,8 @@ document.addEventListener('click', event => { if (operationSaving && event.targe
 window.wanwuReady = (async () => {
   const { snapshot, migrated } = await operationStore.open(loadLegacyBusinessData);
   applyBusinessSnapshot(snapshot);
+  const savedCovers = await operationStore.getState("recovered-collection-covers").catch(() => null);
+  for (const entry of savedCovers?.entries || []) recoveredCollectionCovers.set(entry.id, entry);
   if (currentRoute() === "profile") await loadLocalProfile();
   const categories = MiniProgramData.normalizeCategoryConfig(state.collectionCategories, state.records, DEFAULT_COLLECTION_CATEGORIES);
   const repaired = MiniProgramData.canonicalizeRecordCategories(state.records, categories).map(record => {

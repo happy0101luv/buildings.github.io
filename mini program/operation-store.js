@@ -219,6 +219,23 @@
         tx.onabort = () => reject(Error('头像保存失败，请检查本机存储空间'));
       });
     }
+    saveRecoveredCovers(changes) {
+      return new Promise((resolve, reject) => {
+        const tx = this.db.transaction('state', 'readwrite');
+        const store = tx.objectStore('state');
+        const request = store.get('recovered-collection-covers');
+        request.onsuccess = () => {
+          const entries = new Map((request.result?.entries || []).map(entry => [entry.id, entry]));
+          for (const change of changes) {
+            if (change.url) entries.set(change.id, change);
+            else entries.delete(change.id);
+          }
+          store.put({ id: 'recovered-collection-covers', entries: [...entries.values()] });
+        };
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+    }
     async commit(next, meta = {}, mirror = () => {}, undoMirror = () => {}) {
       if (!this.db) throw Error('数据存储尚未就绪，请刷新重试');
       if (this.busy) throw Error('正在保存上一项修改，请稍后重试'); this.busy = true;
