@@ -30,6 +30,7 @@
       状态: text(record.status), 预定阶段: record.status === '预定中' ? (I().stage(record) === 'payment' ? '待补款' : '待到货') : '',
       购买日期: text(record.purchaseDate || (!(record.arrivalCompletedAt || record.arrivalCompletedDate) ? record.date : '')), 预计补款: I().schedule(record, 'payment').label, 预计到货: I().schedule(record, 'arrival').label,
       实际到货日期: text(record.arrivalCompletedDate), 备注: text(record.note), 封面: image(record.imageUrl || record.catalogCoverImage),
+      ...(record.coverRemoved === true ? { 已移除封面: true } : {}),
       付款记录: (record.payments || []).map(entry => ({ 编号: entry.id, 类型: entry.type, 金额: entry.amount, 日期: entry.date, 应补: entry.expectedDueAmount ?? null, 超额: entry.excessAmount || 0, 说明: entry.explanation || '' })),
       待卖状态: ({ planned: '待上架', listed: '已上架', paused: '暂停出售', sold: '已售出' })[sale.status] || '',
       挂价: sale.targetPrice ?? null, 计划上架日期: text(sale.plannedDate), 实际上架日期: text(sale.listedDate), 商品链接: text(sale.url), 售卖备注: text(sale.note),
@@ -223,10 +224,15 @@
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction('state', 'readwrite');
         const store = tx.objectStore('state');
+        const current = store.get('current');
         const request = store.get('recovered-collection-covers');
         request.onsuccess = () => {
           const entries = new Map((request.result?.entries || []).map(entry => [entry.id, entry]));
+          const records = new Map(current.result.snapshot.records.map(record => [String(record.id), record]));
           for (const change of changes) {
+            const record = records.get(change.id);
+            if (!record || record.coverRemoved === true || image(text(record.imageUrl).trim()) !== change.original
+              || image(text(record.catalogCoverImage).trim()) !== change.alternate) continue;
             if (change.url) entries.set(change.id, change);
             else entries.delete(change.id);
           }
@@ -273,6 +279,14 @@
                     previous.forEach(entry => { if (!retainedIds.has(entry.id)) stateStore.delete(entry.id); });
                   }
                   if (snapshotChanged) stateStore.put({ id: 'current', revision: this.revision + 1, lastSequence: lastSequence + prepared.events.length, snapshot: next, backups });
+                  if (meta.clearRecoveredCoverId) {
+                    const covers = stateStore.get('recovered-collection-covers');
+                    covers.onsuccess = () => {
+                      if (!covers.result) return;
+                      const entries = covers.result.entries.filter(entry => entry.id !== meta.clearRecoveredCoverId);
+                      stateStore.put({ ...covers.result, entries });
+                    };
+                  }
                   [...importedAssets, ...prepared.assets].forEach(asset => tx.objectStore('assets').put(asset));
                   if (meta.importResult) {
                     const receipt = meta.importResult;
@@ -337,6 +351,10 @@
         if (context?.importId) {
           const receipt = state.get(`import:${context.importId}`);
           receipt.onsuccess = () => { result.receipt = receipt.result?.receipt; };
+        }
+        if (context?.includeRecoveredCovers) {
+          const covers = state.get('recovered-collection-covers');
+          covers.onsuccess = () => { result.recoveredCovers = covers.result?.entries || []; };
         }
         const events = tx.objectStore('events').getAll(); events.onsuccess = () => { result.operationLogs = events.result; };
         const assets = tx.objectStore('assets').getAll(); assets.onsuccess = () => { result.operationAssets = assets.result; };

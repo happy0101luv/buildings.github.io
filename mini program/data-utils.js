@@ -11,7 +11,7 @@
 
   const collectionFieldGroups = {
     name: ["name"], series: ["series"], category: ["category"], quantity: ["quantity"], note: ["note"],
-    imageUrl: ["imageUrl"], catalogCoverImage: ["catalogCoverImage"],
+    imageUrl: ["imageUrl", "coverRemoved"], catalogCoverImage: ["catalogCoverImage"],
     purchaseDate: ["date", "purchaseDate", "purchaseDateUnknown"],
     status: ["status", "sale", "soldPrice", "soldDate", "wasPreorder"],
     arrival: ["arrivalCompletedDate", "arrivalCompletedAt"],
@@ -19,7 +19,7 @@
   const collectionDetailFields = Object.keys(collectionFieldGroups);
   const collectionLogFields = {
     name: ["名称"], series: ["厂牌与系列"], category: ["分类"], quantity: ["数量"], note: ["备注"],
-    imageUrl: ["封面"], catalogCoverImage: ["封面"], purchaseDate: ["购买日期"], arrival: ["实际到货日期"],
+    imageUrl: ["封面", "已移除封面"], catalogCoverImage: ["封面"], purchaseDate: ["购买日期"], arrival: ["实际到货日期"],
     status: ["状态", "成交价", "售出日期", "待卖状态", "挂价", "计划上架日期", "实际上架日期", "商品链接", "售卖备注"],
   };
 
@@ -31,7 +31,7 @@
     const props = collectionFieldGroups[field];
     if (props.length === 1) return collectionFieldValue(first, field) !== collectionFieldValue(second, field);
     return props.some(prop => {
-      if (["purchaseDateUnknown", "wasPreorder"].includes(prop)) return Boolean(first[prop]) !== Boolean(second[prop]);
+      if (["purchaseDateUnknown", "wasPreorder", "coverRemoved"].includes(prop)) return Boolean(first[prop]) !== Boolean(second[prop]);
       if (prop === "date" || prop.endsWith("Date") || prop.endsWith("At")) return String(first[prop] || "") !== String(second[prop] || "");
       return JSON.stringify(first[prop] ?? null) !== JSON.stringify(second[prop] ?? null);
     });

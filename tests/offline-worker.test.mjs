@@ -105,3 +105,27 @@ for (const hang of ["headers", "body"]) {
     assert.equal(entryRequests, 2);
   });
 }
+
+test("a cleanup pass deletes only abandoned staging caches older than one day", async () => {
+  const caches = sharedCaches();
+  const now = Date.now();
+  const oldName = buildPrefix + (now - 25 * 60 * 60 * 1000) + "-a";
+  const recentName = buildPrefix + (now - 23 * 60 * 60 * 1000) + "-b";
+  const olderPublishedName = buildPrefix + (now - 72 * 60 * 60 * 1000) + "-c";
+  const coverCache = "wanwu-mini-covers-v1";
+  for (const name of [oldName, recentName, olderPublishedName, coverCache]) {
+    const cache = await caches.open(name);
+    await cache.put(scope + "app.js", asset());
+  }
+  const prior = await caches.open(olderPublishedName);
+  await prior.put(scope + "styles.css", asset());
+  await prior.put(scope + "index.html", new Response(html, { headers: { "x-wanwu-shell-revision": "older" } }));
+
+  const prepare = openWorker(caches, async url => url.pathname.endsWith("index.html") ? page() : asset());
+  assert.equal((await prepare()).version, "1.0.5");
+  const keys = await caches.keys();
+  assert.ok(!keys.includes(oldName));
+  assert.ok(keys.includes(recentName));
+  assert.ok(keys.includes(olderPublishedName));
+  assert.ok(keys.includes(coverCache));
+});

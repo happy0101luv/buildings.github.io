@@ -34,6 +34,9 @@ let appVersion = "1.0.0";
 let brokenDeployment = false;
 let brokenStylesheetRequests = 0;
 let delayedStylesheet;
+let emptyBundle = false;
+let readyCoverUnavailable = false;
+let delayedCover;
 
 before(async () => {
   server = createServer(async (req, res) => {
@@ -41,7 +44,8 @@ before(async () => {
     requests.push(url.pathname + url.search);
     if ([readyCover, repairedCover].includes(url.pathname)) {
       coverRequests.push(url);
-      if (url.pathname === repairedCover && !retryAvailable) {
+      if (url.pathname === readyCover && delayedCover) await delayedCover;
+      if ((url.pathname === repairedCover && !retryAvailable) || (url.pathname === readyCover && readyCoverUnavailable)) {
         res.writeHead(404, { "cache-control": "no-store" }).end();
       } else {
         res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(png);
@@ -57,6 +61,9 @@ before(async () => {
       return res.writeHead(503).end();
     }
     if (pathname.endsWith("/styles.css") && delayedStylesheet) await delayedStylesheet;
+    if (pathname.endsWith("/app.js") && emptyBundle) {
+      return res.writeHead(200, { "content-type": "text/javascript", "cache-control": "no-store" }).end("");
+    }
     try {
       let body = await readFile(file);
       if (file === resolve(root, "mini program", "index.html")) {
@@ -96,6 +103,28 @@ async function waitForOfflineWorker(page) {
     const cacheKeys = await page.evaluate(() => caches.keys());
     throw new Error(`Offline worker did not activate. Cache keys: ${cacheKeys}. Requests: ${requests.join(", ")}`, { cause: error });
   }
+}
+
+async function seedCoverRecord(page, id, { imageUrl = "", historicalCover = "" } = {}) {
+  await page.evaluate(async ({ id, imageUrl, historicalCover }) => {
+    const record = MiniInvestment.normalizeRecord({
+      id, name: id, series: "封面测试", category: "高达模型", imageUrl, status: "已入库",
+      date: "2026-01-01", purchaseDate: "2026-01-01", price: 20, paid: 20,
+    });
+    state.records = [record];
+    if (!await saveRecords("封面测试")) throw new Error("Fixture failed");
+    if (historicalCover) {
+      localStorage.setItem(FULL_BACKUP_KEY, JSON.stringify([{
+        createdAt: new Date().toISOString(),
+        payload: JSON.stringify({ records: [{ ...record, imageUrl: historicalCover }] }),
+      }]));
+    }
+  }, { id, imageUrl, historicalCover });
+}
+
+async function exportBackup(page) {
+  const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#exportBackup").click()]);
+  return readFile(await download.path());
 }
 
 test("107 saved collections open offline, warm covers survive reopening, and failed covers can be retried", async t => {
@@ -404,10 +433,11 @@ test("a recovered legacy cover travels in the downloaded backup and displays aft
   await expect(imported.locator('[data-record-id="legacy-backup-cover"] img.loaded')).toHaveCount(1);
 
   const currentCover = image.replace("image/png;", "image/x-png;");
-  assert.equal(await page.evaluate(url => {
+  assert.equal(await page.evaluate(async url => {
     const saved = operationStore.snapshot;
     const record = { ...saved.records[0], imageUrl: url };
-    return buildDataArchiveFrom({ snapshot: { ...saved, records: [record] } }).records[0].imageUrl;
+    const { recoveredCovers } = await operationStore.archive({ includeRecoveredCovers: true });
+    return (await buildDataArchiveFrom({ snapshot: { ...saved, records: [record] }, recoveredCovers })).records[0].imageUrl;
   }, currentCover), currentCover);
 });
 
@@ -459,4 +489,138 @@ test("an incomplete cached release falls back offline and is repaired when check
   await reopened.reload();
   await expect(reopened.locator('meta[name="wanwu-app-version"]')).toHaveAttribute("content", "1.0.1");
   await expect(reopened.locator(".archive-intro")).toBeVisible();
+});
+
+test("a successful HTTP response with an empty bundle is rejected, keeping the previous shell readable", async t => {
+  const context = await browser.newContext();
+  t.after(() => {
+    emptyBundle = false;
+    return context.close();
+  });
+  appVersion = "1.0.5";
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/collection");
+  await waitForOfflineWorker(page);
+  appVersion = "1.0.6";
+  emptyBundle = true;
+  await page.locator('#tabbar [data-route="profile"]').click();
+  await expect(page.locator("#refreshAppVersion")).toHaveText("更新并重启");
+  await page.locator("#refreshAppVersion").click();
+  await expect(page.locator("#appUpdateProgress li[data-state=failed]")).toContainText("文件校验失败");
+  await expect(page.locator("#appVersionCard h3")).toContainText("v1.0.5");
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator("#appVersionCard h3")).toContainText("v1.0.5");
+
+  emptyBundle = false;
+  await context.setOffline(false);
+  await page.locator("#refreshAppVersion").click();
+  await expect(page.locator("#appVersionCard h3")).toContainText("v1.0.6");
+});
+
+test("checking the same release repairs an incomplete offline shell without first restarting", async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  appVersion = "1.0.6";
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/profile");
+  await waitForOfflineWorker(page);
+  const removed = await page.evaluate(async prefix => {
+    const name = (await caches.keys()).find(name => name.startsWith(prefix));
+    const cache = await caches.open(name);
+    const request = (await cache.keys()).find(key => new URL(key.url).pathname.endsWith("/app.js"));
+    return await cache.delete(request);
+  }, shellBuildPrefix);
+  assert.ok(removed);
+  await expect(page.locator("#appVersionStatus")).toHaveText("已是最新版");
+  await page.locator("#refreshAppVersion").click();
+  await expect(page.locator("#appVersionStatus")).toHaveText("离线资源已修复");
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator("#appVersionCard h3")).toContainText("v1.0.6");
+});
+
+test("a different open tab exports recovered cached bytes and the imported image survives a broken source link", async t => {
+  const context = await browser.newContext();
+  const destination = await browser.newContext();
+  t.after(() => {
+    readyCoverUnavailable = false;
+    return Promise.all([context.close(), destination.close()]);
+  });
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/profile");
+  await waitForOfflineWorker(page);
+  await seedCoverRecord(page, "portable-cover", { historicalCover: readyCover });
+  const other = await context.newPage();
+  await other.goto(origin + appPath + "#/profile");
+  await other.evaluate(() => window.wanwuReady);
+
+  await page.locator("#reloadCollectionImages").click();
+  const result = page.getByRole("dialog", { name: "封面检查完成" });
+  await expect(result).toContainText("补回 1 张");
+  await result.getByRole("button", { name: "确定" }).click();
+  const archive = await exportBackup(other);
+  assert.equal(JSON.parse(archive).records[0].imageUrl, image);
+
+  readyCoverUnavailable = true;
+  const imported = await destination.newPage();
+  await imported.goto(origin + appPath + "#/profile");
+  await imported.evaluate(() => window.wanwuReady);
+  imported.once("dialog", dialog => dialog.accept());
+  await imported.locator("#backupImportFile").setInputFiles({ name: "portable-cover.json", mimeType: "application/json", buffer: archive });
+  await expect.poll(() => imported.evaluate(() => state.records.find(record => record.id === "portable-cover")?.imageUrl)).toBe(image);
+  await imported.locator('#tabbar [data-route="collection"]').click();
+  await expect(imported.locator('[data-record-id="portable-cover"] img.loaded')).toHaveCount(1);
+});
+
+test("removing a recovered cover persists across reload and another full scan", async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/profile");
+  await waitForOfflineWorker(page);
+  const id = "removed-recovered-cover";
+  await seedCoverRecord(page, id, { historicalCover: image });
+  await page.locator("#reloadCollectionImages").click();
+  const result = page.getByRole("dialog", { name: "封面检查完成" });
+  await expect(result).toContainText("补回 1 张");
+  await result.getByRole("button", { name: "确定" }).click();
+
+  await page.evaluate(id => navigate("add", { editingId: id }), id);
+  await expect(page.locator("#imagePreview img")).toHaveAttribute("src", image);
+  await page.locator("#clearImage").click();
+  await page.locator("#formSaveButton").click();
+  await expect.poll(() => page.evaluate(() => state.records[0].coverRemoved)).toBe(true);
+  await page.reload();
+  await page.locator('#tabbar [data-route="profile"]').click();
+  await page.locator("#reloadCollectionImages").click();
+  await expect(result).toContainText("1 张已手动移除");
+  await result.getByRole("button", { name: "确定" }).click();
+  await expect(page.locator('[data-record-id="removed-recovered-cover"] img')).toHaveCount(0);
+});
+
+test("a late cover scan waits for the collection page before opening the result dialog", async t => {
+  const context = await browser.newContext();
+  let release;
+  t.after(() => {
+    release?.();
+    delayedCover = undefined;
+    return context.close();
+  });
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/profile");
+  await waitForOfflineWorker(page);
+  await seedCoverRecord(page, "delayed-cover", { imageUrl: readyCover });
+  delayedCover = new Promise(resolve => { release = resolve; });
+  await page.locator("#reloadCollectionImages").click();
+  await expect(page.locator("#collectionCoverStatus")).toBeVisible();
+  await page.locator('#tabbar [data-route="life"]').click();
+  release();
+  await expect(page.locator("#toast")).toHaveText("封面检查完成，返回收藏查看结果");
+  const result = page.getByRole("dialog", { name: "封面检查完成" });
+  await expect(result).toHaveCount(0);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await expect(result).toContainText("1 张可显示");
+  await result.getByRole("button", { name: "确定" }).click();
+  await expect(result).toHaveCount(0);
 });

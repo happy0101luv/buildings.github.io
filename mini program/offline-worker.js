@@ -6,11 +6,14 @@ const legacyShellCacheName = "wanwu-mini-shell-v1";
 const shellBuildPrefix = "wanwu-mini-shell-v2-";
 const shellBuildPattern = /^\d{13}-[a-f\d-]+$/;
 const shellRetentionMs = 24 * 60 * 60 * 1000;
+const shellPruneIntervalMs = 60 * 60 * 1000;
 const shellEntryTimeoutMs = 12000;
 const coverCacheName = "wanwu-mini-covers-v1";
 const renderedCoverCacheName = "wanwu-mini-rendered-covers-v1";
 const shellRevisionParam = "wanwu-shell";
 const shellRevisionHeader = "x-wanwu-shell-revision";
+const shellIntegrityHeader = "x-wanwu-shell-integrity";
+const shellIntegrityMeta = /<meta\s+name="wanwu-shell-integrity"\s+content="sha256"\s*\/?>/i;
 const coverRetryParam = "wanwu-cover-retry";
 const maxCoverEntries = 600;
 const maxRenderedCoverEntries = 160;
@@ -18,6 +21,7 @@ const maxCoverBytes = 5 * 1024 * 1024;
 const pendingCovers = new Map();
 const pendingRenderedCovers = new Map();
 let refreshingShell;
+let lastStagingPrune = 0;
 
 function isLocalAsset(url) {
   return url.origin === appScope.origin && (
@@ -94,34 +98,66 @@ async function readShellEntry(force) {
 }
 
 function rewriteShellAssets(html, visit) {
-  return html.replace(/(<script\b[^>]*?\bsrc="|<link\b[^>]*?\brel="stylesheet"[^>]*?\bhref=")([^"]+)"/gi,
-    (tag, prefix, source) => {
+  return html.replace(/<(script|link)\b[^>]*>/gi, (tag, type) => {
+    const script = type.toLowerCase() === "script";
+    if (!script && !/\srel="stylesheet"/i.test(tag)) return tag;
+    const hash = /\sdata-shell-sha256="([a-f\d]{64})"/i.exec(tag)?.[1];
+    return tag.replace(script ? /(\ssrc=")([^"]+)"/i : /(\shref=")([^"]+)"/i, (attribute, prefix, source) => {
       const url = new URL(source.replaceAll("&amp;", "&"), indexUrl);
-      if (!isLocalAsset(url)) return tag;
-      const rewritten = visit(url);
-      return rewritten ? prefix + rewritten.href.replaceAll("&", "&amp;") + '"' : tag;
+      if (!isLocalAsset(url)) return attribute;
+      const rewritten = visit(url, hash);
+      return rewritten ? prefix + rewritten.href.replaceAll("&", "&amp;") + '"' : attribute;
     });
+  });
+}
+
+async function shellHash(text) {
+  // Git checkouts may use CRLF. Releases hash the same UTF-8 text with LF line endings.
+  const bytes = new TextEncoder().encode(text.replace(/\r\n/g, "\n"));
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function completeShell(cache, entry) {
   if (!entry?.headers.get(shellRevisionHeader)) return false;
+  const html = await entry.clone().text();
+  if (shellIntegrityMeta.test(html) && entry.headers.get(shellIntegrityHeader) !== "sha256") return false;
   const assets = new Set();
-  rewriteShellAssets(await entry.clone().text(), url => { assets.add(url.href); });
+  rewriteShellAssets(html, url => { assets.add(url.href); });
   if (!assets.size) return false;
   const stored = await Promise.all([...assets].map(url => cache.match(url)));
   return stored.every(response => response?.ok);
 }
 
-async function* publishedShells() {
-  const builds = (await caches.keys())
+async function shellBuildNames() {
+  return (await caches.keys())
     .filter(name => name.startsWith(shellBuildPrefix) && shellBuildPattern.test(name.slice(shellBuildPrefix.length)))
     .sort().reverse();
+}
+
+async function* publishedShells() {
+  const builds = await shellBuildNames();
   for (const name of [...builds, legacyShellCacheName]) {
     try {
       const entry = await caches.match(indexUrl, { cacheName: name });
       if (entry) yield { name, entry, cache: await caches.open(name) };
     } catch {}
   }
+}
+
+function shellBuildTimestamp(name) {
+  return Number(name.slice(shellBuildPrefix.length, shellBuildPrefix.length + 13));
+}
+
+async function pruneAbandonedShellBuilds() {
+  const now = Date.now();
+  if (now - lastStagingPrune < shellPruneIntervalMs && now >= lastStagingPrune) return;
+  const cutoff = now - shellRetentionMs;
+  for (const name of await shellBuildNames()) {
+    if (shellBuildTimestamp(name) >= cutoff) continue;
+    if (!await caches.match(indexUrl, { cacheName: name })) await caches.delete(name);
+  }
+  lastStagingPrune = now;
 }
 
 async function currentShell() {
@@ -138,40 +174,41 @@ async function pruneShellBuilds() {
       if (await completeShell(cache, entry).catch(() => false)) retained.add(entry.headers.get(shellRevisionHeader));
       continue;
     }
-    const createdAt = Number(name.slice(shellBuildPrefix.length, shellBuildPrefix.length + 13));
     // Keep recent builds available to pages that started loading before a newer release.
-    if (createdAt < Date.now() - shellRetentionMs) await caches.delete(name).catch(() => false);
+    if (shellBuildTimestamp(name) < Date.now() - shellRetentionMs) await caches.delete(name).catch(() => false);
   }
 }
 
 async function stageShell(force, expectedVersion, report) {
+  await pruneAbandonedShellBuilds().catch(() => {});
   const build = Date.now() + "-" + crypto.randomUUID();
   const { response, html } = await readShellEntry(force);
   const version = /<meta name="wanwu-app-version" content="([^"]+)"/i.exec(html)?.[1] || "";
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("新版入口缺少有效版本号");
   if (expectedVersion && version !== expectedVersion) throw new Error("新版资源尚在发布，请稍后重试");
   report({ version });
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
-  const revision = Array.from(new Uint8Array(digest).slice(0, 12), byte => byte.toString(16).padStart(2, "0")).join("");
+  const revision = (await shellHash(html)).slice(0, 24);
+  const integrityRequired = shellIntegrityMeta.test(html);
   const current = await currentShell();
   const assets = new Map();
   // The app declares its scripts and styles directly in its HTML.
-  const page = rewriteShellAssets(html, url => {
+  const page = rewriteShellAssets(html, (url, hash) => {
     const versioned = new URL(url);
     versioned.searchParams.set(shellRevisionParam, build);
-    assets.set(versioned.href, url);
+    assets.set(versioned.href, { url, hash });
     return versioned;
   });
   if (!assets.size) throw new Error("新版入口缺少依赖清单");
-  const entries = [...assets].map(([key, url]) => ({
-    key, url, file: { name: decodeURIComponent(url.pathname.split("/").pop()), state: "waiting" },
+  const entries = [...assets].map(([key, { url, hash }]) => ({
+    key, url, hash, file: { name: decodeURIComponent(url.pathname.split("/").pop()), state: "waiting" },
   }));
+  if (integrityRequired && entries.some(entry => !entry.hash)) throw new Error("新版入口缺少文件校验值");
   const entryPage = { name: "index.html", state: "waiting" };
   const files = [...entries.map(entry => entry.file), entryPage];
   if (current?.name.startsWith(shellBuildPrefix) && current.entry.headers.get(shellRevisionHeader) === revision) {
     const at = Date.now();
     for (const file of files) Object.assign(file, { state: "ready", at });
-    report({ stage: "ready", files });
+    report({ stage: "ready", files, reused: true });
     return version;
   }
   const cacheName = shellBuildPrefix + build;
@@ -185,7 +222,7 @@ async function stageShell(force, expectedVersion, report) {
   // Publish the entry page only once all of its versioned dependencies are stored.
   try {
     for (let start = 0; start < entries.length; start += 3) {
-      const batch = await Promise.allSettled(entries.slice(start, start + 3).map(async ({ key, url, file }) => {
+      const batch = await Promise.allSettled(entries.slice(start, start + 3).map(async ({ key, url, hash, file }) => {
         setFile(file, "downloading");
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 45000);
@@ -194,6 +231,7 @@ async function stageShell(force, expectedVersion, report) {
             .catch(() => { throw new Error("网络请求失败"); });
           if (!asset.ok) throw new Error(`下载失败（HTTP ${asset.status}）`);
           if (asset.headers.get("content-type")?.includes("text/html")) throw new Error("服务器返回的文件类型有误");
+          if (hash && await shellHash(await asset.clone().text()) !== hash) throw new Error("文件校验失败，请稍后重试");
           await cache.put(key, asset).catch(() => { throw new Error("写入手机缓存失败"); });
           setFile(file, "ready");
         } catch (error) {
@@ -211,15 +249,18 @@ async function stageShell(force, expectedVersion, report) {
     for (const header of ["content-encoding", "content-length", "etag"]) headers.delete(header);
     headers.set("content-type", "text/html; charset=utf-8");
     headers.set(shellRevisionHeader, revision);
+    headers.delete(shellIntegrityHeader);
+    if (integrityRequired) headers.set(shellIntegrityHeader, "sha256");
     report({ stage: "activating" });
     setFile(entryPage, "downloading");
     try {
       const entry = new Response(page, { headers });
       if (!await completeShell(cache, entry)) throw new Error("新版依赖未完整保存");
       await cache.put(indexUrl, entry);
+      if (!(await caches.keys()).includes(cacheName)) throw new Error("更新缓存已过期，请重试");
       entryPage.state = "ready";
       entryPage.at = Date.now();
-      report({ stage: "ready", files });
+      report({ stage: "ready", files, reused: false });
     } catch (error) {
       const reason = error.message || "写入新版入口失败";
       setFile(entryPage, "failed", reason);

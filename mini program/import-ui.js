@@ -87,7 +87,7 @@
       try { archive = JSON.parse(text); }
       catch { throw Error("无法读取 JSON 备份，请检查文件是否完整"); }
       text = "";
-      const local = await operationStore.archive({});
+      const local = await operationStore.archive({ includeRecoveredCovers: true });
       if (local.revision !== operationStore.revision) throw Error("其他页面已更新资料，请刷新后再保存；本次导入未提交");
       const planned = await data.plan(archive, local, file, (done, total) => {
         checkCancelled(job);
@@ -110,7 +110,7 @@
       refreshBusinessViews();
       // The previous snapshot is already protected in IndexedDB. Retain the download for portability.
       try {
-        downloadArchive(buildDataArchiveFrom(local), `hangar07-auto-backup-before-import-${new Date().toISOString().replaceAll(":", "-").slice(0, 19)}.json`);
+        downloadArchive(await buildDataArchiveFrom(local), `hangar07-auto-backup-before-import-${new Date().toISOString().replaceAll(":", "-").slice(0, 19)}.json`);
       } catch {}
       await loadIndex().catch(() => {});
       if (state.route === "import-result" && !pathId()) {

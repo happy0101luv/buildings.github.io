@@ -60,6 +60,7 @@ const warmedCoverSources = new Set();
 let coverWarmScheduled = false;
 let collectionCoverObserver;
 let coverAudit;
+let pendingCoverAuditResult;
 const recoveredCollectionCovers = new Map();
 let localProfileData;
 
@@ -252,21 +253,49 @@ function repairBackupRecord(record) {
 }
 
 async function buildDataArchive() {
-  return buildDataArchiveFrom(await operationStore.archive());
+  return buildDataArchiveFrom(await operationStore.archive({ includeRecoveredCovers: true }));
 }
 
-function buildDataArchiveFrom(saved) {
+async function readCachedCoverData(url) {
+  if (/^data:image\//i.test(url)) return url;
+  try {
+    const source = new URL(url, document.baseURI);
+    source.hash = "";
+    for (const cacheName of ["wanwu-mini-covers-v1", "wanwu-mini-rendered-covers-v1"]) {
+      const response = await window.caches?.match(source.href, { cacheName });
+      if (!response?.ok || !response.headers.get("content-type")?.startsWith("image/")) continue;
+      const blob = await response.blob();
+      if (blob.size) return await readImageDataUrl(blob);
+    }
+  } catch {}
+  return "";
+}
+
+async function buildDataArchiveFrom(saved) {
+  const recoveredCovers = new Map((saved.recoveredCovers || []).map(entry => [entry.id, entry]));
+  const packedCovers = new Map();
+  const records = [];
+  let recoveredCoverLinks = 0;
+  for (const record of saved.snapshot.records) {
+    const repaired = repairBackupRecord(record);
+    const recovered = recoveredCollectionCover(record, recoveredCovers);
+    if (!recovered) {
+      records.push(repaired);
+      continue;
+    }
+    if (!packedCovers.has(recovered)) packedCovers.set(recovered, await readCachedCoverData(recovered));
+    const embedded = packedCovers.get(recovered);
+    if (!embedded) recoveredCoverLinks++;
+    records.push({ ...repaired, imageUrl: embedded || recovered });
+  }
   return {
     exportedAt: new Date().toISOString(),
     app: "玩物不丧志",
     version: 5,
     operationLogs: saved.operationLogs,
     operationAssets: saved.operationAssets,
-    records: saved.snapshot.records.map(record => {
-      const repaired = repairBackupRecord(record);
-      const recovered = recoveredCollectionCover(record);
-      return recovered ? { ...repaired, imageUrl: recovered } : repaired;
-    }),
+    records,
+    ...(recoveredCoverLinks ? { recoveredCoverLinks } : {}),
     backups: structuredClone(getCollectionBackups()),
     lifeRecords: saved.snapshot.lifeRecords,
     lifeCategories: [...LIFE_EXPENSE_CATEGORIES],
@@ -388,13 +417,15 @@ function normalizeAssetUrl(url = "") {
   return value;
 }
 
-function recoveredCollectionCover(record) {
-  const recovered = recoveredCollectionCovers.get(String(record.id));
+function recoveredCollectionCover(record, covers = recoveredCollectionCovers) {
+  if (record.coverRemoved === true) return "";
+  const recovered = covers.get(String(record.id));
   return recovered?.original === normalizeAssetUrl(record.imageUrl || "")
     && recovered.alternate === normalizeAssetUrl(record.catalogCoverImage || "") ? recovered.url : "";
 }
 
 function getRecordImage(record) {
+  if (record.coverRemoved === true) return "";
   return recoveredCollectionCover(record) || normalizeAssetUrl(record.imageUrl || "")
     || normalizeAssetUrl(record.catalogCoverImage || "");
 }
@@ -1006,8 +1037,8 @@ function addView() {
   const expectedMode = expectedQuarter || (!expectedDate && source.expectedMode === "quarter") ? "quarter" : "date";
   const priceValue = pricePending ? "" : (recordPrice(source) || "");
   const paidValue = Number.isFinite(Number(source.paid)) ? Number(source.paid) : 0;
-  const imageValue = source.imageUrl || source.catalogCoverImage || "";
-  const image = normalizeAssetUrl(imageValue);
+  const imageValue = source.imageUrl || "";
+  const image = getRecordImage(source);
   return `<form class="page form-page" id="collectionForm">
     <section class="form-section">
       <p class="eyebrow">COLLECTION DETAILS</p><h2 class="form-title">藏品资料</h2>
@@ -1200,6 +1231,11 @@ function bindCollectionEvents() {
   });
   observeCollectionCovers();
   scheduleCoverWarmup();
+  if (pendingCoverAuditResult) {
+    const result = pendingCoverAuditResult;
+    pendingCoverAuditResult = null;
+    showCollectionCoverResult(result);
+  }
 }
 
 function observeCollectionCovers() {
@@ -1284,8 +1320,8 @@ function collectionCoverProgress() {
   return `正在检查封面 ${coverAudit.checked}/${coverAudit.total}`;
 }
 
-function showCollectionCoverResult({ total, available, restored, failed, missing, writeFailed }) {
-  const summary = `已检查 ${total} 张 · ${available} 张可显示${restored ? `（补回 ${restored} 张）` : ""} · ${failed} 张加载失败 · ${missing} 张未找到原图${writeFailed ? " · 补回结果本次可用，保存失败" : ""}`;
+function showCollectionCoverResult({ total, available, restored, failed, missing, removed, writeFailed }) {
+  const summary = `已检查 ${total} 张 · ${available} 张可显示${restored ? `（补回 ${restored} 张）` : ""} · ${failed} 张加载失败 · ${missing} 张未找到原图${removed ? ` · ${removed} 张已手动移除` : ""}${writeFailed ? " · 补回结果本次可用，保存失败" : ""}`;
   const dialog = document.createElement("dialog");
   dialog.className = "savings-dialog cover-check-dialog";
   dialog.setAttribute("aria-labelledby", "collectionCoverResultTitle");
@@ -1357,15 +1393,26 @@ async function previousCollectionCovers() {
 async function checkAllCollectionCovers() {
   if (!state.records.length) return showToast("当前没有收藏可检查");
   if (coverAudit) return navigate("collection");
+  pendingCoverAuditResult = null;
   const records = state.records.slice();
-  coverAudit = { total: records.length, checked: 0, available: 0, restored: 0, failed: 0, missing: 0 };
+  coverAudit = { total: records.length, checked: 0, available: 0, restored: 0, failed: 0, missing: 0, removed: 0 };
   navigate("collection");
   let previous;
   const changes = new Map();
   let nextIndex = 0;
+  const advance = () => {
+    coverAudit.checked++;
+    const status = content.querySelector("#collectionCoverStatus");
+    if (status) status.textContent = collectionCoverProgress();
+  };
   const checkNext = async () => {
     while (nextIndex < records.length) {
       const record = records[nextIndex++];
+      if (record.coverRemoved === true) {
+        coverAudit.removed++;
+        advance();
+        continue;
+      }
       const id = String(record.id);
       const original = normalizeAssetUrl(record.imageUrl || "");
       const alternate = normalizeAssetUrl(record.catalogCoverImage || "");
@@ -1384,7 +1431,7 @@ async function checkAllCollectionCovers() {
         }
       }
       const live = state.records.find(row => String(row.id) === id);
-      if (live && normalizeAssetUrl(live.imageUrl || "") === original && normalizeAssetUrl(live.catalogCoverImage || "") === alternate) {
+      if (live && live.coverRemoved !== true && normalizeAssetUrl(live.imageUrl || "") === original && normalizeAssetUrl(live.catalogCoverImage || "") === alternate) {
         if (usable) {
           state.failedCovers.delete(id);
           state.coverRetries.delete(id);
@@ -1393,7 +1440,7 @@ async function checkAllCollectionCovers() {
             recoveredCollectionCovers.set(id, entry);
             changes.set(id, entry);
           } else if (usable === (original || alternate) && recoveredCollectionCovers.delete(id)) {
-            changes.set(id, { id, url: "" });
+            changes.set(id, { id, original, alternate, url: "" });
           }
         }
       }
@@ -1405,9 +1452,7 @@ async function checkAllCollectionCovers() {
       } else {
         coverAudit.missing++;
       }
-      coverAudit.checked++;
-      const status = content.querySelector("#collectionCoverStatus");
-      if (status) status.textContent = collectionCoverProgress();
+      advance();
     }
   };
   await Promise.all(Array.from({ length: Math.min(records.length, 4) }, checkNext));
@@ -1415,14 +1460,15 @@ async function checkAllCollectionCovers() {
     try { await operationStore.saveRecoveredCovers([...changes.values()]); }
     catch { coverAudit.writeFailed = true; }
   }
-  const result = coverAudit;
+  pendingCoverAuditResult = coverAudit;
   coverAudit = null;
   if (state.route === "collection") {
     const scrollTop = content.scrollTop;
     render();
     content.scrollTop = scrollTop;
+  } else {
+    showToast("封面检查完成，返回收藏查看结果");
   }
-  showCollectionCoverResult(result);
 }
 
 function bindLifeEvents() {
@@ -1700,30 +1746,35 @@ function dataUrlByteSize(dataUrl) {
   return Math.max(0, Math.floor(base64.length * 3 / 4) - padding);
 }
 
-function resizeImage(file, maxSide, quality) {
+function readImageDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("图片读取失败"));
-    reader.onload = () => {
-      const image = new Image();
-      image.onerror = () => reject(new Error("图片格式无效"));
-      image.onload = () => {
-        let width = image.naturalWidth;
-        let height = image.naturalHeight;
-        if (Math.max(width, height) > maxSide) {
-          const ratio = maxSide / Math.max(width, height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext("2d", { alpha: true }).drawImage(image, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/webp", quality));
-      };
-      image.src = reader.result;
-    };
+    reader.onload = () => resolve(reader.result);
     reader.readAsDataURL(file);
+  });
+}
+
+async function resizeImage(file, maxSide, quality) {
+  const source = await readImageDataUrl(file);
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onerror = () => reject(new Error("图片格式无效"));
+    image.onload = () => {
+      let width = image.naturalWidth;
+      let height = image.naturalHeight;
+      if (Math.max(width, height) > maxSide) {
+        const ratio = maxSide / Math.max(width, height);
+        width = Math.round(width * ratio);
+        height = Math.round(height * ratio);
+      }
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext("2d", { alpha: true }).drawImage(image, 0, 0, width, height);
+      resolve(canvas.toDataURL("image/webp", quality));
+    };
+    image.src = source;
   });
 }
 
@@ -1736,7 +1787,7 @@ async function compressImage(file) {
   return resizeImage(file, secondSide, .56);
 }
 
-function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, label }) {
+function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, label, onChange }) {
   const picker = form.querySelector(fileId);
   const preview = form.querySelector(previewId);
   const note = form.querySelector(noteId);
@@ -1752,6 +1803,7 @@ function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, lab
     revision++;
     pending = false;
     update("", "图片已移除，可重新上传。");
+    onChange?.("removed");
   });
   picker.addEventListener("change", async () => {
     const file = picker.files[0];
@@ -1766,6 +1818,7 @@ function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, lab
       const image = await compressImage(file);
       if (!isCurrent()) return;
       update(image, `已从 ${formatFileSize(file.size)} 压缩至 ${formatFileSize(dataUrlByteSize(image))}，保存后写入当前设备。`);
+      onChange?.("replaced");
       showToast("图片压缩完成");
     } catch (error) {
       if (isCurrent()) {
@@ -1781,8 +1834,12 @@ function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, lab
 
 function bindAddEvents() {
   const form = content.querySelector("#collectionForm");
+  let coverEdit = "";
   if (!form) return;
-  const imagePending = bindFormImage(form, { fileId: "#imageFile", previewId: "#imagePreview", noteId: "#uploadNote", chooseId: "#chooseImage", clearId: "#clearImage", label: "产品图" });
+  const imagePending = bindFormImage(form, {
+    fileId: "#imageFile", previewId: "#imagePreview", noteId: "#uploadNote", chooseId: "#chooseImage", clearId: "#clearImage",
+    label: "产品图", onChange: change => { coverEdit = change; },
+  });
   const editing = state.records.find((record) => String(record.id) === String(state.editingId));
   const expectedField = form.querySelector("#expectedField");
   const plans = {
@@ -1957,6 +2014,12 @@ function bindAddEvents() {
       imageUrl: String(data.get("imageUrl") || ""),
       catalogId: existing?.catalogId || "",
     };
+    if (coverEdit === "removed" && existing) {
+      next.catalogCoverImage = "";
+      next.coverRemoved = true;
+    } else if (coverEdit === "replaced") {
+      delete next.coverRemoved;
+    }
     let prepared;
     let correctPurchasePrice;
     try {
@@ -1973,8 +2036,10 @@ function bindAddEvents() {
     state.collectionCategories = categoryResult.categories;
     const previousRecords = state.records;
     state.records = existing ? state.records.map((record) => String(record.id) === String(existing.id) ? prepared : record) : [prepared, ...state.records];
-    if (!await saveRecords(existing ? "修改收藏" : "新增收藏", { correctPurchasePrice })) { state.records = previousRecords; return; }
-    if (existing && getRecordImage(existing) !== getRecordImage(prepared)) {
+    const clearRecoveredCoverId = existing && coverEdit ? String(existing.id) : "";
+    if (!await saveRecords(existing ? "修改收藏" : "新增收藏", { correctPurchasePrice, clearRecoveredCoverId })) { state.records = previousRecords; return; }
+    if (clearRecoveredCoverId) recoveredCollectionCovers.delete(clearRecoveredCoverId);
+    if (existing && (coverEdit || getRecordImage(existing) !== getRecordImage(prepared))) {
       const id = String(existing.id);
       state.failedCovers.delete(id);
       state.coverRetries.delete(id);
@@ -2089,7 +2154,8 @@ function importedCategoryConfig(archive, records) {
 }
 
 async function copyBackupToClipboard() {
-  const contentText = JSON.stringify(await buildDataArchive(), null, 2);
+  const archive = await buildDataArchive();
+  const contentText = JSON.stringify(archive, null, 2);
   try {
     await navigator.clipboard.writeText(contentText);
   } catch {
@@ -2103,7 +2169,13 @@ async function copyBackupToClipboard() {
     textarea.remove();
     if (!copied) throw new Error("copy failed");
   }
-  showToast(`已复制完整数据，包含 ${Object.keys(state.savings.months).length} 个月储蓄记录`);
+  showToast(backupSavedMessage("已复制完整数据", archive));
+}
+
+function backupSavedMessage(label, archive) {
+  const savings = Object.keys(archive.savings.months).length;
+  const remaining = archive.recoveredCoverLinks ? ` · ${archive.recoveredCoverLinks} 张补回封面保留链接` : "";
+  return `${label}，包含 ${savings} 个月储蓄记录${remaining}`;
 }
 
 async function recoverLegacyBackupImages(snapshot, createdAt) {
@@ -2118,7 +2190,7 @@ async function recoverLegacyBackupImages(snapshot, createdAt) {
   });
   for (const [list, module, field] of [[snapshot.records, "collection", "封面"], [snapshot.lifeRecords, "life", "图片"]]) {
     for (const row of list) {
-      if (row.imageUrl) continue;
+      if (row.imageUrl || row.coverRemoved === true) continue;
       const related = events.get(`${module}:${row.id}`) || [];
       const last = related.findLast(event => event.occurredAt <= createdAt && event.after && Object.hasOwn(event.after, field));
       const next = related.find(event => event.occurredAt >= createdAt && event.before && Object.hasOwn(event.before, field));
@@ -2385,17 +2457,27 @@ async function updateFromProfile() {
       Object.assign(profileVersion.progress, { stage: "failed", error: profileVersion.message });
       return;
     }
-    if (version === appVersion || state.route !== "profile") {
+    if (state.route !== "profile") {
+      profileVersion.progress = null;
+      return;
+    }
+    const sameVersion = version === appVersion;
+    const serviceWorker = navigator.serviceWorker;
+    if (sameVersion && !serviceWorker?.controller) {
       profileVersion.progress = null;
       return;
     }
     profileVersion.progress.version = version;
-    profileVersion.message = `正在获取 v${version}…`;
+    profileVersion.message = sameVersion ? "正在检查本机离线资源…" : `正在获取 v${version}…`;
     renderProfileVersionStatus();
-    const serviceWorker = navigator.serviceWorker;
     if (serviceWorker?.controller) {
       const prepared = await prepareProfileUpdate(serviceWorker, version);
       if (prepared !== version) throw new Error("新版资料暂未准备好");
+      if (sameVersion) {
+        profileVersion.message = profileVersion.progress.reused === false ? "离线资源已修复" : "已是最新版，离线资源完整";
+        profileVersion.progress = null;
+        return;
+      }
       if (state.route === "profile" && !operationSaving) {
         profileVersion.progress.stage = "restarting";
         renderAppUpdateProgress();
@@ -2458,7 +2540,7 @@ function bindProfileEvents() {
     try {
       const archive = await buildDataArchive();
       downloadArchive(archive, `hangar07-backup-${todayValue()}.json`);
-      showToast(`已导出完整数据，包含 ${Object.keys(archive.savings.months).length} 个月储蓄记录`);
+      showToast(backupSavedMessage("已导出完整数据", archive));
     } catch { showToast("导出失败，请重试"); }
   });
   content.querySelector("#copyBackup")?.addEventListener("click", async () => {
