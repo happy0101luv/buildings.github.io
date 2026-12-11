@@ -262,7 +262,11 @@ function buildDataArchiveFrom(saved) {
     version: 5,
     operationLogs: saved.operationLogs,
     operationAssets: saved.operationAssets,
-    records: saved.snapshot.records.map(repairBackupRecord),
+    records: saved.snapshot.records.map(record => {
+      const repaired = repairBackupRecord(record);
+      const recovered = recoveredCollectionCover(record);
+      return recovered ? { ...repaired, imageUrl: recovered } : repaired;
+    }),
     backups: structuredClone(getCollectionBackups()),
     lifeRecords: saved.snapshot.lifeRecords,
     lifeCategories: [...LIFE_EXPENSE_CATEGORIES],
@@ -384,12 +388,15 @@ function normalizeAssetUrl(url = "") {
   return value;
 }
 
-function getRecordImage(record) {
-  const original = normalizeAssetUrl(record.imageUrl || "");
-  const alternate = normalizeAssetUrl(record.catalogCoverImage || "");
+function recoveredCollectionCover(record) {
   const recovered = recoveredCollectionCovers.get(String(record.id));
-  return recovered?.original === original && recovered.alternate === alternate
-    ? recovered.url : original || alternate;
+  return recovered?.original === normalizeAssetUrl(record.imageUrl || "")
+    && recovered.alternate === normalizeAssetUrl(record.catalogCoverImage || "") ? recovered.url : "";
+}
+
+function getRecordImage(record) {
+  return recoveredCollectionCover(record) || normalizeAssetUrl(record.imageUrl || "")
+    || normalizeAssetUrl(record.catalogCoverImage || "");
 }
 
 function showToast(message) {
@@ -1306,6 +1313,15 @@ function probeCollectionCover(url) {
   });
 }
 
+async function checkCollectionCover(url, previouslyFailed = false) {
+  const canRetry = navigator.onLine && !/^(data|blob):/i.test(url);
+  const initial = canRetry && previouslyFailed ? coverRetryUrl(url) : url;
+  if (await probeCollectionCover(initial)) return true;
+  if (!canRetry) return false;
+  await new Promise(resolve => window.setTimeout(resolve, 200));
+  return probeCollectionCover(coverRetryUrl(url));
+}
+
 async function previousCollectionCovers() {
   const sources = new Map();
   const add = (id, ...values) => {
@@ -1357,14 +1373,14 @@ async function checkAllCollectionCovers() {
       const known = new Set([original, displayed, alternate].filter(Boolean));
       let usable = "";
       for (const url of known) {
-        if (await probeCollectionCover(state.failedCovers.has(id) ? coverRetryUrl(url) : url)) { usable = url; break; }
+        if (await checkCollectionCover(url, state.failedCovers.get(id) === url)) { usable = url; break; }
       }
       if (!usable) {
         previous ??= previousCollectionCovers().catch(() => new Map());
         for (const url of (await previous).get(id) || []) {
           if (known.has(url)) continue;
           known.add(url);
-          if (await probeCollectionCover(url)) { usable = url; break; }
+          if (await checkCollectionCover(url)) { usable = url; break; }
         }
       }
       const live = state.records.find(row => String(row.id) === id);
@@ -1379,9 +1395,6 @@ async function checkAllCollectionCovers() {
           } else if (usable === (original || alternate) && recoveredCollectionCovers.delete(id)) {
             changes.set(id, { id, url: "" });
           }
-        } else if (known.size) {
-          const image = getRecordImage(live);
-          if (image) state.failedCovers.set(id, image);
         }
       }
       if (usable) {
@@ -2245,9 +2258,13 @@ function renderAppUpdateProgress() {
   panel.hidden = !progress;
   if (!progress) return;
   const { stage, version, files, error } = progress;
-  const ready = files.filter(file => file.state === "ready").length;
+  const reportedReady = files.filter(file => file.state === "ready").length;
+  const ready = stage === "failed" ? 0 : reportedReady;
+  const preparedBeforeFailure = progress.preparedBeforeFailure ?? reportedReady;
   const meter = panel.querySelector("progress");
-  const count = files.length ? `已准备 ${ready} / ${files.length} 项` : "";
+  const count = files.length
+    ? stage === "failed" ? `准备到 ${preparedBeforeFailure} / ${files.length} 项时中断` : `已准备 ${ready} / ${files.length} 项`
+    : "";
   const current = files.find(file => file.state === "downloading");
   const failed = files.find(file => file.state === "failed");
   const labels = {
@@ -2265,7 +2282,7 @@ function renderAppUpdateProgress() {
   };
   panel.dataset.stage = stage;
   panel.querySelector("#appUpdateTitle").textContent = version ? `更新到 v${version}` : "检查更新";
-  panel.querySelector("#appUpdatePercent").textContent = files.length ? `${Math.floor(ready / files.length * 100)}%` : "";
+  panel.querySelector("#appUpdatePercent").textContent = files.length && stage !== "failed" ? `${Math.floor(ready / files.length * 100)}%` : "";
   panel.querySelector("#appUpdateStatus").textContent = [count, stages[stage]].filter(Boolean).join(" · ");
   if (files.length) {
     meter.max = files.length;
@@ -2273,12 +2290,13 @@ function renderAppUpdateProgress() {
   } else {
     meter.removeAttribute("value");
   }
-  meter.hidden = stage === "failed" && !files.length;
+  meter.hidden = stage === "failed";
   const details = panel.querySelector("details");
   details.hidden = !files.length;
   if (details.open !== profileVersion.detailsOpen) details.open = profileVersion.detailsOpen;
-  const messages = { waiting: "等待下载", downloading: "正在准备", ready: "已缓存", failed: "失败" };
-  details.querySelector("ol").innerHTML = files.map(({ name, state, reason, at }) => {
+  const messages = { waiting: "等待下载", downloading: "正在准备", ready: "已缓存", failed: "失败", discarded: "已清理", unpublished: "未启用" };
+  details.querySelector("ol").innerHTML = files.map(({ name, state: reportedState, reason, at }) => {
+    const state = stage === "failed" && reportedState === "ready" ? "unpublished" : reportedState;
     const time = at ? new Date(at).toLocaleTimeString("zh-CN", { hour12: false }) : "";
     return `<li data-state="${escapeHtml(state)}"><span>${escapeHtml(labels[name] || name)}</span><span>${messages[state] || ""}</span>${time || reason ? `<small>${escapeHtml([time, reason].filter(Boolean).join(" · "))}</small>` : ""}</li>`;
   }).join("");
@@ -2889,5 +2907,5 @@ window.wanwuReady = (async () => {
 if (navigator.serviceWorker) {
   navigator.serviceWorker.addEventListener("controllerchange", scheduleCoverWarmup);
   // Start after the page's own scripts and initial view are ready.
-  window.wanwuReady.then(() => navigator.serviceWorker.register("./offline-worker.js")).catch(() => {});
+  window.wanwuReady.then(() => navigator.serviceWorker.register("./offline-worker.js", { updateViaCache: "none" })).catch(() => {});
 }

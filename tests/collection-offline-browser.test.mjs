@@ -19,6 +19,8 @@ const coverRequests = [];
 const requests = [];
 const signedPath = "/signed-cover.png?name=old%20photo&signature=%7e%2b";
 const externalCoverRequests = [];
+const lateSignedPath = "/unvisited-cover.png?name=old%20photo&signature=%7e%2b";
+const shellBuildPrefix = "wanwu-mini-shell-v2-";
 const mime = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json" };
 
 let browser;
@@ -71,7 +73,7 @@ before(async () => {
   origin = "http://127.0.0.1:" + server.address().port;
   externalServer = createServer((req, res) => {
     externalCoverRequests.push(req.url);
-    if (req.url !== signedPath || externalCoverRequests.filter(path => path === signedPath).length === 1) {
+    if (![signedPath, lateSignedPath].includes(req.url) || externalCoverRequests.filter(path => path === req.url).length === 1) {
       return res.writeHead(503, { "cache-control": "no-store" }).end();
     }
     res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(png);
@@ -177,7 +179,13 @@ test("background updates leave the running page readable and only publish a comp
   await waitForOfflineWorker(page);
 
   const release = page.locator('meta[name="test-release"]');
-  const cachedHtml = () => page.evaluate(async path => (await caches.match(path))?.text(), origin + appPath + "index.html");
+  const cachedHtml = () => page.evaluate(async ({ url, prefix }) => {
+    const builds = (await caches.keys()).filter(name => name.startsWith(prefix)).sort().reverse();
+    for (const cacheName of builds) {
+      const entry = await caches.match(url, { cacheName });
+      if (entry) return entry.text();
+    }
+  }, { url: origin + appPath + "index.html", prefix: shellBuildPrefix });
   await expect(release).toHaveAttribute("content", "first");
 
   revision = "second";
@@ -236,6 +244,11 @@ test("profile shows the running release and restarts only after its replacement 
   await expect(progress).toHaveAttribute("data-stage", "failed");
   await expect(progress.locator("details")).toHaveAttribute("open", "");
   await expect(progress.locator("li[data-state=failed]")).toContainText("下载失败（HTTP 503）");
+  await expect(progress.locator("#appUpdateStatus")).toContainText("准备到 2 / 16 项时中断");
+  await expect(progress.locator("li[data-state=discarded]")).toHaveCount(2);
+  await expect(progress.locator("li[data-state=ready]")).toHaveCount(0);
+  await expect(progress.locator("progress")).toBeHidden();
+  assert.equal(await page.evaluate(async prefix => (await caches.keys()).filter(name => name.startsWith(prefix)).length, shellBuildPrefix), 1);
   await expect(refresh).toHaveText("重试更新");
 
   brokenDeployment = false;
@@ -309,7 +322,7 @@ test("checking images from profile includes unvisited covers and recovers missin
   const page = await context.newPage();
   await page.goto(origin + appPath + "#/profile");
   await waitForOfflineWorker(page);
-  const late = prefix + "assets/offline-ready.png";
+  const late = externalOrigin + lateSignedPath;
   const broken = prefix + "assets/cover-audit-missing.png";
   await page.evaluate(async ({inline, late, broken}) => {
     const id = "historical";
@@ -331,6 +344,7 @@ test("checking images from profile includes unvisited covers and recovers missin
   await page.locator("#reloadCollectionImages").click();
   const result = page.getByRole("dialog", { name: "封面检查完成" });
   await expect(result).toContainText("已检查 107 张 · 105 张可显示（补回 1 张） · 1 张加载失败 · 1 张未找到原图");
+  assert.deepEqual(externalCoverRequests.filter(path => path.startsWith("/unvisited-cover.png")), [lateSignedPath, lateSignedPath]);
   await expect(page.locator("#collectionCoverStatus")).toHaveCount(0);
   await result.getByRole("button", { name: "确定" }).click();
   await expect(result).toHaveCount(0);
@@ -346,4 +360,103 @@ test("checking images from profile includes unvisited covers and recovers missin
   await page.reload();
   await historical.scrollIntoViewIfNeeded();
   await expect(historical).toHaveClass(/loaded/);
+});
+
+test("a recovered legacy cover travels in the downloaded backup and displays after import", async t => {
+  const source = await browser.newContext();
+  const destination = await browser.newContext();
+  t.after(() => Promise.all([source.close(), destination.close()]));
+  const page = await source.newPage();
+  await page.goto(origin + appPath + "#/profile");
+  await page.evaluate(() => window.wanwuReady);
+  await page.evaluate(async inline => {
+    const record = MiniInvestment.normalizeRecord({
+      id: "legacy-backup-cover", name: "历史封面藏品", status: "已入库", price: 20, paid: 20, imageUrl: "",
+      date: "2026-01-01", purchaseDate: "2026-01-01", category: "高达模型",
+    });
+    state.records = [record];
+    if (!await saveRecords("保存旧版藏品")) throw new Error("Failed to seed legacy record");
+    localStorage.setItem(FULL_BACKUP_KEY, JSON.stringify([{
+      createdAt: new Date().toISOString(),
+      payload: JSON.stringify({ records: [{ ...record, imageUrl: inline }] }),
+    }]));
+  }, image);
+  await page.locator("#reloadCollectionImages").click();
+  const result = page.getByRole("dialog", { name: "封面检查完成" });
+  await expect(result).toContainText("补回 1 张");
+  await result.getByRole("button", { name: "确定" }).click();
+  await page.locator('#tabbar [data-route="profile"]').click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.locator("#exportBackup").click(),
+  ]);
+  const archive = await readFile(await download.path());
+  assert.equal(JSON.parse(archive).records.find(record => record.id === "legacy-backup-cover").imageUrl, image);
+
+  const imported = await destination.newPage();
+  await imported.goto(origin + appPath + "#/profile");
+  await imported.evaluate(() => window.wanwuReady);
+  imported.once("dialog", dialog => dialog.accept());
+  await imported.locator("#backupImportFile").setInputFiles({ name: download.suggestedFilename(), mimeType: "application/json", buffer: archive });
+  await expect.poll(() => imported.evaluate(() => state.records.find(record => record.id === "legacy-backup-cover")?.imageUrl)).toBe(image)
+    .catch(async error => { throw new Error(await imported.locator("#pageContent").innerText(), { cause: error }); });
+  await imported.locator('#tabbar [data-route="collection"]').click();
+  await expect(imported.locator('[data-record-id="legacy-backup-cover"] img.loaded')).toHaveCount(1);
+
+  const currentCover = image.replace("image/png;", "image/x-png;");
+  assert.equal(await page.evaluate(url => {
+    const saved = operationStore.snapshot;
+    const record = { ...saved.records[0], imageUrl: url };
+    return buildDataArchiveFrom({ snapshot: { ...saved, records: [record] } }).records[0].imageUrl;
+  }, currentCover), currentCover);
+});
+
+test("an incomplete cached release falls back offline and is repaired when checked again", async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  revision = "first";
+  appVersion = "1.0.0";
+  const page = await context.newPage();
+  const url = origin + appPath;
+  await page.goto(url + "#/collection");
+  await waitForOfflineWorker(page);
+  const prepare = async (target, version) => target.evaluate(version => new Promise(resolve => {
+    const channel = new MessageChannel();
+    channel.port1.onmessage = ({ data }) => {
+      channel.port1.close();
+      resolve(data.version);
+    };
+    navigator.serviceWorker.controller.postMessage({ type: "prepare-app-update", version }, [channel.port2]);
+  }), version);
+
+  revision = "second";
+  appVersion = "1.0.1";
+  assert.equal(await prepare(page, "1.0.1"), "1.0.1");
+  const removed = await page.evaluate(async ({ url, prefix }) => {
+    const builds = (await caches.keys()).filter(name => name.startsWith(prefix)).sort().reverse();
+    const cache = await caches.open(builds[0]);
+    const entry = await cache.match(url);
+    const dependency = (await cache.keys()).find(request => new URL(request.url).pathname.endsWith("/app.js"));
+    return (await entry.text()).includes('name="wanwu-app-version" content="1.0.1"') && await cache.delete(dependency);
+  }, { url: url + "index.html", prefix: shellBuildPrefix });
+  assert.ok(removed);
+
+  await page.close();
+  await context.setOffline(true);
+  const reopened = await context.newPage();
+  const devtools = await context.newCDPSession(reopened);
+  await devtools.send("Network.enable");
+  await devtools.send("Network.setCacheDisabled", { cacheDisabled: true });
+  await reopened.goto(url + "#/collection");
+  await expect(reopened.locator('meta[name="wanwu-app-version"]')).toHaveAttribute("content", "1.0.0");
+  await expect(reopened.locator(".archive-intro")).toBeVisible();
+
+  await context.setOffline(false);
+  const start = requests.length;
+  assert.equal(await prepare(reopened, "1.0.1"), "1.0.1");
+  assert.ok(requests.slice(start).some(request => request.includes("/app.js?")));
+  await context.setOffline(true);
+  await reopened.reload();
+  await expect(reopened.locator('meta[name="wanwu-app-version"]')).toHaveAttribute("content", "1.0.1");
+  await expect(reopened.locator(".archive-intro")).toBeVisible();
 });

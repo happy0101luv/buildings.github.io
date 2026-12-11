@@ -2,7 +2,11 @@ const appScope = new URL(self.registration.scope);
 const indexUrl = new URL("index.html", appScope);
 const projectScope = new URL("../", appScope);
 const assetsPath = new URL("assets/", projectScope).pathname;
-const shellCacheName = "wanwu-mini-shell-v1";
+const legacyShellCacheName = "wanwu-mini-shell-v1";
+const shellBuildPrefix = "wanwu-mini-shell-v2-";
+const shellBuildPattern = /^\d{13}-[a-f\d-]+$/;
+const shellRetentionMs = 24 * 60 * 60 * 1000;
+const shellEntryTimeoutMs = 12000;
 const coverCacheName = "wanwu-mini-covers-v1";
 const renderedCoverCacheName = "wanwu-mini-rendered-covers-v1";
 const shellRevisionParam = "wanwu-shell";
@@ -24,7 +28,7 @@ function isLocalAsset(url) {
 
 function shellRefreshTask(force = false, expectedVersion = "") {
   if (refreshingShell) return refreshingShell;
-  const task = { progress: { stage: "checking", version: "", files: [] }, listeners: new Set() };
+  const task = { expectedVersion, progress: { stage: "checking", version: "", files: [] }, listeners: new Set() };
   refreshingShell = task;
   const report = updates => {
     Object.assign(task.progress, updates);
@@ -62,51 +66,116 @@ async function stageUpdateForClient({ version, showProgress }, port) {
       const ready = await observe(existing);
       if (!version || ready === version) return ready;
     } catch (error) {
-      if (version && existing.progress.version === version) throw error;
+      if (version && (existing.expectedVersion === version || existing.progress.version === version)) throw error;
     }
   }
   return observe(shellRefreshTask(true, version));
 }
 
-async function stageShell(force, expectedVersion, report) {
+async function readShellEntry(force) {
   const sourceUrl = new URL(indexUrl);
   if (force) sourceUrl.searchParams.set("wanwu-version-check", Date.now());
-  const response = await fetch(sourceUrl, { cache: force ? "no-store" : "no-cache" })
-    .catch(() => { throw new Error("无法连接更新服务器"); });
-  if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
-    throw new Error(`新版入口获取失败（HTTP ${response.status}）`);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), shellEntryTimeoutMs);
+  try {
+    const response = await fetch(sourceUrl, { cache: force ? "no-store" : "no-cache", signal: controller.signal })
+      .catch(() => { throw new Error("无法连接更新服务器"); });
+    if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
+      throw new Error(`新版入口获取失败（HTTP ${response.status}）`);
+    }
+    const html = await response.text().catch(() => { throw new Error("新版入口读取失败"); });
+    return { response, html };
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error("检查新版入口超时，请重试");
+    throw error;
+  } finally {
+    clearTimeout(timeout);
   }
-  const html = await response.text();
+}
+
+function rewriteShellAssets(html, visit) {
+  return html.replace(/(<script\b[^>]*?\bsrc="|<link\b[^>]*?\brel="stylesheet"[^>]*?\bhref=")([^"]+)"/gi,
+    (tag, prefix, source) => {
+      const url = new URL(source.replaceAll("&amp;", "&"), indexUrl);
+      if (!isLocalAsset(url)) return tag;
+      const rewritten = visit(url);
+      return rewritten ? prefix + rewritten.href.replaceAll("&", "&amp;") + '"' : tag;
+    });
+}
+
+async function completeShell(cache, entry) {
+  if (!entry?.headers.get(shellRevisionHeader)) return false;
+  const assets = new Set();
+  rewriteShellAssets(await entry.clone().text(), url => { assets.add(url.href); });
+  if (!assets.size) return false;
+  const stored = await Promise.all([...assets].map(url => cache.match(url)));
+  return stored.every(response => response?.ok);
+}
+
+async function* publishedShells() {
+  const builds = (await caches.keys())
+    .filter(name => name.startsWith(shellBuildPrefix) && shellBuildPattern.test(name.slice(shellBuildPrefix.length)))
+    .sort().reverse();
+  for (const name of [...builds, legacyShellCacheName]) {
+    try {
+      const entry = await caches.match(indexUrl, { cacheName: name });
+      if (entry) yield { name, entry, cache: await caches.open(name) };
+    } catch {}
+  }
+}
+
+async function currentShell() {
+  for await (const shell of publishedShells()) {
+    if (await completeShell(shell.cache, shell.entry).catch(() => false)) return shell;
+  }
+}
+
+async function pruneShellBuilds() {
+  const retained = new Set();
+  for await (const { name, entry, cache } of publishedShells()) {
+    if (name === legacyShellCacheName) return;
+    if (retained.size < 2) {
+      if (await completeShell(cache, entry).catch(() => false)) retained.add(entry.headers.get(shellRevisionHeader));
+      continue;
+    }
+    const createdAt = Number(name.slice(shellBuildPrefix.length, shellBuildPrefix.length + 13));
+    // Keep recent builds available to pages that started loading before a newer release.
+    if (createdAt < Date.now() - shellRetentionMs) await caches.delete(name).catch(() => false);
+  }
+}
+
+async function stageShell(force, expectedVersion, report) {
+  const build = Date.now() + "-" + crypto.randomUUID();
+  const { response, html } = await readShellEntry(force);
   const version = /<meta name="wanwu-app-version" content="([^"]+)"/i.exec(html)?.[1] || "";
+  if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("新版入口缺少有效版本号");
   if (expectedVersion && version !== expectedVersion) throw new Error("新版资源尚在发布，请稍后重试");
   report({ version });
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(html));
   const revision = Array.from(new Uint8Array(digest).slice(0, 12), byte => byte.toString(16).padStart(2, "0")).join("");
-  const cache = await caches.open(shellCacheName);
-  const previous = (await cache.match(indexUrl))?.headers.get(shellRevisionHeader);
+  const current = await currentShell();
   const assets = new Map();
   // The app declares its scripts and styles directly in its HTML.
-  const page = html.replace(/(<script\b[^>]*?\bsrc="|<link\b[^>]*?\brel="stylesheet"[^>]*?\bhref=")([^"]+)"/gi,
-    (tag, prefix, source) => {
-      const url = new URL(source.replaceAll("&amp;", "&"), indexUrl);
-      if (!isLocalAsset(url)) return tag;
-      const versioned = new URL(url);
-      versioned.searchParams.set(shellRevisionParam, revision);
-      assets.set(versioned.href, url);
-      return prefix + versioned.href.replaceAll("&", "&amp;") + '"';
-    });
+  const page = rewriteShellAssets(html, url => {
+    const versioned = new URL(url);
+    versioned.searchParams.set(shellRevisionParam, build);
+    assets.set(versioned.href, url);
+    return versioned;
+  });
   if (!assets.size) throw new Error("新版入口缺少依赖清单");
   const entries = [...assets].map(([key, url]) => ({
     key, url, file: { name: decodeURIComponent(url.pathname.split("/").pop()), state: "waiting" },
   }));
   const entryPage = { name: "index.html", state: "waiting" };
   const files = [...entries.map(entry => entry.file), entryPage];
-  if (previous === revision) {
+  if (current?.name.startsWith(shellBuildPrefix) && current.entry.headers.get(shellRevisionHeader) === revision) {
     const at = Date.now();
     for (const file of files) Object.assign(file, { state: "ready", at });
     report({ stage: "ready", files });
     return version;
   }
+  const cacheName = shellBuildPrefix + build;
+  const cache = await caches.open(cacheName);
   report({ stage: "downloading", files });
   const setFile = (file, state, reason = "") => {
     Object.assign(file, { state, reason, at: Date.now() });
@@ -145,27 +214,28 @@ async function stageShell(force, expectedVersion, report) {
     report({ stage: "activating" });
     setFile(entryPage, "downloading");
     try {
-      await cache.put(indexUrl, new Response(page, { headers }));
+      const entry = new Response(page, { headers });
+      if (!await completeShell(cache, entry)) throw new Error("新版依赖未完整保存");
+      await cache.put(indexUrl, entry);
       entryPage.state = "ready";
       entryPage.at = Date.now();
       report({ stage: "ready", files });
-    } catch {
-      const reason = "写入新版入口失败";
+    } catch (error) {
+      const reason = error.message || "写入新版入口失败";
       setFile(entryPage, "failed", reason);
       throw new Error(reason);
     }
   } catch (error) {
-    await Promise.allSettled([...assets.keys()].map(key => cache.delete(key)));
+    const discarded = await caches.delete(cacheName).catch(() => false);
+    const preparedBeforeFailure = files.filter(file => file.state === "ready").length;
+    for (const file of files) {
+      if (file.state === "ready") Object.assign(file, { state: discarded ? "discarded" : "unpublished", at: Date.now() });
+    }
+    report({ files, preparedBeforeFailure });
     throw error;
   }
 
-  try {
-    const oldAssets = (await cache.keys()).filter(request => {
-      const id = new URL(request.url).searchParams.get(shellRevisionParam);
-      return id && id !== revision && id !== previous;
-    });
-    await Promise.allSettled(oldAssets.map(request => cache.delete(request)));
-  } catch {}
+  await pruneShellBuilds().catch(() => {});
   return version;
 }
 
@@ -320,15 +390,17 @@ self.addEventListener("fetch", event => {
 
   if (request.mode === "navigate" && url.origin === appScope.origin
       && [appScope.pathname, indexUrl.pathname].includes(url.pathname)) {
-    const page = caches.match(indexUrl, { cacheName: shellCacheName }).catch(() => undefined);
-    event.respondWith(page.then(cached => cached || fetch(request)));
+    const page = currentShell().catch(() => undefined);
+    event.respondWith(page.then(cached => cached?.entry || fetch(request)));
     event.waitUntil(page.then(() => refreshShell()).catch(() => {}));
     return;
   }
 
   if (["script", "style"].includes(request.destination) && url.searchParams.has(shellRevisionParam) && isLocalAsset(url)) {
     event.respondWith((async () => {
-      const cached = await caches.match(request, { cacheName: shellCacheName }).catch(() => undefined);
+      const build = url.searchParams.get(shellRevisionParam);
+      const cacheName = shellBuildPattern.test(build) ? shellBuildPrefix + build : legacyShellCacheName;
+      const cached = await caches.match(request, { cacheName }).catch(() => undefined);
       if (cached) return cached;
       url.searchParams.delete(shellRevisionParam);
       return fetch(url);
