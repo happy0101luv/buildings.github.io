@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 await import("../mini program/data-utils.js");
-const { mergeSavingsData, monthlyExpenseTotal, normalizeSavingsData, savingsActualDelta, savingsLedgerBalance } = globalThis.MiniProgramData;
+const { mergeSavingsData, monthlyExpenseTotal, normalizeSavingsData, savingsActualDelta, savingsLedgerBalance, savingsMonthDelta } = globalThis.MiniProgramData;
 
 test("savings amounts and cumulative balances must survive a cent-by-cent round trip", () => {
   const { isCentAmount, validateSavingsChange, validateSavingsAmounts } = globalThis.MiniProgramData;
@@ -29,6 +29,21 @@ test("editing actual savings applies only the difference", () => {
   assert.equal(savingsActualDelta(null, 10000), 10000);
   assert.equal(savingsActualDelta(10000, 9200), -800);
   assert.equal(savingsActualDelta(9200, 9200), 0);
+});
+
+test("monthly confirmation uses net posted savings and excludes manual balance adjustments", () => {
+  const month = "2026-12";
+  const savings = {
+    months: { [month]: { salary: 1000, actual: null, confirmed: true } },
+    transactions: [
+      { type: "monthly_saving", month, amount: 220 },
+      { type: "monthly_adjustment", month, amount: -20 },
+      { type: "manual_increase", month, amount: 70 },
+    ],
+  };
+  assert.equal(savingsMonthDelta(savings, month, { actual: 200, confirmed: true }), 0);
+  assert.equal(savingsMonthDelta(savings, month, { actual: 250, confirmed: true }), 50);
+  assert.equal(savingsMonthDelta(savings, month, { actual: null, confirmed: false }), 0);
 });
 
 test("savings records retain confirmation and optional notes", () => {

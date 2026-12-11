@@ -2,15 +2,17 @@
   "use strict";
 
   const data = scope.MiniImportData;
-  const outcomes = { added: "新增", updated: "更新", duplicate: "重复", retained: "保留本机", pending: "待处理", discarded: "已丢弃" };
+  const outcomes = { added: "新增", updated: "更新", deleted: "已删除", duplicate: "重复", retained: "保留本机", pending: "待处理", discarded: "已丢弃" };
   const known = Object.keys(data.sections);
   const visibleCount = new Map();
+  const staleDrafts = new WeakMap();
   let run = null;
   let result = null;
   let index = [];
   let openingResult = "";
   let review = null;
   let selected = "";
+  let variant = 0;
   let processing = false;
   let editMode = false;
   let reviewError = "";
@@ -29,8 +31,9 @@
   function profileLinks() {
     if (!index.length) return "";
     const [latest, ...previous] = index;
-    return `<div class="backup-import-links"><button type="button" data-import-result="${e(latest.id)}">上次导入结果${latest.pending ? ` · ${latest.pending} 项待处理` : ""}</button>
-      ${previous.map(item => `<button type="button" data-import-result="${e(item.id)}">${e(item.name)} · ${item.pending} 项待处理</button>`).join("")}</div>`;
+    const rolledBack = item => (item.restoreEpoch || 0) < operationStore.restoreEpoch ? " · 待重新校验" : "";
+    return `<div class="backup-import-links"><button type="button" data-import-result="${e(latest.id)}">上次导入结果${latest.pending ? ` · ${latest.pending} 项待处理` : ""}${rolledBack(latest)}</button>
+      ${previous.map(item => `<button type="button" data-import-result="${e(item.id)}">${e(item.name)} · ${item.pending ? `${item.pending} 项待处理` : "已完成"}${rolledBack(item)}</button>`).join("")}</div>`;
   }
 
   function repaint() {
@@ -62,12 +65,62 @@
       reader.onload = () => resolve(reader.result);
       reader.onerror = () => reject(Error("读取文件失败，请重新选择文件"));
       reader.onabort = () => reject(Error("已取消导入"));
-      reader.readAsText(job.file);
+      reader.readAsArrayBuffer(job.file);
     });
   }
 
   function checkCancelled(job) {
     if (job.cancelled) throw Error("已取消导入");
+  }
+
+  function parseBackup(bytes) {
+    const bom = new Uint8Array(bytes, 0, Math.min(2, bytes.byteLength));
+    const encoding = bom[0] === 0xff && bom[1] === 0xfe ? "utf-16le" : bom[0] === 0xfe && bom[1] === 0xff ? "utf-16be" : "utf-8";
+    return JSON.parse(new TextDecoder(encoding).decode(bytes));
+  }
+
+  async function backupFingerprint(bytes) {
+    const digest = await crypto.subtle.digest("SHA-256", bytes);
+    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  function syncImportedSnapshot(current) {
+    if (current.revision <= operationStore.revision || operationSaving) return;
+    operationStore.adopt(current);
+    applyBusinessSnapshot(operationStore.snapshot);
+    refreshBusinessViews();
+  }
+
+  async function matchImport(job, id = "") {
+    await loadIndex();
+    checkCancelled(job);
+    const fingerprints = [job.fingerprint, job.rawFingerprint].filter(Boolean);
+    const matches = index.filter(item => id ? item.id === id
+      : fingerprints.includes(item.fingerprint) || fingerprints.includes(item.rawFingerprint));
+    if (!matches.length) return null;
+    const match = matches.find(item => item.pending > 0) || matches[0];
+    const saved = await operationStore.readImportSession(match.id);
+    checkCancelled(job);
+    if (!saved.receipt) return null;
+    const rolledBack = (saved.receipt.restoreEpoch || 0) < (saved.restoreEpoch || 0);
+    if (!rolledBack && !saved.receipt.conflicts.some(item => item.status === "pending")) return null;
+    syncImportedSnapshot(saved);
+    return { receipt: saved.receipt, rolledBack, needsReplan: saved.receipt.conflicts.some(item =>
+      data.isMergedSavingsConflict(item) || data.isStaleLinkedCorrection(item, saved.snapshot)) };
+  }
+
+  function openPendingImport(job, match) {
+    if (!match || match.rolledBack || match.needsReplan) return false;
+    result = match.receipt;
+    const route = `#/import-result?id=${encodeURIComponent(result.id)}`;
+    job.stage = "done";
+    job.file = null;
+    if (state.route === "import-result" && !pathId()) {
+      history.replaceState(history.state, "", route);
+      repaint();
+    } else if (state.route === "profile") render();
+    showToast("这份备份已有待处理的导入，已保留原批次");
+    return true;
   }
 
   async function runImport(file) {
@@ -79,20 +132,26 @@
     await pause();
     try {
       checkCancelled(job);
-      let text = await readFile(job);
+      let bytes = await readFile(job);
+      job.reader = null;
       checkCancelled(job);
       setStage(job, "checking", "文件已读取，正在校验与比对");
       await pause();
       let archive;
-      try { archive = JSON.parse(text); }
+      try { archive = parseBackup(bytes); }
       catch { throw Error("无法读取 JSON 备份，请检查文件是否完整"); }
-      text = "";
+      job.rawFingerprint = await backupFingerprint(bytes);
+      bytes = null;
+      job.fingerprint = await backupFingerprint(new TextEncoder().encode(scope.MiniOperation.stable(archive)));
+      checkCancelled(job);
+      const existing = await matchImport(job);
+      if (openPendingImport(job, existing)) return;
       const local = await operationStore.archive({ includeRecoveredCovers: true });
-      if (local.revision !== operationStore.revision) throw Error("其他页面已更新资料，请刷新后再保存；本次导入未提交");
-      const planned = await data.plan(archive, local, file, (done, total) => {
+      if (local.revision !== operationStore.revision) throw Object.assign(Error("其他页面已更新资料，请刷新后再保存；本次导入未提交"), { code: "STALE_REVISION" });
+      const planned = await data.plan(archive, local, { name: job.name, size: job.size, fingerprint: job.fingerprint, rawFingerprint: job.rawFingerprint }, (done, total) => {
         checkCancelled(job);
         setStage(job, "checking", "正在校验历史图片", done, total);
-      });
+      }, existing?.receipt);
       checkCancelled(job);
       job.pending = planned.receipt.conflicts.map(({ name, section, reason }) => ({ name, section, reason }));
       Object.assign(job, { stage: "preview", text: "校验完成，准备保存无冲突记录", total: 0 });
@@ -122,6 +181,8 @@
     } catch (error) {
       if (job.cancelled) job.stage = "cancelled";
       else {
+        if (["DUPLICATE_PENDING_IMPORT", "STALE_REVISION"].includes(error.code) && job.fingerprint
+          && openPendingImport(job, await matchImport(job, error.importId).catch(() => null))) return;
         job.stage = "failed";
         job.error = error.message || "读取或保存失败";
         showToast(`导入失败 · ${job.error}`);
@@ -159,7 +220,7 @@
   }
 
   function summaryFor(receipt, name) {
-    const counts = { added: 0, updated: 0, duplicate: 0, retained: 0, pending: 0, discarded: 0 };
+    const counts = { added: 0, updated: 0, deleted: 0, duplicate: 0, retained: 0, pending: 0, discarded: 0 };
     for (const row of receipt.rows[name]) counts[row.status]++;
     for (const item of receipt.conflicts) if (item.section === name && item.status !== "resolved") counts[item.status]++;
     return counts;
@@ -180,7 +241,8 @@
     }
     if (!id || result?.id !== id) return `<section class="page import-page" id="importPage"><p>${id ? "正在读取导入结果…" : "暂无这次导入的结果"}</p><button type="button" data-go="profile">返回资料保险箱</button></section>`;
     const pending = result.conflicts.filter(row => row.status === "pending");
-    const hasWrites = known.some(section => result.rows[section].some(row => ["added", "updated"].includes(row.status)));
+    const rolledBack = (result.restoreEpoch || 0) < operationStore.restoreEpoch;
+    const hasWrites = known.some(section => result.rows[section].some(row => ["added", "updated", "deleted"].includes(row.status)));
     const blocks = known.map(section => {
       const rows = result.rows[section].filter(row => !["duplicate", "retained"].includes(row.status));
       const skipped = result.rows[section].filter(row => ["duplicate", "retained"].includes(row.status));
@@ -195,34 +257,134 @@
         ${discarded.length ? `<details><summary>已丢弃（${discarded.length}）</summary>${details(discarded.slice(0, limit))}
           ${discarded.length > limit ? `<button class="import-link" type="button" data-import-more="${section}">展开更多（${limit} / ${discarded.length}）</button>` : ""}</details>` : ""}</section>`;
     }).join("");
-    const title = pending.length ? hasWrites ? "无冲突记录已导入" : "有待处理的冲突" : "导入完成";
+    const title = rolledBack ? "导入结果待重新校验" : pending.length ? hasWrites ? "无冲突记录已导入" : "有待处理的冲突" : "导入完成";
     return `<section class="page import-page" id="importPage"><h2>${title}</h2><p>${e(result.name)}${pending.length ? ` · ${pending.length} 项待处理` : hasWrites ? "" : " · 本机数据无变化"}</p>
+      ${rolledBack ? '<div class="import-block"><p>本机已恢复历史版本。下方是之前的导入结果，可以重新选择原文件补回缺失记录。</p><button type="button" class="import-link" data-import-reselect>重新选择备份</button></div>' : ""}
       ${blocks}
-      ${pending.length ? `<section class="import-block"><h3>待处理冲突</h3>${conflictsTable(pending.slice(0, visibleCount.get("conflicts") || 20), true)}
+      ${pending.length ? `<section class="import-block"><h3>待处理冲突</h3>${conflictsTable(pending.slice(0, visibleCount.get("conflicts") || 20), !rolledBack)}
         ${pending.length > (visibleCount.get("conflicts") || 20) ? '<button class="import-link" type="button" data-import-more="conflicts">展开更多冲突</button>' : ""}</section>` : ""}
-      <section class="import-block"><h3>本次导入汇总</h3><table class="import-table import-summary"><thead><tr><th scope="col">大类</th><th scope="col">新增</th><th scope="col">更新</th><th scope="col">跳过</th><th scope="col">待处理</th><th scope="col">已丢弃</th></tr></thead><tbody>
+      <section class="import-block"><h3>本次导入汇总</h3><table class="import-table import-summary"><thead><tr><th scope="col">大类</th><th scope="col">新增</th><th scope="col">更新</th><th scope="col">删除</th><th scope="col">跳过</th><th scope="col">待处理</th><th scope="col">已丢弃</th></tr></thead><tbody>
         ${known.map(section => {
           const count = summaryFor(result, section);
-          return `<tr><th scope="row"><button class="import-link" type="button" data-import-jump="${section}">${data.sections[section]}</button></th><td>${count.added}</td><td>${count.updated}</td><td>${count.duplicate + count.retained}</td><td>${count.pending}</td><td>${count.discarded}</td></tr>`;
+          return `<tr><th scope="row"><button class="import-link" type="button" data-import-jump="${section}">${data.sections[section]}</button></th><td>${count.added}</td><td>${count.updated}</td><td>${count.deleted}</td><td>${count.duplicate + count.retained}</td><td>${count.pending}</td><td>${count.discarded}</td></tr>`;
         }).join("")}</tbody></table>
         <p>本机储蓄入账 ${result.savingsDelta < 0 ? "-" : "+"}¥${(Math.abs(result.savingsDelta) / 100).toLocaleString("zh-CN", { minimumFractionDigits: 2 })}</p>
-      </section><div class="import-actions">${pending.length ? '<button type="button" data-import-review="" class="import-primary">处理冲突</button>' : ""}
+      </section><div class="import-actions">${pending.length && !rolledBack ? '<button type="button" data-import-review="" class="import-primary">处理冲突</button>' : ""}
         <button type="button" data-go="profile">${pending.length ? "稍后处理" : "返回资料保险箱"}</button></div></section>`;
   }
 
   const cell = value => e(value == null || value === "" ? "未填写" : value);
 
-  function editCell(item) {
+  function draftKey(batchId, conflictId) {
+    return `wanwu-import-draft:${batchId}:${conflictId}`;
+  }
+
+  function loadDraft(batchId, conflictId) {
+    try { return JSON.parse(sessionStorage.getItem(draftKey(batchId, conflictId))) || { variant: 0, forms: {} }; }
+    catch { return { variant: 0, forms: {} }; }
+  }
+
+  function draftValue(input) {
+    return input.type === "checkbox" ? input.checked : input.value;
+  }
+
+  function draftContext(view, name) {
+    const field = view.fields.find(item => item.key === name);
+    if (field && name === "month") return [field.label, field.incoming];
+    if (field) return [field.label, field.local, field.incoming, field.value];
+    const choice = view.sourceChoices?.find(item => `source-${item.field}` === name);
+    if (choice) return [choice.label, choice.labels.map(label => choice.local[label]), choice.labels.map(label => choice.incoming[label])];
+    if (name === "coverSource" && view.coverChoice) {
+      const { label, local, incoming } = view.coverChoice;
+      const assets = row => row && [row.imageUrl, row.catalogCoverImage, row.coverRemoved];
+      return [label || "封面", assets(local), assets(incoming)];
+    }
+    const match = /^(?:keep|date|amount|expected|explanation|source)-(\d+)$/.exec(name);
+    const payment = match && view.payments[Number(match[1])];
+    return payment && [`付款 ${payment.id}`, payment.local, payment.incoming];
+  }
+
+  function storeDraft(form = null, names = []) {
+    const entry = activeConflict();
+    if (!entry) return;
+    const key = draftKey(pathId(), entry.id);
+    const saved = loadDraft(pathId(), entry.id);
+    saved.variant = variant;
+    if (form && editMode && names.length) {
+      const view = comparison(entry, review.snapshot, new FormData(form));
+      const changes = saved.forms[variant]?.changes || {};
+      for (const name of names) {
+        const input = form.elements.namedItem(name);
+        const context = draftContext(view, name);
+        if (input && context) changes[name] = { value: draftValue(input), context: JSON.stringify(context) };
+      }
+      saved.forms[variant] = { changes };
+      if (staleDrafts.has(form)) {
+        for (const name of names) staleDrafts.get(form).delete(name);
+        showDraftReview(form);
+      }
+    }
+    try { sessionStorage.setItem(key, JSON.stringify(saved)); } catch {}
+  }
+
+  function replayDraft(form, id) {
+    const saved = loadDraft(id, selected).forms[variant];
+    if (!saved) return;
+    const stale = new Map();
+    const entry = activeConflict();
+    if (Array.isArray(saved)) stale.set("", "旧版草稿");
+    const changes = Object.entries(saved.changes || {});
+    changes.sort(([first], [second]) => Number(second === "month") - Number(first === "month"));
+    for (const [name, change] of changes) {
+      const input = form.elements.namedItem(name);
+      const view = comparison(entry, review.snapshot, new FormData(form));
+      const context = draftContext(view, name);
+      if (!input || !context || change.context !== JSON.stringify(context)) {
+        stale.set(name, context?.[0] || "已变更的字段");
+        continue;
+      }
+      if (input.type === "checkbox") input.checked = change.value;
+      else input.value = change.value;
+    }
+    if (stale.size) {
+      staleDrafts.set(form, stale);
+      showDraftReview(form);
+    }
+  }
+
+  function showDraftReview(form) {
+    const stale = staleDrafts.get(form);
+    const blocked = Boolean(stale?.size);
+    const labels = blocked ? [...new Set(stale.values())].join("、") : "";
+    form.querySelector(".import-error").textContent = blocked ? `${labels}的草稿需要重新核对，当前已显示最新值。` : "";
+    form.querySelector("[data-import-confirm-draft]").hidden = !blocked;
+    form.querySelector('button[type="submit"]').disabled = blocked;
+    if (!blocked) staleDrafts.delete(form);
+  }
+
+  function chooseConflict(id) {
+    selected = id || "";
+    try { sessionStorage.setItem(`wanwu-import-selection:${pathId()}`, selected); } catch {}
+    const saved = loadDraft(pathId(), selected);
+    variant = saved.variant;
+    editMode = Boolean(saved.forms[variant]);
+  }
+
+  function comparison(item, snapshot, form = null, chosenVariant = variant) {
+    return data.conflictView(item, snapshot, chosenVariant, form?.get("month")?.trim() ?? null);
+  }
+
+  function editCell(item, compareTargetMonth) {
     const label = e(item.label);
     const input = Array.isArray(item.type)
       ? `<select name="${item.key}" aria-label="${label}">${item.type.map(option => `<option ${option === item.value ? "selected" : ""}>${e(option)}</option>`).join("")}</select>`
       : `<input name="${item.key}" aria-label="${label}" ${item.type === "money" ? 'inputmode="decimal"' : item.type === "integer" ? 'inputmode="numeric"' : ""} value="${e(item.value)}">`;
     return `${input}<div class="import-pick">
-      ${item.local != null ? `<button type="button" data-import-field="${item.key}" data-source="local">用本机</button>` : ""}
-      ${item.incoming != null ? `<button type="button" data-import-field="${item.key}" data-source="incoming">用备份</button>` : ""}</div>`;
+      ${item.local != null || compareTargetMonth ? `<button type="button" data-import-field="${item.key}" data-source="local" ${item.local == null ? "hidden" : ""}>用本机</button>` : ""}
+      ${item.incoming != null && item.allowSource !== false ? `<button type="button" data-import-field="${item.key}" data-source="incoming">用备份</button>` : ""}</div>`;
   }
 
-  function paymentEditor(item, editing) {
+  function paymentEditor(item, editing, settled) {
     const prep = item.value;
     const tag = info => info ? `${cell(info.date)} · ¥${cell(info.amount)}` : "无此付款";
     return `<tr><th scope="row">${prep.type === "deposit" ? "定金" : prep.type === "purchase" ? "购买付款" : "补款"}</th><td>${tag(item.local)}</td><td>${tag(item.incoming)}</td><td>${editing
@@ -233,11 +395,47 @@
          <input type="hidden" name="source-${item.position}" value="${item.local ? "local" : "incoming"}"><div class="import-pick">
            ${item.local ? `<button type="button" data-import-payment="${item.position}" data-source="local">用本机</button>` : ""}
            ${item.incoming ? `<button type="button" data-import-payment="${item.position}" data-source="incoming">用备份</button>` : ""}
-         </div>` : tag(prep)}</td></tr>`;
+         </div><small data-import-payment-preview="${e(item.id)}"></small>` : settled ? tag(settled) : "待核对"}</td></tr>`;
+  }
+
+  function variantSummary(row, section) {
+    const fields = section === "collection" ? [row.name, row.date || row.purchaseDate, row.price != null ? `¥${row.price}` : ""]
+      : [row.name || row.title || (row.actual != null ? "" : "流水"), row.date || row.month,
+        row.amount != null ? `¥${row.amount}` : row.actual != null ? `¥${row.actual}` : ""];
+    return fields.filter(Boolean).join(" · ");
+  }
+
+  function coverPreview(record, label) {
+    const source = normalizeAssetUrl(record?.imageUrl || record?.catalogCoverImage || "");
+    if (!source || record?.coverRemoved === true) return `无${label}`;
+    if (!/^data:image\/(?:jpeg|png|webp|gif);base64,/i.test(source)) {
+      try {
+        if (!["http:", "https:"].includes(new URL(source, document.baseURI).protocol)) return "无法预览";
+      } catch { return "无法预览"; }
+    }
+    return `<img class="import-cover-preview" src="${e(source)}" alt="${e(label)}" decoding="async">`;
+  }
+
+  function coverComparison(choice, editing) {
+    if (!choice) return "";
+    const sides = ["local", "incoming"].filter(side => choice[side]);
+    const label = choice.label || "封面";
+    return `<tr><th scope="row">${e(label)}</th><td>${coverPreview(choice.local, label)}</td><td>${coverPreview(choice.incoming, label)}</td>
+      <td>${editing ? `<select name="coverSource" aria-label="${e(label)}来源">${sides.map(side => `<option value="${side}" ${side === choice.selected ? "selected" : ""}>${side === "local" ? "用本机" : "用备份"}</option>`).join("")}</select>`
+        : coverPreview(choice[choice.selected], label)}</td></tr>`;
+  }
+
+  function sourceComparison(choice, editing) {
+    const values = row => choice.labels.filter(label => row[label] != null && row[label] !== "")
+      .map(label => `<div>${e(label)} ${e(data.display(label, row[label]))}</div>`).join("") || "未填写";
+    return `<tr><th scope="row">${e(choice.label)}</th><td>${values(choice.local)}</td><td>${values(choice.incoming)}</td>
+      <td>${editing ? `<select name="source-${e(choice.field)}" aria-label="${e(choice.label)}来源"><option value="local">用本机</option><option value="incoming">用备份</option></select>`
+        : values(choice.local)}</td></tr>`;
   }
 
   function activeConflict() {
-    return review?.receipt?.conflicts.find(item => item.id === selected && item.status === "pending");
+    const conflict = review?.receipt?.conflicts.find(item => item.id === selected && item.status === "pending");
+    return conflict && data.restorationConflict(conflict, review.snapshot, review.deletedRecordKeys || []);
   }
 
   function conflictsView() {
@@ -246,21 +444,47 @@
     if (!review || review.receipt?.id !== id) return '<section class="page import-page" id="importPage"><p>正在读取待处理记录…</p><button type="button" data-go="profile">返回资料保险箱</button></section>';
     const remaining = review.receipt.conflicts.filter(item => item.status === "pending");
     const resultButton = '<button type="button" data-import-return>返回导入结果</button>';
+    if ((review.receipt.restoreEpoch || 0) < operationStore.restoreEpoch) {
+      return `<section class="page import-page" id="importPage"><h2>导入结果待重新校验</h2><p>本机已恢复历史版本，请重新选择原备份后继续处理。</p>
+        <div class="import-actions"><button type="button" data-import-reselect>重新选择备份</button>${resultButton}</div></section>`;
+    }
     const pending = activeConflict();
     if (!pending) return `<section class="page import-page" id="importPage"><h2>冲突已处理完</h2><div class="import-actions">${resultButton}</div></section>`;
-    const draft = data.conflictView(pending, review.snapshot);
+    const draft = comparison(pending, review.snapshot);
+    if (data.isMergedSavingsConflict(pending)) {
+      return `<section class="page import-page" id="importPage"><h2>请重新选择原备份</h2><p>这条旧结果合并了不同来源的流水。重新选择文件后，可以逐笔核对。</p>
+        <div class="import-actions"><button type="button" data-import-reselect>重新选择备份</button>${resultButton}</div></section>`;
+    }
+    if (data.isStaleLinkedCorrection(pending, review.snapshot)) {
+      return `<section class="page import-page" id="importPage"><h2>请重新选择原备份</h2><p>本机原流水已有其他修正，重新选择文件后可核对最终金额。</p>
+        <div class="import-actions"><button type="button" data-import-reselect>重新选择备份</button>${resultButton}</div></section>`;
+    }
+    const compareTargetMonth = pending.section === "savings" && (!data.flowConflict(pending) || data.postsMonthly(draft.base));
+    const deletionTime = draft.deletion?.time && new Date(draft.deletion.time).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false });
+    const finalPayments = new Map((draft.candidate?.payments || []).map(payment => [payment.id, payment]));
     return `<section class="page import-page" id="importPage">
       <label class="import-choice">待处理记录<select data-import-select aria-label="待处理记录">${remaining.map(item => `<option value="${e(item.id)}" ${selected === item.id ? "selected" : ""}>${data.sections[item.section]} · ${e(item.name)}</option>`).join("")}</select></label>
       <h2>${e(pending.name)}</h2><p>${e(pending.reason)}</p>
+      ${pending.variants?.length > 1 ? `<label class="import-choice">备份记录版本<select data-import-variant aria-label="备份记录版本">
+        ${pending.variants.map((row, position) => `<option value="${position}" ${position === variant ? "selected" : ""}>版本 ${position + 1} · ${e(variantSummary(row, pending.section))}</option>`).join("")}</select></label>` : ""}
+      ${pending.flowVariants?.length ? `<details open class="import-block"><summary>备份中的冲突流水</summary>
+        <ul>${pending.flowVariants.map(item => `<li>${e(variantSummary(item, "savings"))}</li>`).join("")}</ul></details>` : ""}
       <form id="importConflictForm"><p class="import-error" role="alert">${e(reviewError || draft.error || "")}</p>
-      ${draft.fields.length ? `<table class="import-table import-compare"><thead><tr><th scope="col">字段</th><th scope="col">本机值</th><th scope="col">备份值</th><th scope="col">合并后</th></tr></thead><tbody>
-        ${draft.fields.map(item => `<tr><th scope="row">${e(item.label)}</th><td>${cell(item.local)}</td><td>${cell(item.incoming)}</td><td>${editMode ? editCell(item) : cell(item.value)}</td></tr>`).join("")}
-        ${draft.payments.map(item => paymentEditor(item, editMode)).join("")}</tbody></table>
-        <p class="import-preview" data-import-preview aria-live="polite"></p>` : '<p>历史日志和图片保留来源内容。此项可丢弃，原有记录会继续保留。</p>'}
+      ${draft.deletion ? `<p>备份删除时间 ${e(deletionTime || "未知")}</p>
+        ${draft.deletion.exists ? "" : "<p>本机记录已删除。</p>"}
+        <table class="import-table import-compare"><thead><tr><th scope="col">字段</th><th scope="col">本机记录</th><th scope="col">备份删除前</th></tr></thead><tbody>
+          ${draft.deletion.fields.map(item => `<tr><th scope="row">${e(item.label)}</th><td>${cell(data.display(item.label, item.local))}</td><td>${cell(data.display(item.label, item.source))}</td></tr>`).join("")}
+        </tbody></table>` : draft.fields.length ? `<table class="import-table import-compare"><thead><tr><th scope="col">字段</th><th scope="col">本机值</th><th scope="col">备份值</th><th scope="col">合并后</th></tr></thead><tbody>
+        ${draft.fields.map(item => `<tr><th scope="row">${e(item.label)}</th><td data-import-local-value="${item.key}">${cell(item.local)}</td><td>${cell(item.incoming)}</td><td>${editMode ? editCell(item, compareTargetMonth) : cell(item.value)}</td></tr>`).join("")}
+        ${coverComparison(draft.coverChoice, editMode)}
+        ${draft.sourceChoices?.map(item => sourceComparison(item, editMode)).join("") || ""}
+        ${draft.payments.map(item => paymentEditor(item, editMode, finalPayments.get(item.id))).join("")}</tbody></table>
+        <p class="import-preview" data-import-preview aria-live="polite"></p>` : '<p>此项可以丢弃，原有记录会继续保留。也可以核对源文件后重新导入。</p>'}
       <div class="import-actions">
-        ${editMode ? '<button type="submit" class="import-primary">保存并合并</button>' : draft.fields.length ? `<button type="button" class="import-primary" data-import-edit>编辑后合并</button>
-          <button type="button" data-import-apply ${draft.auto ? "" : "disabled"}>直接合并</button>` : ""}
-        <button type="button" data-import-discard>丢弃这条导入</button>${resultButton}
+        ${draft.deletion ? `<button type="button" class="import-primary" data-import-confirm-deletion>${draft.deletion.exists ? "确认删除本机记录" : "确认已删除"}</button>`
+          : editMode ? `<button type="button" data-import-confirm-draft hidden>已核对最新值</button><button type="submit" class="import-primary">${pending.kind === "deleted-record" ? "保存并恢复" : "保存并合并"}</button>` : draft.fields.length ? `<button type="button" class="import-primary" data-import-edit>${pending.kind === "deleted-record" ? "编辑后恢复" : "编辑后合并"}</button>
+          <button type="button" data-import-apply ${draft.auto ? "" : "disabled"}>${pending.kind === "deleted-record" ? "恢复此记录" : "直接合并"}</button>` : ""}
+        <button type="button" data-import-discard>${draft.deletion ? "保留本机记录" : pending.kind === "deleted-record" ? "保留删除状态" : "丢弃这条导入"}</button>${resultButton}
       </div></form></section>`;
   }
 
@@ -271,39 +495,44 @@
     const id = review.receipt.id;
     const currentVersion = review.receipt.version;
     const currentRevision = review.revision;
+    const chosenVariant = variant;
     processing = true;
     try {
       const saved = await operationStore.archive({ importId: id });
       if (!saved.receipt) throw Error("这份导入结果已不可用");
+      saved.deletedRecordKeys = data.localDeletedKeys(saved.operationLogs);
+      if ((saved.receipt.restoreEpoch || 0) < (saved.restoreEpoch || 0)) {
+        syncImportedSnapshot(saved);
+        review = saved;
+        result = saved.receipt;
+        repaint();
+        return;
+      }
       if (saved.revision !== currentRevision || saved.receipt.version !== currentVersion) {
         review = saved;
         result = saved.receipt;
-        selected = saved.receipt.conflicts.find(item => item.id === selected && item.status === "pending")?.id || saved.receipt.conflicts.find(item => item.status === "pending")?.id;
+        chooseConflict(saved.receipt.conflicts.find(item => item.id === selected && item.status === "pending")?.id || saved.receipt.conflicts.find(item => item.status === "pending")?.id);
         editMode = false;
         reviewError = "本机数据或处理结果有更新，请核对新值后再保存。";
         repaint();
         return;
       }
-      const draft = data.conflictView(active, saved.snapshot);
-      if (action === "direct" && !draft.auto) throw Error("请先编辑并核对需要你选择的字段");
-      const value = action === "discard" ? null : data.candidate(active, draft, form);
-      const planned = data.resolve(saved, active, value, action === "discard");
+      const draft = comparison(active, saved.snapshot, form, chosenVariant);
+      if ((action === "direct" || action === "restore" && !form) && !draft.auto) throw Error("请先编辑并核对需要你选择的字段");
+      if (action === "delete" && !draft.deletion) throw Error("请重新打开待确认的删除操作");
+      const value = action === "discard" || action === "delete" ? null : data.candidate(active, draft, form);
+      const planned = data.resolve(saved, active, value, action === "discard", action === "restore");
       // A different tab may have committed unrelated changes before this review was opened.
-      if (saved.revision !== operationStore.revision) {
-        const latest = await operationStore.getState();
-        if (latest.revision !== saved.revision) throw Object.assign(Error("本机数据有更新，请重新核对"), { code: "STALE_REVISION" });
-        operationStore.revision = latest.revision;
-        operationStore.snapshot = latest.snapshot;
-        operationStore.backups = latest.backups || [];
-        applyBusinessSnapshot(latest.snapshot);
-      }
+      syncImportedSnapshot(saved);
       await persistBusiness(planned.snapshot, "处理导入冲突", {
-        mode: "import", note: `处理备份中的「${active.name}」`, importedEvents: planned.importedEvents, importedAssets: planned.importedAssets, importResult: planned.receipt,
+        mode: "import", note: `处理备份中的「${active.name}」`, importedEvents: planned.importedEvents, importedAssets: planned.importedAssets,
+        importResult: planned.receipt, importDeletionDecision: planned.importDeletionDecision,
       });
       result = planned.receipt;
-      review = { revision: operationStore.revision, snapshot: operationStore.snapshot, receipt: result };
-      selected = result.conflicts.find(item => item.status === "pending")?.id || "";
-      editMode = false;
+      review = { revision: operationStore.revision, snapshot: operationStore.snapshot, receipt: result,
+        deletedRecordKeys: [...saved.deletedRecordKeys, ...data.localDeletedKeys(planned.importedEvents)] };
+      try { sessionStorage.removeItem(draftKey(id, active.id)); } catch {}
+      chooseConflict(result.conflicts.find(item => item.status === "pending")?.id);
       reviewError = "";
       if (action !== "discard") refreshBusinessViews();
       await loadIndex().catch(() => {});
@@ -326,17 +555,21 @@
     if (openingResult === key) return;
     openingResult = key;
     try {
-      const entry = conflicts ? await operationStore.archive({ importId: id }) : await operationStore.getState(`import:${id}`);
+      const entry = await operationStore.readImportSession(id, conflicts);
       if (pathId() !== id || state.route !== (conflicts ? "import-conflicts" : "import-result")) return;
       if (!entry?.receipt) {
         history.replaceState(history.state, "", "#/import-result");
         repaint();
         return;
       }
+      syncImportedSnapshot(entry);
       result = entry.receipt;
       if (conflicts) {
         review = entry;
-        selected = selected && activeConflict() ? selected : result.conflicts.find(item => item.status === "pending")?.id;
+        let previous = "";
+        try { previous = sessionStorage.getItem(`wanwu-import-selection:${id}`) || ""; } catch {}
+        const pending = result.conflicts.filter(item => item.status === "pending");
+        chooseConflict(pending.find(item => item.id === (selected || previous))?.id || pending[0]?.id);
       }
       repaint();
     } catch { showToast("读取导入结果失败，请稍后重试"); }
@@ -344,6 +577,7 @@
   }
 
   function goToResult(id = pathId()) {
+    if (state.route === "profile") result = null;
     navigate("import-result", { id });
   }
 
@@ -371,6 +605,10 @@
         run.file = null;
         repaint();
       } else if (Object.hasOwn(key, "importRetry")) runImport(run.file);
+      else if (Object.hasOwn(key, "importReselect")) {
+        navigate("profile");
+        content.querySelector("#backupImportFile")?.click();
+      }
       else if (Object.hasOwn(key, "importMore")) {
         const section = button.closest("section");
         const folded = button.closest("details");
@@ -392,14 +630,21 @@
         editMode = true;
         reviewError = "";
         repaint();
-      } else if (Object.hasOwn(key, "importApply")) saveResolution("direct");
+      } else if (Object.hasOwn(key, "importConfirmDraft")) {
+        const form = button.form;
+        staleDrafts.delete(form);
+        showDraftReview(form);
+      } else if (Object.hasOwn(key, "importConfirmDeletion")) saveResolution("delete");
+      else if (Object.hasOwn(key, "importApply")) saveResolution(activeConflict()?.kind === "deleted-record" ? "restore" : "direct");
       else if (Object.hasOwn(key, "importDiscard")) saveResolution("discard");
       else if (key.importField || key.importPayment != null) {
         const form = root.querySelector("form");
-        const draft = data.conflictView(activeConflict(), review.snapshot);
+        const draft = comparison(activeConflict(), review.snapshot, new FormData(form));
+        let names;
         if (key.importField) {
           const item = draft.fields.find(field => field.key === key.importField);
           form.elements[item.key].value = item[key.source] ?? "";
+          names = [item.key];
         } else {
           const item = draft.payments[Number(key.importPayment)][key.source];
           for (const field of ["date", "amount"]) form.elements[`${field}-${key.importPayment}`].value = item[field] ?? "";
@@ -408,20 +653,34 @@
           if (expected) expected.value = item.expectedDueAmount ?? "";
           if (explanation) explanation.value = item.explanation ?? "";
           form.elements[`source-${key.importPayment}`].value = key.source;
+          names = ["date", "amount", "expected", "explanation", "source"].map(field => `${field}-${key.importPayment}`);
         }
+        storeDraft(form, names);
         preview(form);
       }
     });
     root.querySelector("[data-import-select]")?.addEventListener("change", event => {
-      selected = event.target.value;
-      editMode = false;
+      chooseConflict(event.target.value);
       reviewError = "";
+      repaint();
+    });
+    root.querySelector("[data-import-variant]")?.addEventListener("change", event => {
+      variant = Number(event.target.value);
+      editMode = Boolean(loadDraft(pathId(), selected).forms[variant]);
+      reviewError = "";
+      storeDraft();
       repaint();
     });
     const form = root.querySelector("#importConflictForm");
     if (form) {
-      form.addEventListener("submit", event => { event.preventDefault(); saveResolution("edit", new FormData(form)); });
-      form.addEventListener("input", () => preview(form));
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        if (form.querySelector("[data-import-confirm-draft]")?.hidden) {
+          saveResolution(activeConflict()?.kind === "deleted-record" ? "restore" : "edit", new FormData(form));
+        }
+      });
+      if (editMode) replayDraft(form, id);
+      form.addEventListener("input", event => { storeDraft(form, [event.target.name]); preview(form); });
       preview(form);
     }
   }
@@ -430,15 +689,46 @@
     const label = form.querySelector("[data-import-preview]");
     const item = activeConflict();
     if (!item || !label) return;
-    const draft = data.conflictView(item, review.snapshot);
+    const values = editMode ? new FormData(form) : null;
+    const draft = comparison(item, review.snapshot, values);
+    if (item.section === "savings" && (!data.flowConflict(item) || data.postsMonthly(draft.base))) {
+      for (const field of draft.fields) {
+        const node = form.querySelector(`[data-import-local-value="${field.key}"]`);
+        if (node) node.textContent = field.local == null || field.local === "" ? "未填写" : field.local;
+        const pick = form.querySelector(`[data-import-field="${field.key}"][data-source="local"]`);
+        if (pick) pick.hidden = field.local == null;
+      }
+    }
     try {
-      const next = data.candidate(item, draft, editMode ? new FormData(form) : null);
-      if (item.section === "collection") label.textContent = `合并后累计实付 ¥${(scope.MiniInvestment.paidCents(next) / 100).toLocaleString("zh-CN")}`;
-      else if (item.section === "savings" && item.kind !== "flow") {
-        const amount = scope.MiniProgramData.savingsActualDelta(draft.local?.confirmed === "已确认" ? draft.local.actual : null, next.confirmed ? next.actual : null);
+      const next = data.candidate(item, draft, values);
+      if (item.section === "collection") {
+        const payments = new Map(next.payments.map(payment => [payment.id, payment]));
+        for (const node of form.querySelectorAll("[data-import-payment-preview]")) {
+          const payment = payments.get(node.dataset.importPaymentPreview);
+          node.textContent = payment ? `保存后 ${payment.date} · ¥${payment.amount}` : "不写入这笔付款";
+        }
+        label.textContent = `合并后累计实付 ¥${(scope.MiniInvestment.paidCents(next) / 100).toLocaleString("zh-CN")}`;
+      }
+      else if (item.kind === "flow-correction" && draft.local) {
+        const delta = scope.MiniProgramData.savingsActualDelta(draft.local.amount, next.amount);
+        scope.MiniProgramData.validateSavingsChange(review.snapshot.savings.currentBalance, delta);
+        label.textContent = `本机差额 ${delta < 0 ? "-" : "+"}¥${Math.abs(delta).toLocaleString("zh-CN")}`;
+      } else if (item.section === "savings" && data.flowConflict(item) && data.postsMonthly(next)) {
+        scope.MiniProgramData.validateSavingsChange(review.snapshot.savings.currentBalance, next.amount);
+        label.textContent = `本机入账 ${next.amount < 0 ? "-" : "+"}¥${Math.abs(next.amount).toLocaleString("zh-CN")}`;
+      } else if (item.section === "savings" && !data.flowConflict(item)) {
+        const target = review.snapshot.savings.months[next.month];
+        const amount = scope.MiniProgramData.savingsMonthDelta(review.snapshot.savings, next.month, next);
+        scope.MiniProgramData.validateSavingsChange(review.snapshot.savings.currentBalance, amount);
         label.textContent = `本机入账 ${amount < 0 ? "-" : "+"}¥${Math.abs(amount).toLocaleString("zh-CN")}`;
+        if (next.month !== item.key) label.textContent += target
+          ? ` · 更新 ${next.month}，原实际储蓄 ${target.actual == null ? "未填写" : `¥${target.actual.toLocaleString("zh-CN")}`}`
+          : ` · 新增 ${next.month}`;
       } else label.textContent = `合并后金额 ¥${next.amount.toLocaleString("zh-CN")}`;
-    } catch (error) { label.textContent = error.message; }
+    } catch (error) {
+      for (const node of form.querySelectorAll("[data-import-payment-preview]")) node.textContent = "";
+      label.textContent = error.message;
+    }
   }
 
   scope.MiniImportUI = { start, loadIndex, bind, profileLinks, resultView, conflictsView, goToResult };

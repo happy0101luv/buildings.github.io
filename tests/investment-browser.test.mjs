@@ -77,6 +77,776 @@ async function beginImport(page, archive, confirmation = "accept") {
   const buffer = Buffer.isBuffer(archive) ? archive : Buffer.from(JSON.stringify(archive));
   await page.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer });
 }
+const confirmedMonth = (salary, actual) => ({ salary, actual, confirmed: true, confirmedAt: `${baseDate}T02:00:00Z` });
+
+async function openImportConflict(page, name) {
+  await page.locator("[data-import-review]").and(page.getByRole("button", { name, exact: true })).click();
+  await expect(page.locator("#pageTitle")).toHaveText("冲突校验");
+  await expect(page.locator("#importPage h2")).toHaveText(name);
+}
+
+async function openConflictEditor(page, name) {
+  await openImportConflict(page, name);
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+}
+
+async function saveImportConflict(page) {
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+}
+
+test("a detailed deposit replaces the same historical deposit and ambiguous overlap waits for review", async t => {
+  const aggregate = (id, amount) => ({
+    id, name: id === "proven-deposit" ? "同一笔定金" : "待核对定金", category: "其他", status: "预定中",
+    date: baseDate, purchaseDate: baseDate, pricePending: true, paid: amount, updatedAt: `${baseDate}T03:09:00Z`,
+  });
+  const detailed = (id) => ({ ...aggregate(id, 100), updatedAt: `${baseDate}T03:01:00Z`, paymentLedgerVersion: 1, legacyPaid: 0,
+    payments: [{ id: `initial-${id}`, type: "deposit", amount: 100, date: baseDate }] });
+  const page = await pageFor(t, { [key]: JSON.stringify([aggregate("proven-deposit", 100), aggregate("ambiguous-deposit", 80)]) }, 390, false);
+  await beginImport(page, { version: 5, records: [detailed("proven-deposit"), detailed("ambiguous-deposit")] });
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  const rows = await stored(page);
+  assert.equal(rows.find(row => row.id === "proven-deposit").paid, 100);
+  assert.equal(rows.find(row => row.id === "proven-deposit").legacyPaid, 0);
+  assert.equal(rows.find(row => row.id === "ambiguous-deposit").paid, 80);
+  await openImportConflict(page, "待核对定金");
+  await expect(page.locator("#importPage")).toContainText("可能重叠");
+  await expect(page.getByRole("button", { name: "直接合并" })).toBeDisabled();
+});
+
+test("reapplying the same file after restoring a backup replenishes the existing partial batch", async t => {
+  const expense = { id: "rollback-expense", name: "回退时待处理", category: "食", date: baseDate, amount: 10 };
+  const page = await pageFor(t, { [lifeKey]: JSON.stringify([expense]) }, 390, false);
+  const archive = { version: 5, records: [
+    { id: "rollback-safe", name: "可以补回的藏品", category: "其他", status: "已入库", price: 15, date: baseDate },
+  ], lifeRecords: [{ ...expense, amount: 30 }] };
+  await beginImport(page, archive);
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  const oldResult = page.url();
+  await page.locator('#tabbar [data-route="profile"]').click();
+  page.once("dialog", dialog => dialog.accept());
+  await page.locator("#restorePrevious").click();
+  await expect(page.locator("#toast")).toContainText("已恢复上版");
+  assert.equal((await stored(page)).length, 0);
+  await page.getByRole("button", { name: /上次导入结果.*待重新校验/ }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入结果待重新校验");
+  await expect(page.locator("[data-import-review]")).toHaveCount(0);
+  await page.goto(oldResult.replace("#/import-result", "#/import-conflicts"));
+  await expect(page.locator("#importPage h2")).toHaveText("导入结果待重新校验");
+  await expect(page.locator("#importConflictForm")).toHaveCount(0);
+  await beginImport(page, archive);
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  await expect(page).toHaveURL(oldResult);
+  assert.equal((await stored(page))[0].id, "rollback-safe");
+  const entries = await page.evaluate(async () => (await operationStore.getState("import-results")).entries);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].pending, 1);
+  await openImportConflict(page, "回退时待处理");
+});
+
+test("opening the same partial backup in another tab syncs saved records without reloading", async t => {
+  const expense = { id: "tab-expense", name: "跨页待核对", category: "食", date: baseDate, amount: 15 };
+  const page = await pageFor(t, { [lifeKey]: JSON.stringify([expense]) }, 390, false);
+  const other = await page.context().newPage();
+  try {
+    await other.clock.setFixedTime(new Date(`${baseDate}T04:00:00Z`));
+    await other.goto(`${origin}/mini%20program/index.html#/profile`);
+    await other.evaluate(() => window.wanwuReady);
+    const archive = { version: 5, records: [
+      { id: "tab-safe", name: "另一个标签页导入的藏品", category: "其他", status: "已入库", price: 10, date: baseDate },
+    ], lifeRecords: [{ ...expense, amount: 35 }] };
+    await beginImport(page, archive);
+    await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+    assert.equal(await other.evaluate(() => state.records.length), 0);
+    await beginImport(other, archive);
+    await expect(other).toHaveURL(page.url());
+    await expect(other.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+    await other.locator('#tabbar [data-route="collection"]').click();
+    await expect(other.getByRole("button", { name: "编辑 另一个标签页导入的藏品" })).toBeVisible();
+    assert.equal(await other.evaluate(() => operationStore.revision), await page.evaluate(() => operationStore.revision));
+  } finally { await other.close(); }
+});
+
+test("moving a savings conflict to a different month previews the actual difference against that month", async t => {
+  const savings = {
+    months: { "2026-11": { ...confirmedMonth(2000, 200), note: "十一月备注" }, "2026-12": { ...confirmedMonth(8000, 500), note: "十二月备注" } },
+    transactions: [{ id: "old-nov", type: "monthly_saving", month: "2026-11", amount: 200 }, { id: "old-dec", type: "monthly_saving", month: "2026-12", amount: 500 }],
+  };
+  const page = await pageFor(t, { [savingsKey]: JSON.stringify(savings) }, 390, false);
+  await beginImport(page, { records: [], savings: { months: { "2026-11": confirmedMonth(1000, 300) } } });
+  await openConflictEditor(page, "2026-11");
+  await page.getByRole("textbox", { name: "月份", exact: true }).fill("2026-12");
+  await expect(page.locator('[data-import-local-value="salary"]')).toHaveText("8000");
+  await expect(page.locator('[data-import-local-value="note"]')).toHaveText("十二月备注");
+  await page.locator('[data-import-field="salary"][data-source="local"]').click();
+  await page.locator('[data-import-field="note"][data-source="local"]').click();
+  await expect(page.locator(".import-preview")).toHaveText("本机入账 -¥200 · 更新 2026-12，原实际储蓄 ¥500");
+  await saveImportConflict(page);
+  const saved = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(saved.currentBalance, 500);
+  assert.equal(saved.months["2026-11"].actual, 200);
+  assert.equal(saved.months["2026-12"].actual, 300);
+  assert.equal(saved.months["2026-12"].salary, 8000);
+  assert.equal(saved.months["2026-12"].note, "十二月备注");
+});
+
+test("a confirmed month with a missing or mismatched ledger waits for explicit review", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await beginImport(page, { version: 5, records: [], savings: { months: {
+    "2026-11": confirmedMonth(2300, 300), "2026-12": confirmedMonth(2300, 150),
+  }, transactions: [{ id: "wrong-dec", type: "monthly_saving", month: "2026-12", amount: 100 }] } });
+  await expect(page.locator("#importPage")).toContainText("缺少对应流水");
+  await expect(page.locator("#importPage")).toContainText("月度金额与备份流水不一致");
+  assert.deepEqual(await page.evaluate(() => state.savings.months), {});
+  assert.equal(await page.evaluate(() => state.savings.currentBalance), 0);
+  await openConflictEditor(page, "2026-11");
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("2026-12");
+  assert.equal(await page.evaluate(() => state.savings.currentBalance), 300);
+  await page.getByRole("button", { name: "丢弃这条导入" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  assert.deepEqual(await page.evaluate(() => state.savings.transactions.map(row => row.amount)), [300]);
+});
+
+test("import details preserve original category aliases and list covers and labels added during review", async t => {
+  const page = await pageFor(t, { [key]: JSON.stringify([{ id: "category-baseline", name: "本机藏品", category: "Gundam", status: "已入库", price: 5, date: baseDate }]) }, 390, false);
+  await beginImport(page, { version: 5, records: [
+    { id: "alias-row", name: "别名藏品", category: "gundam", status: "已入库", price: 20, date: baseDate },
+    { id: "new-cover-review", name: "修正后保存封面", category: "冲突产生的分类", status: "已入库", price: -10, date: baseDate, imageUrl: testImage },
+  ], collectionCategories: ["Gundam", "gundam"] });
+  const category = page.locator("#import-section-categories");
+  await expect(category).toContainText("gundam");
+  await expect(category).toContainText("归入 Gundam");
+  await openConflictEditor(page, "修正后保存封面");
+  await page.getByRole("textbox", { name: /总价/ }).fill("50");
+  await saveImportConflict(page);
+  await expect(category.getByRole("row", { name: /冲突产生的分类/ })).toContainText("新增");
+  await expect(page.locator("#import-section-images").getByRole("row", { name: /修正后保存封面/ })).toContainText("收藏封面");
+  const rows = await stored(page);
+  assert.equal(rows.find(row => row.id === "alias-row").category, "Gundam");
+  assert.equal(rows.find(row => row.id === "new-cover-review").imageUrl, testImage);
+});
+
+test("a legacy balance reserves an invalid month until review credits it exactly once", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await beginImport(page, { version: 3, records: [], savings: { currentBalance: 1200,
+    months: { "2026-11": confirmedMonth(-1, 200) } } });
+  await expect(page.locator("#importPage")).toContainText("2026-11");
+  await openConflictEditor(page, "2026-11");
+  assert.equal(await page.evaluate(() => state.savings.currentBalance), 1000);
+  await page.getByRole("textbox", { name: "工资", exact: true }).fill("2000");
+  await expect(page.locator(".import-preview")).toContainText("+¥200");
+  await saveImportConflict(page);
+  const saved = await page.evaluate(() => state.savings);
+  assert.equal(saved.currentBalance, 1200);
+  assert.deepEqual(saved.transactions.map(row => row.amount), [1000, 200]);
+});
+
+test("a salary-only estimate does not prevent importing the opening balance or a recorded monthly amount", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.locator('#tabbar [data-route="savings"]').click();
+  await page.locator("#savingsSalary").fill("1500");
+  await page.locator("#saveSavingsMonth").click();
+  await expect(page.locator("#saveSavingsMonth")).toHaveText("编辑本月记录");
+  assert.equal(await page.evaluate(() => state.savings.transactions.length), 0);
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    months: { "2026-11": confirmedMonth(1500, 100), "2026-12": confirmedMonth(1500, 200) },
+    transactions: [
+      { id: "opening-import", title: "期初存款", type: "opening_balance", amount: 1000 },
+      { id: "saved-nov", type: "monthly_saving", month: "2026-11", amount: 100 },
+      { id: "saved-dec", type: "monthly_saving", month: "2026-12", amount: 200 },
+    ],
+  } });
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(page.locator("#import-section-savings")).toContainText("期初存款");
+  const saved = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(saved.currentBalance, 1300);
+  assert.equal(saved.months["2026-12"].actual, 200);
+  assert.deepEqual(saved.transactions.map(row => row.amount), [1000, 100, 200]);
+});
+
+test("different amounts for the same savings operation hold both versions and the linked month", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const flow = { id: "same-id", operationId: "same-op", type: "monthly_saving", month: "2026-11", title: "十一月入账" };
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    months: { "2026-11": confirmedMonth(2000, 300) },
+    transactions: [{ id: "independent-opening", type: "opening_balance", amount: 1000 }, { ...flow, amount: 100 }, { ...flow, amount: 300 }],
+  } });
+  await openImportConflict(page, "2026-11");
+  await expect(page.getByText("备份中的冲突流水")).toBeVisible();
+  await expect(page.locator("#importPage")).toContainText("十一月入账 · 2026-11 · ¥100");
+  await expect(page.locator("#importPage")).toContainText("十一月入账 · 2026-11 · ¥300");
+  assert.equal(await page.evaluate(() => state.savings.currentBalance), 1000);
+  assert.equal(await page.evaluate(() => Object.hasOwn(state.savings.months, "2026-11")), false);
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+  await expect(page.locator(".import-preview")).toHaveText("本机入账 +¥300");
+  await saveImportConflict(page);
+  assert.equal(await page.evaluate(() => state.savings.currentBalance), 1300);
+});
+
+test("one source savings operation can be applied to only one of its candidate months", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const flow = { id: "linked-deposit", operationId: "linked-op", type: "monthly_saving" };
+  const backup = { version: 5, records: [], operationLogs: [], savings: {
+    months: { "2026-10": confirmedMonth(2000, 200), "2026-11": confirmedMonth(2000, 300) },
+    transactions: [
+      { id: "linked-opening", type: "opening_balance", amount: 1000 },
+      { ...flow, month: "2026-10", amount: 200 },
+      { ...flow, month: "2026-11", amount: 300 },
+    ],
+  } };
+  await beginImport(page, backup);
+  await openImportConflict(page, "2026-10");
+  await expect(page.locator("[data-import-select] option")).toHaveCount(1);
+  await page.locator("[data-import-variant]").selectOption("1");
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+  await expect(page.locator("#importConflictForm [name=month]")).toHaveValue("2026-11");
+  await saveImportConflict(page);
+  const saved = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(saved.currentBalance, 1300);
+  assert.deepEqual(Object.keys(saved.months), ["2026-11"]);
+  assert.ok(saved.transactions[1].importSourceKeys.includes("op:linked-op"));
+  const legacyReceipt = await page.evaluate(flow => {
+    const snapshot = structuredClone(operationStore.snapshot);
+    delete snapshot.savings.transactions[1].importSourceKeys;
+    const pending = { id: "savings:2026-10", section: "savings", key: "2026-10", status: "pending",
+      reason: "同一编号的储蓄流水金额、月份或时间不同，请核对后入账",
+      flowVariants: [{ ...flow, month: "2026-10", amount: 200 }, { ...flow, month: "2026-11", amount: 300 }] };
+    const applied = { id: "savings:2026-11", section: "savings", key: "2026-11", status: "resolved", reason: pending.reason };
+    try {
+      MiniImportData.resolve({ snapshot, receipt: { conflicts: [pending, applied] } }, pending,
+        { month: pending.key, actual: 200, confirmed: true }, false);
+      return "";
+    } catch (error) { return error.message; }
+  }, flow);
+  assert.match(legacyReceipt, /另一版本已处理/);
+
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    months: { "2026-10": confirmedMonth(2000, 200) },
+    transactions: [{ ...flow, month: "2026-10", amount: 200 }],
+  } });
+  await openConflictEditor(page, "2026-10");
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importConflictForm .import-error")).toContainText("同一笔来源流水已入账");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 1300);
+});
+
+test("two independent operations sharing a candidate month remain separately payable", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const first = { id: "overlap-first", operationId: "overlap-op-first", type: "monthly_saving", amount: 100 };
+  const second = { id: "overlap-second", operationId: "overlap-op-second", type: "monthly_saving", amount: 200 };
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    months: { "2026-09": confirmedMonth(2000, 100), "2026-10": confirmedMonth(2000, 300), "2026-11": confirmedMonth(2000, 200) },
+    transactions: [
+      { id: "overlap-opening", type: "opening_balance", amount: 1000 },
+      { ...first, month: "2026-09" }, { ...first, month: "2026-10" },
+      { ...second, month: "2026-10" }, { ...second, month: "2026-11" },
+    ],
+  } });
+  await openImportConflict(page, "2026-09");
+  await expect(page.locator("[data-import-select] option")).toHaveCount(2);
+  await page.locator("[data-import-variant]").selectOption("1");
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+  await expect(page.locator(".import-preview")).toHaveText("本机入账 +¥100");
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("2026-11");
+  await page.locator("[data-import-variant]").selectOption("1");
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+  await expect(page.locator(".import-preview")).toHaveText("本机入账 +¥200");
+  await saveImportConflict(page);
+  const savings = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(savings.currentBalance, 1300);
+  assert.equal(savings.months["2026-10"].actual, 300);
+  assert.deepEqual(savings.transactions.slice(1).map(flow => [flow.operationId, flow.month, flow.amount]),
+    [["overlap-op-first", "2026-10", 100], ["overlap-op-second", "2026-10", 200]]);
+  assert.ok(savings.transactions.slice(1).every(flow => flow.importSourceKeys.length === 2));
+});
+
+test("anonymous savings transactions deduplicate across whitespace and object property order", async t => {
+  const page = await pageFor(t, { [savingsKey]: JSON.stringify({ currentBalance: 1000 }) }, 390, false);
+  const flow = { title: "无编号待核对", type: "manual_increase", amount: 250, createdAt: `${baseDate}T03:00:00Z` };
+  const leading = { records: [], operationLogs: [], version: 5, savings: { months: {}, transactions: [flow] } };
+  await beginImport(page, Buffer.from(JSON.stringify(leading)));
+  await openConflictEditor(page, flow.title);
+  await saveImportConflict(page);
+  const reordered = { version: 5, savings: { transactions: [{ amount: flow.amount, createdAt: flow.createdAt, type: flow.type, title: flow.title }], months: {} },
+    operationLogs: [], records: [] };
+  await beginImport(page, Buffer.from(JSON.stringify(reordered, null, 2)));
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(page.locator("#import-section-savings")).toContainText("本机已有这笔流水");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 1250);
+});
+
+test("same backup keeps stable identities for unnumbered collections and expenses", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const record = { name: "无编号藏品", category: "其他", status: "已入库", quantity: 1, price: 45, paid: 45, date: baseDate };
+  const expense = { name: "无编号支出", category: "食", amount: 36, date: baseDate };
+  const archive = { version: 5, records: [record, record], lifeRecords: [expense, expense], operationLogs: [] };
+  await beginImport(page, archive);
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  const savedIds = await page.evaluate(() => [operationStore.snapshot.records.map(row => row.id), operationStore.snapshot.lifeRecords.map(row => row.id)]);
+  assert.ok(savedIds.every(ids => new Set(ids).size === 2));
+  await beginImport(page, Buffer.from(JSON.stringify(archive, null, 2)));
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  const repeated = await page.evaluate(() => ({
+    ids: [operationStore.snapshot.records.map(row => row.id), operationStore.snapshot.lifeRecords.map(row => row.id)],
+    paid: operationStore.snapshot.records.reduce((sum, row) => sum + MiniInvestment.paidCents(row) / 100, 0),
+    spent: operationStore.snapshot.lifeRecords.reduce((sum, row) => sum + row.amount, 0),
+  }));
+  assert.deepEqual(repeated, { ids: savedIds, paid: 90, spent: 72 });
+});
+
+test("legacy imports keep separate collections with different explicit IDs", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const record = { name: "两次购买同款", category: "其他", status: "已入库", quantity: 1, price: 50, paid: 50, date: baseDate };
+  const archive = { version: 4, operationLogs: [], records: [{ ...record, id: "legacy-first" }, { ...record, id: "legacy-second" }] };
+  for (const backup of [archive, { ...archive, records: [...archive.records].reverse() }]) {
+    await beginImport(page, backup);
+    await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  }
+  const saved = await stored(page);
+  assert.deepEqual(saved.map(row => row.id).sort(), ["legacy-first", "legacy-second"]);
+  assert.equal(saved.reduce((sum, row) => sum + row.paid, 0), 100);
+});
+
+test("older backups ask before restoring explicitly deleted collections", async t => {
+  const record = { id: "deleted-toy", name: "主动删除的藏品", category: "其他", status: "已入库", date: baseDate, price: 50, paid: 50 };
+  const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
+  const archive = await downloadBackup(page);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.getByRole("button", { name: "编辑 主动删除的藏品", exact: true }).click();
+  await page.getByRole("button", { name: "编辑资料" }).click();
+  page.once("dialog", dialog => dialog.accept());
+  await page.locator("#deleteRecord").click();
+  await expect.poll(async () => (await stored(page)).length).toBe(0);
+  await page.reload();
+  await page.evaluate(() => window.wanwuReady);
+  await beginImport(page, archive);
+  await openImportConflict(page, record.name);
+  assert.equal((await stored(page)).length, 0);
+  await page.getByRole("button", { name: "保留删除状态" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  assert.equal((await stored(page)).length, 0);
+  await beginImport(page, archive);
+  await openImportConflict(page, record.name);
+  await page.getByRole("button", { name: "恢复此记录" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  assert.equal((await stored(page))[0].id, record.id);
+  await importArchiveFile(page, archive);
+  assert.equal((await stored(page)).length, 1);
+});
+
+test("expense amount and note edits merge independently across devices and from older journals", async t => {
+  const expense = { id: "split-expense", name: "跨设备支出", category: "食", amount: 100, date: baseDate, note: "",
+    updatedAt: `${baseDate}T03:00:00Z` };
+  const seed = { [lifeKey]: JSON.stringify([expense]) };
+  const a = await pageFor(t, seed, 390, false);
+  const b = await pageFor(t, seed, 390, false, { instant: `${baseDate}T04:10:00Z` });
+  for (const [page, field, value] of [[a, "amount", "150"], [b, "note", "设备 B 改过备注"]]) {
+    await page.locator('#tabbar [data-route="life"]').click();
+    await page.getByRole("button", { name: "查看 跨设备支出" }).click();
+    await page.locator(`#lifeExpenseForm [name="${field}"]`).fill(value);
+    await page.locator("#formSaveButton").click();
+    await expect(page.locator("#toast")).toContainText("支出已更新");
+  }
+  const backupA = await downloadBackup(a), backupB = await downloadBackup(b);
+  const legacy = buffer => {
+    const archive = JSON.parse(buffer);
+    delete archive.lifeRecords[0].fieldUpdatedAt;
+    return archive;
+  };
+  await importArchiveFile(b, backupA);
+  const older = await pageFor(t, null, 390, false);
+  await importArchiveFile(older, Buffer.from(JSON.stringify(legacy(backupB))));
+  await importArchiveFile(older, Buffer.from(JSON.stringify(legacy(backupA))));
+  for (const page of [b, older]) {
+    await page.reload();
+    await page.evaluate(() => window.wanwuReady);
+    const records = await page.evaluate(() => operationStore.snapshot.lifeRecords);
+    assert.equal(records.length, 1);
+    assert.equal(records[0].amount, 150);
+    assert.equal(records[0].note, "设备 B 改过备注");
+  }
+});
+
+test("independent expense amount edits from the same original require an explicit choice", async t => {
+  const expense = { id: "parallel-expense", name: "两端改过金额", category: "食", amount: 100, date: baseDate,
+    updatedAt: `${baseDate}T03:00:00Z` };
+  const seed = { [lifeKey]: JSON.stringify([expense]) };
+  const a = await pageFor(t, seed, 390, false);
+  const b = await pageFor(t, seed, 390, false, { instant: `${baseDate}T04:10:00Z` });
+  for (const [page, amount] of [[a, 150], [b, 120]]) {
+    assert.equal(await page.evaluate(async amount => {
+      state.lifeRecords[0].amount = amount;
+      return saveLifeRecords();
+    }, amount), true);
+  }
+  const archive = await downloadBackup(a);
+  await beginImport(b, archive);
+  await openConflictEditor(b, expense.name);
+  assert.equal(await b.evaluate(() => operationStore.snapshot.lifeRecords[0].amount), 120);
+  const row = b.getByRole("row", { name: /^支出金额/ });
+  await expect(row).toContainText("120");
+  await expect(row).toContainText("150");
+  await row.getByRole("button", { name: "用备份" }).click();
+  await saveImportConflict(b);
+  assert.equal(await b.evaluate(() => operationStore.snapshot.lifeRecords[0].amount), 150);
+  await importArchiveFile(b, archive);
+});
+
+test("collection note conflicts with equal or missing edit times show both values before saving", async t => {
+  for (const updatedAt of [`${baseDate}T03:00:00Z`, undefined]) {
+    const record = { id: "same-time-toy", name: "同时间修改的藏品", category: "其他", status: "已入库", date: baseDate, price: 50, paid: 50,
+      updatedAt, note: "本机的备注" };
+    const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
+    const archive = { version: 5, records: [{ ...record, note: "备份的备注" }], operationLogs: [] };
+    await beginImport(page, archive);
+    await openConflictEditor(page, record.name);
+    assert.equal((await stored(page))[0].note, "本机的备注");
+    const note = page.getByRole("row", { name: /^备注/ });
+    await expect(note).toContainText("本机的备注");
+    await expect(note).toContainText("备份的备注");
+    await note.getByRole("button", { name: "用备份" }).click();
+    await saveImportConflict(page);
+    assert.equal((await stored(page))[0].note, "备份的备注");
+    await importArchiveFile(page, Buffer.from(JSON.stringify(archive)));
+    assert.equal((await stored(page))[0].note, "备份的备注");
+  }
+});
+
+test("same-ID savings correction keeps the original and credits only the reviewed difference", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const transfer = { id: "bank-entry", operationId: "bank-operation", title: "储蓄流水金额核对", type: "manual_increase" };
+  const original = { version: 5, records: [], operationLogs: [], savings: { months: {}, transactions: [
+    { id: "correction-opening", type: "opening_balance", amount: 1000 }, { ...transfer, amount: 150 },
+  ] } };
+  const corrected = { version: 5, records: [], operationLogs: [], savings: { months: {}, transactions: [{ ...transfer, amount: 200 }] } };
+  await beginImport(page, original);
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await beginImport(page, corrected);
+  await expect(page.locator("#importPage")).toContainText("本机金额为 ¥150，备份金额为 ¥200");
+  await openConflictEditor(page, transfer.title);
+  await expect(page.locator(".import-preview")).toHaveText("本机差额 +¥50");
+  await saveImportConflict(page);
+  await page.reload();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  for (const archive of [corrected, original]) {
+    await beginImport(page, archive);
+    await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  }
+  const ledger = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(ledger.currentBalance, 1200);
+  assert.equal(ledger.transactions[1].id, transfer.id);
+  assert.equal(ledger.transactions[1].amount, 150);
+  assert.equal(ledger.transactions[2].correctionFor, transfer.id);
+  assert.equal(ledger.transactions[2].amount, 50);
+  assert.equal(ledger.transactions.length, 3);
+});
+
+test("correcting a monthly flow also updates its confirmed monthly total by the difference", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const month = "2026-12";
+  const flow = { id: "monthly-correction-root", title: "月度流水金额核对", type: "monthly_saving", month };
+  const archive = amount => ({ version: 5, records: [], operationLogs: [], savings: {
+    months: { [month]: confirmedMonth(2000, amount) }, transactions: [{ ...flow, amount }],
+  } });
+  await beginImport(page, archive(150));
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await beginImport(page, archive(200));
+  await openConflictEditor(page, flow.title);
+  await expect(page.locator(".import-preview")).toHaveText("本机差额 +¥50");
+  await saveImportConflict(page);
+  const savings = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(savings.currentBalance, 200);
+  assert.equal(savings.months[month].actual, 200);
+  assert.deepEqual(savings.transactions.map(item => [item.amount, item.correctionFor]), [[150, undefined], [50, flow.id]]);
+
+  const backup = await downloadBackup(page);
+  const other = await pageFor(t, null, 390, false);
+  await importArchiveFile(other, Buffer.from(JSON.stringify(archive(150))));
+  await beginImport(other, backup);
+  await openConflictEditor(other, "修正月度流水金额核对");
+  await expect(other.locator(".import-preview")).toHaveText("本机入账 +¥50");
+  await saveImportConflict(other);
+  await importArchiveFile(other, backup);
+  const imported = await other.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(imported.currentBalance, 200);
+  assert.deepEqual(imported.transactions.map(item => [item.id, item.amount, item.correctionFor]),
+    savings.transactions.map(item => [item.id, item.amount, item.correctionFor]));
+});
+
+test("parallel corrections of the same savings flow reconcile to one final amount", async t => {
+  const entry = { id: "parallel-root", type: "manual_increase", title: "同一笔并行更正", amount: 150 };
+  const original = { version: 5, records: [], operationLogs: [], savings: { months: {}, transactions: [
+    { id: "parallel-opening", type: "opening_balance", amount: 1000 }, entry,
+  ] } };
+  const a = await pageFor(t, null, 390, false);
+  const b = await pageFor(t, null, 390, false);
+  for (const [device, amount] of [[a, 200], [b, 180]]) {
+    await importArchiveFile(device, Buffer.from(JSON.stringify(original)));
+    await beginImport(device, { ...original, savings: { months: {}, transactions: [{ ...entry, amount }] } });
+    await openConflictEditor(device, entry.title);
+    await saveImportConflict(device);
+  }
+  const backupA = await downloadBackup(a);
+  await beginImport(b, backupA);
+  await openConflictEditor(b, "修正同一笔并行更正");
+  await expect(b.locator("#importPage")).toContainText("本机为 ¥180，备份为 ¥200");
+  await expect(b.locator(".import-preview")).toHaveText("本机差额 +¥20");
+  assert.equal(await b.evaluate(() => state.savings.currentBalance), 1180);
+  await saveImportConflict(b);
+  await importArchiveFile(b, backupA);
+  assert.deepEqual(await b.evaluate(() => [
+    state.savings.currentBalance, ...state.savings.transactions.filter(item => item.correctionFor === "parallel-root").map(item => item.amount),
+  ]), [1200, 30, 20]);
+  await importArchiveFile(a, await downloadBackup(b));
+  assert.equal(await a.evaluate(() => state.savings.currentBalance), 1200);
+});
+
+test("a correction is held if its original flow failed validation in the same backup", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    months: {}, transactions: [
+      { id: "wrong-root", title: "类型错误的原流水", type: "manual_increse", amount: 150 },
+      { id: "linked-difference", correctionFor: "wrong-root", title: "缺原流水的差额", type: "manual_increase", amount: 50 },
+    ],
+  } });
+  await expect(page.locator("#importPage h2")).toHaveText("有待处理的冲突");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 0);
+  await openConflictEditor(page, "缺原流水的差额");
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importConflictForm .import-error")).toContainText("缺少对应的原流水");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 0);
+});
+
+test("manual savings with the wrong arithmetic sign waits for a corrected amount", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    months: {}, transactions: [
+      { id: "sign-opening", type: "opening_balance", amount: 1000 },
+      { id: "wrong-debit", title: "归类为手动减少", type: "manual_decrease", amount: 150 },
+    ],
+  } });
+  await openConflictEditor(page, "归类为手动减少");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 1000);
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importConflictForm .import-error")).toContainText("必须为负数");
+  await page.locator("#importConflictForm [name=amount]").fill("-150");
+  await saveImportConflict(page);
+  const savings = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(savings.currentBalance, 850);
+  assert.equal(savings.transactions[1].type, "manual_decrease");
+});
+
+test("monthly flows need a valid month before either can affect the balance", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    months: {}, transactions: [
+      { id: "wrong-month", title: "月份无效", type: "monthly_saving", month: "2026-13", amount: 200 },
+      { id: "missing-month", title: "月份缺失", type: "monthly_adjustment", amount: 250 },
+    ],
+  } });
+  await openConflictEditor(page, "月份无效");
+  await expect(page.locator("[data-import-select] option")).toHaveCount(2);
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 0);
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importConflictForm .import-error")).toContainText("缺少有效月份");
+  await page.locator("#importConflictForm [name=month]").fill("2026-12");
+  await page.locator("#importConflictForm [name=salary]").fill("2000");
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("月份缺失");
+  const savings = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(savings.currentBalance, 200);
+  assert.equal(savings.months["2026-12"].actual, 200);
+  assert.equal(savings.transactions.length, 1);
+});
+
+test("a nonzero backup balance with an empty ledger is held for review", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    currentBalance: 850, months: {}, transactions: [],
+  } });
+  await expect(page.locator("#importPage h2")).toHaveText("有待处理的冲突");
+  await expect(page.locator("#importPage")).toContainText("汇总余额 ¥850 与可识别流水合计 ¥0 不一致");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 0);
+});
+
+test("a posted but unconfirmed backup month waits for one explicit credit", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const backup = { version: 5, records: [], operationLogs: [], savings: {
+    currentBalance: 300,
+    months: { "2026-12": { salary: 2000, actual: 200, confirmed: false } },
+    transactions: [
+      { id: "separate-opening", type: "opening_balance", amount: 100 },
+      { id: "unconfirmed-credit", type: "monthly_saving", month: "2026-12", amount: 200 },
+    ],
+  } };
+  await beginImport(page, backup);
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  await expect(page.locator("#importPage")).toContainText("月份尚未确认或缺少月度记录，但已有对应流水");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 100);
+  await openConflictEditor(page, "2026-12");
+  await page.getByRole("button", { name: "保存并合并" }).click();
+  await expect(page.locator("#importConflictForm .import-error")).toContainText("将月份设为已确认");
+  await page.locator("#importConflictForm select[name=confirmed]").selectOption("已确认");
+  await expect(page.locator(".import-preview")).toHaveText("本机入账 +¥200");
+  await saveImportConflict(page);
+  await beginImport(page, backup);
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  const savings = await page.evaluate(() => operationStore.snapshot.savings);
+  assert.equal(savings.currentBalance, 300);
+  assert.equal(savings.months["2026-12"].confirmed, true);
+  assert.deepEqual(savings.transactions.map(flow => flow.amount), [100, 200]);
+});
+
+test("confirming an old already-posted month uses only the delta and logs no extra credit", async t => {
+  const page = await pageFor(t, { [savingsKey]: JSON.stringify({
+    months: { "2026-12": { salary: 2000, actual: null, confirmed: false } },
+    transactions: [{ id: "old-already-posted", type: "monthly_saving", month: "2026-12", amount: 200 }],
+  }) }, 390, false);
+  await page.locator('#tabbar [data-route="savings"]').click();
+  await expect(page.locator("#savingsActual")).toHaveValue("200");
+  await expect(page.locator("#savingsChangeHint")).toContainText("当前存款不会变化");
+  await page.locator("#saveSavingsMonth").click();
+  await expect(page.locator("#saveSavingsMonth")).toHaveText("编辑本月记录");
+  const archive = await page.evaluate(() => operationStore.archive());
+  assert.equal(archive.snapshot.savings.currentBalance, 200);
+  assert.equal(archive.snapshot.savings.transactions.length, 1);
+  assert.equal(archive.operationLogs.find(log => log.title === "确认月度储蓄").amountCents, null);
+
+  await page.locator("#saveSavingsMonth").click();
+  await page.locator("#confirmSavingsEdit").click();
+  await page.locator("#savingsActual").fill("250");
+  await expect(page.locator("#savingsChangeHint")).toContainText("¥50");
+  await page.locator("#saveSavingsMonth").click();
+  await expect(page.locator("#saveSavingsMonth")).toHaveText("编辑本月记录");
+  assert.deepEqual(await page.evaluate(() => operationStore.snapshot.savings.transactions.map(flow => flow.amount)), [200, 50]);
+});
+
+test("an explicit unknown savings flow type is held without credit while clean flows still import", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const unknown = { id: "unknown-flow", title: "待核对储蓄流水", type: "monthyl_saving", amount: 150 };
+  const opening = { id: "known-opening", type: "opening_balance", amount: 200 };
+  await beginImport(page, { version: 5, records: [], operationLogs: [], savings: {
+    currentBalance: 350, months: {}, transactions: [opening, unknown],
+  } });
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  await openImportConflict(page, unknown.title);
+  await expect(page.locator("#importPage")).toContainText("monthyl_saving");
+  await expect(page.getByRole("button", { name: "编辑后合并" })).toHaveCount(0);
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 200);
+  const pending = await page.evaluate(async () => {
+    const id = new URLSearchParams(location.hash.split("?")[1]).get("id");
+    return (await operationStore.readImportSession(id)).receipt.conflicts[0].incoming;
+  });
+  assert.deepEqual(pending, unknown);
+});
+
+test("an independent backup savings flow can be reviewed without replacing the local ledger", async t => {
+  const page = await pageFor(t, { [savingsKey]: JSON.stringify({ currentBalance: 1000 }) }, 390, false);
+  const backup = { version: 5, records: [], operationLogs: [], savings: {
+    months: {}, transactions: [{ id: "independent-remote", title: "备份单独入账", type: "manual_increase", amount: 250 }],
+  } };
+  await beginImport(page, backup);
+  await expect(page.locator("#importPage h2")).toHaveText("有待处理的冲突");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 1000);
+  await openConflictEditor(page, "备份单独入账");
+  await saveImportConflict(page);
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 1250);
+  await beginImport(page, backup);
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(page.locator("#import-section-savings")).toContainText("本机已有这笔流水");
+  assert.equal(await page.evaluate(() => operationStore.snapshot.savings.currentBalance), 1250);
+});
+
+test("conflict review saves the cover from the selected backup variant", async t => {
+  const record = {
+    id: "cover-variant", name: "封面版本核对", category: "其他", status: "已入库",
+    date: baseDate, purchaseDate: baseDate, price: 20, paid: 20, imageUrl: "", note: "本机",
+  };
+  const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
+  await beginImport(page, { version: 5, operationLogs: [], records: [
+    { ...record, note: "第一版" }, { ...record, note: "第二版", imageUrl: testImage },
+  ] });
+  await openImportConflict(page, record.name);
+  await page.locator("[data-import-variant]").selectOption("1");
+  await expect(page.locator(".import-cover-preview").first()).toHaveAttribute("src", testImage);
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+  await page.getByLabel("封面来源").selectOption("incoming");
+  await saveImportConflict(page);
+  assert.equal((await stored(page)).find(row => row.id === record.id).imageUrl, testImage);
+});
+
+test("an unreadable category is held while independent records are saved", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await beginImport(page, { version: 5, records: [
+    { id: "independent-record", name: "可正常导入的藏品", category: "其他", status: "已入库", price: 15, date: baseDate },
+  ], lifeRecords: { malformed: [] } });
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  await expect(page.locator("#import-section-collection")).toContainText("可正常导入的藏品");
+  await openImportConflict(page, "生活记账");
+  await expect(page.locator("#importPage")).toContainText("该分类的备份列表无法读取");
+  await page.getByRole("button", { name: "丢弃这条导入" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  assert.equal(await page.evaluate(() => state.records[0].id), "independent-record");
+  await beginImport(page, { collectionCategories: { malformed: [] }, lifeRecords: [
+    { id: "independent-expense", name: "正常支出", category: "食", date: baseDate, amount: 22 },
+  ] });
+  await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
+  await expect(page.locator("#import-section-life")).toContainText("正常支出");
+  await openImportConflict(page, "分类标签");
+});
+
+test("duplicate records retain each version and conflict edits survive returning and refreshing", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const row = { id: "duplicate-received", name: "第一版支出", category: "食", date: baseDate, amount: 20 };
+  await beginImport(page, { lifeRecords: [row, { ...row, name: "第二版支出", amount: 40 }] });
+  await openImportConflict(page, row.name);
+  const source = page.getByRole("combobox", { name: "备份记录版本" });
+  await expect(source.locator("option")).toHaveCount(2);
+  await expect(source).toContainText("第一版支出");
+  await expect(source).toContainText("第二版支出");
+  await source.selectOption("1");
+  await page.getByRole("button", { name: "编辑后合并" }).click();
+  await expect(page.getByRole("textbox", { name: "支出金额" })).toHaveValue("40");
+  await page.getByRole("textbox", { name: "支出金额" }).fill("25");
+  await page.getByRole("button", { name: "返回导入结果" }).click();
+  await openImportConflict(page, row.name);
+  await expect(source).toHaveValue("1");
+  await expect(page.getByRole("textbox", { name: "支出金额" })).toHaveValue("25");
+  await page.reload();
+  await page.evaluate(() => window.wanwuReady);
+  await expect(page.getByRole("textbox", { name: "支出金额" })).toHaveValue("25");
+  await saveImportConflict(page);
+  const [saved] = await page.evaluate(() => operationStore.snapshot.lifeRecords);
+  assert.equal(saved.name, "第二版支出");
+  assert.equal(saved.amount, 25);
+});
+
+test("reimporting an identical pending file reopens its batch and older completed results survive a refresh", async t => {
+  const meal = { id: "older-flow", name: "旧批次待处理", category: "食", amount: 10, date: baseDate };
+  const page = await pageFor(t, { [lifeKey]: JSON.stringify([meal]) }, 390, false);
+  const incoming = { lifeRecords: [{ ...meal, amount: 30 }] };
+  await beginImport(page, incoming);
+  await expect(page.locator("#importPage h2")).toHaveText("有待处理的冲突");
+  const older = page.url();
+  await beginImport(page, incoming);
+  await expect(page).toHaveURL(older);
+  await expect(page.locator("#toast")).toContainText("已保留原批次");
+  assert.equal(await page.evaluate(async () => (await operationStore.getState("import-results")).entries.length), 1);
+  await importArchiveFile(page, Buffer.from(JSON.stringify({ records: [
+    { id: "latest", name: "新批次", category: "其他", status: "已入库", price: 20, date: baseDate },
+  ] })));
+  await page.getByRole("button", { name: /backup.json · 1 项待处理/ }).click();
+  await openImportConflict(page, meal.name);
+  await page.getByRole("button", { name: "丢弃这条导入" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(page).toHaveURL(older);
+  await page.reload();
+  await page.evaluate(() => window.wanwuReady);
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(page.locator("#import-section-life")).toContainText("已丢弃（1）");
+});
 async function openFilteredNote(page, kind, code) {
   await page.locator('#tabbar [data-route="investment"]').click();
   await page.locator(`[data-inv-more="${kind}"]`).click();
@@ -112,8 +882,8 @@ test("import results show real reading progress, save independent rows, and resu
     transactions: [{ id: "opening-qa", amount: 1000 }, { id: "previous-november", amount: 200, month: "2026-11", type: "monthly_saving" }] };
   const page = await pageFor(t, { [key]: JSON.stringify([local]), [savingsKey]: JSON.stringify(savings) }, 390, false);
   await page.evaluate(() => {
-    const read = FileReader.prototype.readAsText;
-    FileReader.prototype.readAsText = function (...args) { window.releaseImportRead = () => read.apply(this, args); };
+    const read = FileReader.prototype.readAsArrayBuffer;
+    FileReader.prototype.readAsArrayBuffer = function (...args) { window.releaseImportRead = () => read.apply(this, args); };
   });
   const log = { id: "payment:review-toy:review-payment", module: "collection", type: "payment", entityId: "review-toy", entityName: "冲突沙扎比",
     title: "备份中的补款", amountCents: -1000, businessDate: "2026-12-02", changes: [] };
@@ -141,6 +911,7 @@ test("import results show real reading progress, save independent rows, and resu
   await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
   await page.getByRole("button", { name: "冲突沙扎比", exact: true }).click();
   await expect(page.locator(".import-preview")).toContainText("累计实付 ¥30");
+  await expect(page.getByRole("row", { name: /^定金/ }).locator("td").last()).toHaveText("2026-12-01 · ¥20");
   await page.getByRole("button", { name: "直接合并" }).click();
   await expect(page.locator("#importPage h2")).not.toHaveText("冲突沙扎比");
   assert.equal((await page.evaluate(id => operationStore.get(id), log.id)).amountCents, -1000);
@@ -167,7 +938,7 @@ test("canceling import confirmation or file reading and malformed JSON all prese
   const before = await page.evaluate(() => operationStore.archive());
   await beginImport(page, { records: [] }, "dismiss");
   await expect(page.locator("#backupImportFile")).toBeAttached();
-  await page.evaluate(() => { FileReader.prototype.readAsText = function () {}; });
+  await page.evaluate(() => { FileReader.prototype.readAsArrayBuffer = function () {}; });
   await beginImport(page, { records: [] });
   await page.getByRole("button", { name: "取消导入" }).click();
   await expect(page.locator("#importPage h2")).toHaveText("已取消导入");
@@ -206,6 +977,155 @@ test("a previous pending import stays accessible and review checks the latest lo
     await expect(page.locator("#importPage h2")).toHaveText("导入完成");
     assert.equal(await page.evaluate(() => operationStore.snapshot.lifeRecords[0].amount), 25);
   } finally { await parallel.close(); }
+});
+
+test("resumed expense drafts preserve untouched local edits and stop when a touched value changed", async t => {
+  const expense = { id: "resume-expense", name: "恢复导入草稿", category: "食", amount: 100, date: baseDate, note: "" };
+  for (const changes of [{ note: "本机新备注" }, { amount: 115 }]) {
+    const page = await pageFor(t, { [lifeKey]: JSON.stringify([expense]) }, 390, false);
+    await beginImport(page, { lifeRecords: [{ ...expense, amount: 120 }] });
+    await openConflictEditor(page, expense.name);
+    await page.getByRole("textbox", { name: "支出金额" }).fill("125");
+    await page.getByRole("button", { name: "返回导入结果" }).click();
+    await page.clock.setFixedTime(new Date(`${baseDate}T04:10:00Z`));
+    assert.equal(await page.evaluate(async changes => {
+      Object.assign(state.lifeRecords[0], changes);
+      return saveLifeRecords();
+    }, changes), true);
+    await openImportConflict(page, expense.name);
+    const amount = page.getByRole("textbox", { name: "支出金额" });
+    if (changes.note) {
+      await expect(amount).toHaveValue("125");
+      await expect(page.getByRole("textbox", { name: "备注" })).toHaveValue(changes.note);
+      await saveImportConflict(page);
+      assert.deepEqual(await page.evaluate(() => [state.lifeRecords[0].amount, state.lifeRecords[0].note]), [125, changes.note]);
+    } else {
+      await expect(amount).toHaveValue("115");
+      await expect(page.locator(".import-error")).toContainText("支出金额的草稿需要重新核对");
+      await expect(page.getByRole("button", { name: "保存并合并" })).toBeDisabled();
+      await page.getByRole("button", { name: "已核对最新值" }).click();
+      await saveImportConflict(page);
+      assert.equal(await page.evaluate(() => state.lifeRecords[0].amount), 115);
+    }
+  }
+});
+
+test("preorder plan edits survive a newer note and concurrent due-date changes require review", async t => {
+  const record = { id: "plan-merge", name: "预计补款核对", category: "其他", status: "预定中", date: baseDate, price: 100, paid: 20,
+    expectedMode: "date", expectedDate: "2026-12-15", dueDate: "2026-12-15", arrivalQuarter: "2027-Q1", updatedAt: `${baseDate}T03:00:00Z` };
+  const seed = { [key]: JSON.stringify([record]) };
+  const a = await pageFor(t, seed, 390, false);
+  const b = await pageFor(t, seed, 390, false, { instant: `${baseDate}T04:10:00Z` });
+  const c = await pageFor(t, seed, 390, false, { instant: `${baseDate}T04:20:00Z` });
+  for (const [page, changes] of [
+    [a, { dueDate: "2026-12-22", expectedDate: "2026-12-22" }],
+    [b, { note: "保留新备注" }],
+    [c, { dueDate: "2026-12-29", expectedDate: "2026-12-29" }],
+  ]) {
+    assert.equal(await page.evaluate(async changes => {
+      Object.assign(state.records[0], changes, { updatedAt: new Date().toISOString() });
+      return saveRecords("修改收藏资料");
+    }, changes), true);
+  }
+  const backup = await downloadBackup(a);
+  const legacy = JSON.parse(backup);
+  delete legacy.records[0].fieldUpdatedAt.paymentPlan;
+  delete legacy.records[0].fieldUpdatedAt.arrivalPlan;
+  await importArchiveFile(b, Buffer.from(JSON.stringify(legacy)));
+  const [merged] = await stored(b);
+  assert.deepEqual([merged.dueDate, merged.expectedDate, merged.arrivalQuarter, merged.note], ["2026-12-22", "2026-12-22", "2027-Q1", "保留新备注"]);
+  await beginImport(c, backup);
+  await openConflictEditor(c, record.name);
+  const row = c.getByRole("row", { name: /^预计补款/ });
+  await expect(row).toContainText("2026.12.29");
+  await expect(row).toContainText("2026.12.22");
+  await row.getByLabel("预计补款来源").selectOption("incoming");
+  await saveImportConflict(c);
+  assert.equal((await stored(c))[0].dueDate, "2026-12-22");
+});
+
+test("a preorder total survives a later note and retains the original payment", async t => {
+  const record = { id: "preorder-total", name: "改总价的预定", series: "测试厂牌", category: "其他", status: "预定中", date: baseDate, price: 100, paid: 20,
+    paymentLedgerVersion: 1, payments: [{ id: "initial-preorder-total", type: "deposit", date: baseDate, amount: 20 }],
+    updatedAt: `${baseDate}T03:00:00Z` };
+  const seed = { [key]: JSON.stringify([record]) };
+  const a = await pageFor(t, seed, 390, false);
+  const b = await pageFor(t, seed, 390, false, { instant: `${baseDate}T04:10:00Z` });
+  for (const [page, field, value] of [[a, "price", "120"], [b, "note", "较晚编辑的备注"]]) {
+    await page.locator('#tabbar [data-route="collection"]').click();
+    await page.getByRole("button", { name: "编辑 改总价的预定", exact: true }).click();
+    await page.getByRole("button", { name: "编辑资料" }).click();
+    await page.locator(`#collectionForm [name="${field}"]`).fill(value);
+    await page.locator("#formSaveButton").click();
+    await expect(page.locator("#toast")).toContainText("收藏已更新");
+  }
+  const archive = JSON.parse(await downloadBackup(a));
+  delete archive.records[0].fieldUpdatedAt.preorderPrice;
+  await importArchiveFile(b, Buffer.from(JSON.stringify(archive)));
+  assert.deepEqual(await b.evaluate(() => {
+    const [row] = state.records;
+    return [row.price, row.note, row.payments[0].id, MiniInvestment.paidCents(row), MiniInvestment.dueCents(row)];
+  }), [120, "较晚编辑的备注", "initial-preorder-total", 2000, 10000]);
+});
+
+test("an older pending conflict requires a separate restore decision after a local deletion", async t => {
+  const record = { id: "deleted-during-review", name: "待核对时已删除", category: "其他", status: "已入库", date: baseDate, price: 50, paid: 50, note: "本机备注" };
+  const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
+  const archive = { version: 5, operationLogs: [], records: [{ ...record, note: "备份备注" }] };
+  await beginImport(page, archive);
+  await expect(page.locator("#importPage h2")).toHaveText("有待处理的冲突");
+  const result = page.url();
+  assert.equal(await page.evaluate(async () => {
+    state.records = [];
+    return saveRecords("删除收藏");
+  }), true);
+  await page.goto(result);
+  await openImportConflict(page, record.name);
+  await expect(page.locator("#importPage")).toContainText("本机已删除这条记录，请确认是否从备份恢复");
+  await expect(page.getByRole("button", { name: "直接合并" })).toHaveCount(0);
+  assert.equal((await stored(page)).length, 0);
+  await page.getByRole("button", { name: "编辑后恢复" }).click();
+  await expect(page.getByRole("button", { name: "保存并恢复" })).toBeVisible();
+  await page.getByRole("button", { name: "保留删除状态" }).click();
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  assert.equal((await stored(page)).length, 0);
+});
+
+test("backup deletions wait for confirmation and keep decisions local across repeated imports", async t => {
+  const record = { id: "remote-delete", name: "备份删除的藏品", category: "其他", status: "已入库", date: baseDate, price: 50, paid: 50 };
+  const expense = { id: "remote-expense-delete", name: "备份删除的支出", category: "食", amount: 15, date: baseDate };
+  const seed = { [key]: JSON.stringify([record]), [lifeKey]: JSON.stringify([expense]) };
+  const a = await pageFor(t, seed, 390, false);
+  assert.equal(await a.evaluate(async () => {
+    state.records = [];
+    if (!await saveRecords("删除收藏")) return false;
+    state.lifeRecords = [];
+    return saveLifeRecords("删除生活支出");
+  }), true);
+  const archive = await downloadBackup(a);
+  const b = await pageFor(t, seed, 390, false);
+  const counts = () => b.evaluate(() => [state.records.length, state.lifeRecords.length]);
+  await beginImport(b, archive);
+  await openImportConflict(b, record.name);
+  assert.deepEqual(await counts(), [1, 1]);
+  await expect(b.locator("#importPage")).toContainText("备份删除时间");
+  await expect(b.locator("#importPage")).toContainText("2026/12/3");
+  await b.getByRole("button", { name: "保留本机记录" }).click();
+  await expect(b.locator("#importPage h2")).toHaveText(expense.name);
+  await b.reload();
+  await expect(b.locator("#importPage h2")).toHaveText(expense.name);
+  await b.getByRole("button", { name: "确认删除本机记录" }).click();
+  await expect(b.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(b.locator("#import-section-life")).toContainText("已确认按备份删除本机记录");
+  assert.deepEqual(await counts(), [1, 0]);
+  await importArchiveFile(b, archive);
+  assert.deepEqual(await counts(), [1, 0]);
+  const [saved, local] = await b.evaluate(async () => {
+    const archive = await operationStore.archive({});
+    return [archive.importDeletionDecisions, archive.operationLogs];
+  });
+  assert.deepEqual(saved.map(item => item.choice).sort(), ["delete", "keep"]);
+  assert.equal(local.filter(event => event.type === "delete" && event.entityId === expense.id).length, 2);
 });
 
 test("restoring recent versions repeatedly preserves older snapshots and lets the user select one", async t => {
@@ -643,7 +1563,7 @@ test("after importing a monthly saving, the source balance is labeled separately
   const page = await pageFor(t, { [savingsKey]: JSON.stringify({ currentBalance: 1000 }) }, 390, false);
   const backup = { version: 5, records: [], operationLogs: [], savings: {
     months: { "2026-12": { salary: 3000, actual: 100, confirmed: true, confirmedAt: `${baseDate}T03:00:00Z` } },
-    transactions: [{ id: "other-opening", amount: 500 }, { id: "other-month", amount: 100 }],
+    transactions: [{ id: "other-opening", amount: 500 }, { id: "other-month", type: "monthly_saving", month: "2026-12", amount: 100 }],
     logs: [{ id: "other-log", type: "month", month: "2026-12", title: "来源月份已确认", balance: 600, actual: 100 }],
   } };
   await importArchiveFile(page, Buffer.from(JSON.stringify(backup)));

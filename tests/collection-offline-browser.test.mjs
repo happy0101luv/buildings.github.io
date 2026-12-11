@@ -590,6 +590,7 @@ test("removing a recovered cover persists across reload and another full scan", 
   await expect(page.locator("#imagePreview img")).toHaveAttribute("src", image);
   await page.locator("#clearImage").click();
   await page.locator("#formSaveButton").click();
+  await expect(page.locator("#toast")).toContainText("收藏已更新");
   await expect.poll(() => page.evaluate(() => state.records[0].coverRemoved)).toBe(true);
   await page.reload();
   await page.locator('#tabbar [data-route="profile"]').click();

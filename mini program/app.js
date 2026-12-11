@@ -212,7 +212,16 @@ function visibleCollectionCategories() {
   return state.collectionCategories.filter((category) => !category.hidden);
 }
 
-async function saveLifeRecords(reason = '生活支出更新') { return saveBusiness(reason); }
+async function saveLifeRecords(reason = '生活支出更新') {
+  const previous = new Map(operationStore.snapshot.lifeRecords.map(record => [String(record.id), record]));
+  const now = new Date().toISOString();
+  state.lifeRecords = state.lifeRecords.map(record => {
+    const old = previous.get(String(record.id));
+    if (old && MiniOperation.equal(MiniOperation.life(record), MiniOperation.life(old))) return record;
+    return MiniProgramData.trackLifeEdit({ ...record, updatedAt: now }, old);
+  });
+  return saveBusiness(reason);
+}
 async function saveRecords(reason = '资料更新', options) {
   const previous = new Map(operationStore.snapshot.records.map(record => [String(record.id), record]));
   state.records = state.records.map(record => {
@@ -920,6 +929,7 @@ function savingsView() {
   const balance = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
   const locked = Boolean(data.confirmed) && !state.savingsEditing;
   const status = data.confirmed ? (data.actual == null ? "已记录" : "已入账") : "待确认";
+  const visibleActual = data.actual ?? MiniProgramData.savingsMonthPostedAmount(state.savings, state.savingsMonth);
   return `<section class="page savings-page">
     <div class="savings-balance-card">
       <div class="savings-balance-head"><div><p class="eyebrow">CURRENT DEPOSIT</p><h2>当前存款</h2></div><button id="adjustSavingsBalance" type="button"><i data-lucide="pen-line"></i>调整</button></div>
@@ -939,7 +949,7 @@ function savingsView() {
       <div class="savings-expense-row"><div><span>本月生活支出</span><small><i></i>来自「生活」记账</small></div><strong>${savingsMoney(expense)}</strong></div>
       <div class="savings-formula"><span>收入</span><i>−</i><span>支出</span><i>=</i><span>预计储蓄</span></div>
       <div class="savings-estimate"><div><span>预计可储蓄</span><small>随收入和支出自动计算</small></div><strong id="savingsEstimate">${savingsMoney(estimate)}</strong></div>
-      <label class="savings-field"><span>实际储蓄 <small>月底确认后填写</small></span><div><b>¥</b><input id="savingsActual" type="number" step="0.01" inputmode="decimal" value="${escapeHtml(draft?.actual ?? data.actual ?? "")}" placeholder="暂未确认" ${locked ? "readonly" : ""} /></div></label>
+      <label class="savings-field"><span>实际储蓄 <small>月底确认后填写</small></span><div><b>¥</b><input id="savingsActual" type="number" step="0.01" inputmode="decimal" value="${escapeHtml(draft?.actual ?? visibleActual ?? "")}" placeholder="暂未确认" ${locked ? "readonly" : ""} /></div></label>
       <label class="savings-field savings-note"><span>备注 <small>选填</small></span><div><input id="savingsNote" type="text" maxlength="60" value="${escapeHtml(draft?.note ?? data.note ?? "")}" placeholder="例如：本月奖金单独存入" ${locked ? "readonly" : ""} /></div></label>
       <p class="savings-change-hint" id="savingsChangeHint">${locked ? "本月记录已锁定，如需修改请先进入编辑模式。" : "未填写实际储蓄时，只保存测算，不改变当前存款。"}</p>
       <div class="savings-form-actions">${state.savingsEditing ? '<button class="secondary" id="cancelSavingsEdit" type="button">取消编辑</button>' : ""}<button class="primary" id="saveSavingsMonth" type="button">${locked ? "编辑本月记录" : state.savingsEditing ? "保存修改" : "确认本月记录"}</button></div>
@@ -1523,7 +1533,7 @@ function bindSavingsEvents() {
   const estimateElement = content.querySelector("#savingsEstimate");
   const hintElement = content.querySelector("#savingsChangeHint");
   const currentData = savingsMonthData();
-  const previousActual = currentData.confirmed ? currentData.actual : null;
+  const previousActual = MiniProgramData.savingsMonthPostedAmount(state.savings, state.savingsMonth);
 
   const recordsPanel = content.querySelector(".savings-records");
   recordsPanel?.addEventListener("click", (event) => {
@@ -1573,7 +1583,7 @@ function bindSavingsEvents() {
       updateDraft();
     });
   }
-  if (savingsDrafts.has(state.savingsMonth)) updateDraft();
+  if (savingsDrafts.has(state.savingsMonth) || !currentData.confirmed && previousActual != null) updateDraft();
 
   const selectMonth = month => {
     if (!MiniInvestment.dateValue(`${month}-01`) || month === state.savingsMonth) return;
@@ -1617,6 +1627,7 @@ function bindSavingsEvents() {
     const previousSavings = structuredClone(state.savings);
     const delta = MiniProgramData.savingsActualDelta(previousActual, actual);
     const wasConfirmed = Boolean(currentData.confirmed);
+    const adjustingPostedAmount = wasConfirmed || previousActual != null && previousActual !== 0;
     const createdAt = new Date().toISOString();
     const balanceBefore = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
     try { MiniProgramData.validateSavingsChange(balanceBefore, delta); }
@@ -1633,11 +1644,11 @@ function bindSavingsEvents() {
       state.savings.transactions.push({
         id,
         operationId: id,
-        type: wasConfirmed ? "monthly_adjustment" : "monthly_saving",
+        type: adjustingPostedAmount ? "monthly_adjustment" : "monthly_saving",
         month: state.savingsMonth,
-        title: wasConfirmed ? `${savingsShortMonth()}储蓄修正` : `${savingsShortMonth()}实际储蓄`,
+        title: adjustingPostedAmount ? `${savingsShortMonth()}储蓄修正` : `${savingsShortMonth()}实际储蓄`,
         amount: delta,
-        note: wasConfirmed ? `实际储蓄由 ${savingsMoney(currentData.actual)} 修改为 ${savingsMoney(actual)}` : nextData.note || "月度记录首次确认",
+        note: adjustingPostedAmount ? `实际储蓄由 ${savingsMoney(previousActual)} 修改为 ${savingsMoney(actual)}` : nextData.note || "月度记录首次确认",
         createdAt,
       });
     }
@@ -2099,7 +2110,6 @@ function bindLifeAddEvents() {
       imageUrl: String(data.get("imageUrl") || ""),
     };
     if (existing && MiniOperation.equal(MiniOperation.life(existing), MiniOperation.life(next))) return showToast("内容没有变化");
-    next.updatedAt = new Date().toISOString();
     if (existing) state.lifeRecords = state.lifeRecords.map((record) => String(record.id) === String(existing.id) ? next : record);
     else state.lifeRecords.unshift(next);
     if (!await saveLifeRecords(existing ? "修改生活支出" : "新增生活支出")) return;

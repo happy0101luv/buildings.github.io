@@ -8,6 +8,8 @@
   const uuid = () => crypto.randomUUID();
   const I = () => scope.MiniInvestment;
   const MAX_NEW_EXPENSE_CENTS = 1e12;
+  const COMPLETED_IMPORT_LIMIT = 10;
+  const IMPORT_DELETE_PREFIX = 'import-delete:';
   const modules = { collection: '收藏与预定', life: '生活记账', savings: '储蓄', categories: '分类管理', data: '数据管理' };
   const types = { create: '新增', edit: '修改', delete: '删除', payment: '补款', arrival: '到货', sale: '售出', category: '分类变更', saving: '储蓄变更', import: '合并导入', restore: '恢复上版', clear: '清空数据' };
   const image = value => text(value).replace(/^\.\/assets\//, '../assets/').replace(/^\/assets\//, '../assets/');
@@ -84,9 +86,10 @@
       if (current) current.预计储蓄 = estimate(after, key, nextMonths[key].salary);
       diff = changes(prev, current);
       monthlyChanges++;
-      const delta = (nextMonths[key]?.confirmed ? cents(nextMonths[key].actual) : 0)
-        - (oldMonths[key]?.confirmed ? cents(oldMonths[key].actual) : 0);
       const entry = (nextSavings.logs || []).find(log => log.month === key && !(oldSavings.logs || []).some(old => old.id === log.id));
+      const delta = Number.isFinite(entry?.balanceBefore) && Number.isFinite(entry?.balanceAfter)
+        ? cents(entry.balanceAfter) - cents(entry.balanceBefore)
+        : (nextMonths[key]?.confirmed ? cents(nextMonths[key].actual) : 0) - (oldMonths[key]?.confirmed ? cents(oldMonths[key].actual) : 0);
       emit({ ...(!meta.mode && entry ? { id: `savings:${entry.id}` } : {}), module: 'savings', type: 'saving', title: !oldMonths[key]?.confirmed && nextMonths[key]?.confirmed ? '确认月度储蓄' : '修改月度储蓄', entityId: key, entityName: `${key} 月度记录`, businessDate: '', amountCents: meta.mode ? null : delta || null, before: prev, after: current, changes: [...diff, ...(delta ? [{ field: '当前存款', before: oldSavings.currentBalance, after: nextSavings.currentBalance }] : [])], note: nextMonths[key]?.note || '' });
     }
     if (!monthlyChanges && (!equal(oldSavings.currentBalance || 0, nextSavings.currentBalance || 0) || !equal(oldSavings.transactions || [], nextSavings.transactions || []))) {
@@ -169,7 +172,13 @@
     return { events: await Promise.all(events.map(event => visit(event))), assets: [...assets.values()] };
   }
   class Store {
-    constructor(name = 'wanwu-operation-journal-v1') { this.name = name; this.db = null; this.revision = 0; this.snapshot = null; this.backups = []; this.busy = false; }
+    constructor(name = 'wanwu-operation-journal-v1') { this.name = name; this.db = null; this.revision = 0; this.restoreEpoch = 0; this.snapshot = null; this.backups = []; this.busy = false; }
+    adopt(current) {
+      this.snapshot = clone(current.snapshot);
+      this.revision = current.revision;
+      this.restoreEpoch = current.restoreEpoch || 0;
+      this.backups = current.backups || [];
+    }
     async open(loadLegacy) {
       this.db = await new Promise((resolve, reject) => {
         const request = indexedDB.open(this.name, 2);
@@ -189,9 +198,7 @@
       });
       const found = await this.getState();
       if (found) {
-        this.snapshot = clone(found.snapshot);
-        this.revision = found.revision;
-        this.backups = found.backups || [];
+        this.adopt(found);
         return { snapshot: clone(this.snapshot), migrated: false };
       }
       const { snapshot, original } = loadLegacy();
@@ -201,7 +208,7 @@
         const tx = this.db.transaction(['state', 'events', 'assets'], 'readwrite');
         const request = tx.objectStore('state').get('current');
         request.onsuccess = () => {
-          if (request.result) { this.snapshot = request.result.snapshot; this.revision = request.result.revision; this.backups = request.result.backups || []; return; }
+          if (request.result) { this.adopt(request.result); return; }
           this.snapshot = clone(snapshot); this.revision = 1;
           migrated = true;
           tx.objectStore('state').add({ id: 'current', revision: 1, snapshot: this.snapshot });
@@ -212,6 +219,39 @@
       return { snapshot: clone(this.snapshot), migrated };
     }
     getState(id = 'current') { return new Promise((resolve, reject) => { const request = this.db.transaction('state').objectStore('state').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
+    readImportSession(id, includeDeletions = false) {
+      return new Promise((resolve, reject) => {
+        const tx = this.db.transaction(includeDeletions ? ['state', 'events'] : 'state');
+        const state = tx.objectStore('state'), result = {};
+        let remaining = 2;
+        const readDeletions = () => {
+          if (--remaining || !includeDeletions || !result.snapshot || !result.receipt) return;
+          const present = {
+            collection: new Set(result.snapshot.records.map(row => String(row.id))),
+            life: new Set(result.snapshot.lifeRecords.map(row => String(row.id))),
+          };
+          const missing = new Set(result.receipt.conflicts.filter(item => item.status === 'pending' && item.incoming
+            && present[item.section] && !present[item.section].has(item.key)).map(item => item.id));
+          result.deletedRecordKeys = [];
+          if (!missing.size) return;
+          const request = tx.objectStore('events').openCursor(null, 'prev');
+          request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) return;
+            const event = cursor.value;
+            const key = `${event.module}:${event.entityId}`;
+            if (event.type === 'delete' && event.source === 'manual' && missing.delete(key)) result.deletedRecordKeys.push(key);
+            if (missing.size) cursor.continue();
+          };
+        };
+        const current = state.get('current');
+        current.onsuccess = () => { Object.assign(result, current.result); readDeletions(); };
+        const receipt = state.get(`import:${id}`);
+        receipt.onsuccess = () => { result.receipt = receipt.result?.receipt; readDeletions(); };
+        tx.oncomplete = () => resolve(result);
+        tx.onabort = () => reject(Error('读取导入结果失败，请重试'));
+      });
+    }
     saveAvatar(src) {
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction('state', 'readwrite');
@@ -250,7 +290,7 @@
         const snapshotChanged = prepared.events.length > 0 || !equal(this.snapshot, next);
         if (!Array.isArray(importedAssets)) throw Error('日志图片备份格式无效');
         for (const asset of importedAssets) await validateAsset(asset);
-        let mirrored = false; let failure = null; let backups = this.backups;
+        let mirrored = false; let failure = null; let backups = this.backups; let restoreEpoch = this.restoreEpoch;
         await new Promise((resolve, reject) => {
           const tx = this.db.transaction(['state', 'events', 'assets'], 'readwrite'); const events = tx.objectStore('events');
           const stateStore = tx.objectStore('state');
@@ -263,6 +303,7 @@
                 throw error;
               }
               const lastSequence = request.result.lastSequence || 0;
+              restoreEpoch = (request.result.restoreEpoch || 0) + (snapshotChanged && meta.mode === 'restore' ? 1 : 0);
               prepared.events.forEach((event, index) => { event.sequence = lastSequence + index + 1; });
               const all = new Map([...incoming.map(event => ({ ...event, sequence: Number.isSafeInteger(event.sequence) ? event.sequence : 0 })), ...prepared.events].map(event => [event.id, event]));
               let remaining = all.size; const write = () => {
@@ -278,7 +319,7 @@
                     const retainedIds = new Set(retained.map(entry => entry.id));
                     previous.forEach(entry => { if (!retainedIds.has(entry.id)) stateStore.delete(entry.id); });
                   }
-                  if (snapshotChanged) stateStore.put({ id: 'current', revision: this.revision + 1, lastSequence: lastSequence + prepared.events.length, snapshot: next, backups });
+                  if (snapshotChanged) stateStore.put({ id: 'current', revision: this.revision + 1, restoreEpoch, lastSequence: lastSequence + prepared.events.length, snapshot: next, backups });
                   if (meta.clearRecoveredCoverId) {
                     const covers = stateStore.get('recovered-collection-covers');
                     covers.onsuccess = () => {
@@ -290,6 +331,11 @@
                   [...importedAssets, ...prepared.assets].forEach(asset => tx.objectStore('assets').put(asset));
                   if (meta.importResult) {
                     const receipt = meta.importResult;
+                    if ((receipt.restoreEpoch || 0) !== restoreEpoch) {
+                      failure = Object.assign(Error('本机已恢复历史版本，请重新选择原备份后继续处理'), { code: 'STALE_IMPORT' });
+                      tx.abort();
+                      return;
+                    }
                     const id = `import:${receipt.id}`;
                     const saved = stateStore.get(id);
                     saved.onsuccess = () => {
@@ -301,15 +347,32 @@
                       const index = stateStore.get('import-results');
                       index.onsuccess = () => {
                         const previous = index.result?.entries || [];
+                        const fingerprints = [receipt.fingerprint, receipt.rawFingerprint].filter(Boolean);
+                        const duplicate = !saved.result && previous.find(row => row.pending > 0
+                          && (fingerprints.includes(row.fingerprint) || fingerprints.includes(row.rawFingerprint))
+                          && (row.restoreEpoch || 0) === restoreEpoch);
+                        if (duplicate) {
+                          failure = Object.assign(Error('这份备份已有待处理的导入'), { code: 'DUPLICATE_PENDING_IMPORT', importId: duplicate.id });
+                          tx.abort();
+                          return;
+                        }
                         const pending = receipt.conflicts.filter(conflict => conflict.status === 'pending').length;
                         const rest = previous.filter(row => row.id !== receipt.id);
-                        const latest = { id: receipt.id, name: receipt.name, pending };
+                        const activity = (index.result?.activity || 0) + 1;
+                        const latest = { id: receipt.id, name: receipt.name, pending, fingerprint: receipt.fingerprint,
+                          rawFingerprint: receipt.rawFingerprint, restoreEpoch: receipt.restoreEpoch || 0, activity };
                         const entries = saved.result ? rest : [latest, ...rest];
                         if (saved.result) entries.splice(previous.findIndex(row => row.id === receipt.id), 0, latest);
-                        const retained = entries.filter((row, position) => position === 0 || row.pending > 0);
+                        const completed = entries.filter(row => !row.pending).sort((a, b) => (b.activity || 0) - (a.activity || 0));
+                        const keep = new Set(completed.slice(0, COMPLETED_IMPORT_LIMIT).map(row => row.id));
+                        const retained = entries.filter(row => row.pending > 0 || keep.has(row.id));
                         try {
                           stateStore.put({ id, receipt });
-                          stateStore.put({ id: 'import-results', entries: retained });
+                          stateStore.put({ id: 'import-results', entries: retained, activity });
+                          if (meta.importDeletionDecision) {
+                            const decision = meta.importDeletionDecision;
+                            stateStore.put({ id: IMPORT_DELETE_PREFIX + decision.eventId, ...decision });
+                          }
                           for (const row of entries) if (!retained.includes(row)) stateStore.delete(`import:${row.id}`);
                         } catch (error) { failure = error; tx.abort(); }
                       };
@@ -335,6 +398,7 @@
           this.snapshot = clone(next);
           this.backups = backups;
           this.revision++;
+          this.restoreEpoch = restoreEpoch;
         }
         return prepared.events;
       } finally { this.busy = false; }
@@ -346,7 +410,7 @@
         const state = tx.objectStore('state');
         const saved = state.get('current'); saved.onsuccess = () => {
           result.snapshot = saved.result.snapshot;
-          if (context) { result.revision = saved.result.revision; result.backups = saved.result.backups || []; }
+          if (context) { result.revision = saved.result.revision; result.restoreEpoch = saved.result.restoreEpoch || 0; result.backups = saved.result.backups || []; }
         };
         if (context?.importId) {
           const receipt = state.get(`import:${context.importId}`);
@@ -355,6 +419,10 @@
         if (context?.includeRecoveredCovers) {
           const covers = state.get('recovered-collection-covers');
           covers.onsuccess = () => { result.recoveredCovers = covers.result?.entries || []; };
+        }
+        if (context) {
+          const decisions = state.getAll(IDBKeyRange.bound(IMPORT_DELETE_PREFIX, IMPORT_DELETE_PREFIX + '\uffff'));
+          decisions.onsuccess = () => { result.importDeletionDecisions = decisions.result; };
         }
         const events = tx.objectStore('events').getAll(); events.onsuccess = () => { result.operationLogs = events.result; };
         const assets = tx.objectStore('assets').getAll(); assets.onsuccess = () => { result.operationAssets = assets.result; };

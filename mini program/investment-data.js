@@ -422,6 +422,24 @@
       merged.payments = merged.payments.filter(entry => !isInitialPayment(merged, entry));
       if (corrected) merged.payments.unshift({ ...corrected, date: merged.purchaseDate || corrected.date });
       merged.fieldUpdatedAt = { ...merged.fieldUpdatedAt, purchasePrice: older.fieldUpdatedAt.purchasePrice };
+    } else if (ordinary && primaryPriceTime > secondaryPriceTime) {
+      merged.payments = newer.payments;
+    } else if (String(newer.id) === String(older.id) && cents(newer.legacyPaid) !== cents(older.legacyPaid)) {
+      const [aggregate, detailed] = cents(newer.legacyPaid) > cents(older.legacyPaid) ? [newer, older] : [older, newer];
+      const aggregateIds = new Set(aggregate.payments.map(entry => entry.id));
+      const unmatched = detailed.payments.filter(entry => !aggregateIds.has(entry.id));
+      if (unmatched.length) {
+        const initial = unmatched.find(entry => isInitialPayment(detailed, entry));
+        const legacy = cents(aggregate.legacyPaid);
+        if (!cents(detailed.legacyPaid) && initial && cents(initial.amount) === legacy
+          && dateValue(aggregate.purchaseDate) && aggregate.purchaseDate === detailed.purchaseDate && initial.date === aggregate.purchaseDate) {
+          merged.legacyPaid = 0;
+        } else {
+          throw Object.assign(Error("历史已付汇总与备份的付款明细可能重叠，请核对后选择保留的金额"), {
+            code: "MERGE_PAYMENT_CONFLICT", requiresDecision: true,
+          });
+        }
+      }
     }
     const logs = new Map(operationEntries(older).map((entry) => [entry.id, entry]));
     operationEntries(newer).forEach((entry) => logs.set(entry.id, entry));

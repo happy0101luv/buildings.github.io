@@ -12,10 +12,114 @@
   const index = rows => new Map(rows.map(row => [idOf(row), row]));
   const monthKey = value => /^\d{4}-(0[1-9]|1[0-2])$/.test(value);
   const isObject = value => value && typeof value === "object" && !Array.isArray(value);
-  const editable = conflict => ["collection", "life", "savings"].includes(conflict.section) && conflict.incoming;
+  const editable = conflict => ["collection", "life", "savings"].includes(conflict.section) && conflict.incoming
+    && !["unknown-flow", "flow-identity"].includes(conflict.kind);
   const money = value => value == null ? "待填写" : `¥${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
   const actual = month => month?.confirmed ? D.currencyCents(month.actual) : 0;
+  const hasActual = month => Boolean(month?.confirmed && month.actual != null && month.actual !== "");
+  const monthlyFlow = D.isMonthlySavingsFlow;
+  const hasUnknownFlowType = flow => flow.type != null && flow.type !== "" && !D.isSavingsFlowType(flow.type);
+  const postsMonthly = flow => D.requiresSavingsMonth(flow?.type) || monthlyFlow(flow);
+  const flowConflict = conflict => ["flow", "monthly-flow", "flow-correction"].includes(conflict.kind);
   const eventKey = event => `${event.module}:${event.entityId}`;
+  const localDeletedKeys = (events = []) => events.filter(event => event.type === "delete" && event.source === "manual").map(eventKey);
+  function restorationConflict(conflict, snapshot, deleted) {
+    if (!conflict?.incoming || conflict.kind === "deleted-record" || !["collection", "life"].includes(conflict.section)) return conflict;
+    const records = conflict.section === "collection" ? snapshot.records : snapshot.lifeRecords;
+    if (!deleted.includes(conflict.id) || records.some(row => idOf(row) === conflict.key)) return conflict;
+    return { ...conflict, kind: "deleted-record", reason: "本机已删除这条记录，请确认是否从备份恢复" };
+  }
+  const cover = row => row?.imageUrl || row?.catalogCoverImage || "";
+  const flowKeys = flow => [flow?.id && `id:${flow.id}`, (flow?.operationId || flow?.id) && `op:${flow.operationId || flow.id}`].filter(Boolean);
+  const conflictFlowKeys = conflict => conflict.sourceFlowKeys || [...new Set((conflict.flowVariants
+    || (flowConflict(conflict) ? conflict.variants || [conflict.incoming] : [])).flatMap(storedFlowKeys))];
+  const storedFlowKeys = flow => [...flowKeys(flow), ...(flow.importSourceKeys || [])];
+  const matchesFlow = (flow, keys) => storedFlowKeys(flow).some(key => keys.includes(key));
+  const flowProjection = flow => [D.isCentAmount(flow.amount) ? Number(flow.amount) : String(flow.amount),
+    flow.type || "", flow.month || "", flow.createdAt || "", flow.correctionFor || ""];
+
+  function savingsFlowProblem(flow) {
+    if (!D.isCentAmount(flow.amount)) return "储蓄金额或累计余额超出可精确记录的范围，请核对金额";
+    if (flow.type === "manual_increase" && Number(flow.amount) <= 0) return "手动增加存款的金额必须为正数";
+    if (flow.type === "manual_decrease" && Number(flow.amount) >= 0) return "手动减少存款的金额必须为负数";
+    if (D.requiresSavingsMonth(flow.type) && !monthKey(String(flow.month || ""))) return "月度储蓄或调整缺少有效月份，请核对月份";
+    return "";
+  }
+
+  function savingsCorrections(transactions) {
+    const totals = new Map();
+    for (const flow of transactions) {
+      if (flow.correctionFor) totals.set(flow.correctionFor, (totals.get(flow.correctionFor) || 0) + D.currencyCents(flow.amount));
+    }
+    return totals;
+  }
+
+  const correctedFlowAmount = (flow, totals) => (D.currencyCents(flow.amount) + (totals.get(idOf(flow)) || 0)) / 100;
+  const matchesCorrectionParent = (flow, parent) => parent && !parent.correctionFor
+    && postsMonthly(flow) === postsMonthly(parent) && (!postsMonthly(flow) || flow.month === parent.month);
+
+  function reviewCorrectionBranches(groups, local, knownFlow, positions, add, operationMonths, handled) {
+    const roots = index(local.transactions.filter(flow => !flow.correctionFor));
+    const current = new Map(), source = new Map(), sourceRoots = new Map();
+    for (const flow of local.transactions) {
+      if (!flow.correctionFor) continue;
+      if (!current.has(flow.correctionFor)) current.set(flow.correctionFor, []);
+      current.get(flow.correctionFor).push(flow);
+    }
+    for (const group of groups) {
+      const [flow] = group;
+      if (hasUnknownFlowType(flow) || savingsFlowProblem(flow) || !group.every(item => J.equal(flowProjection(item), flowProjection(flow)))) continue;
+      if (!flow.correctionFor) {
+        const root = knownFlow(flow);
+        if (root && !root.correctionFor) sourceRoots.set(idOf(root), group);
+      } else if (matchesCorrectionParent(flow, roots.get(flow.correctionFor))) {
+        if (!source.has(flow.correctionFor)) source.set(flow.correctionFor, []);
+        source.get(flow.correctionFor).push(group);
+      }
+    }
+    for (const [rootId, branches] of source) {
+      const posted = current.get(rootId);
+      if (!posted?.length || branches.every(([flow]) => knownFlow(flow))) continue;
+      const updates = branches.map(([flow]) => flow);
+      const shared = posted.every(flow => updates.some(item => idOf(item) === idOf(flow) && Number(item.amount) === Number(flow.amount)));
+      if (shared) continue;
+      const root = roots.get(rootId);
+      const rootVariants = sourceRoots.get(rootId);
+      const sourceRoot = rootVariants?.[0];
+      const name = updates[0].title || root.title || "储蓄流水修正";
+      const key = `flow-correction:${positions.get(updates[0])}:branch`;
+      const localAmount = D.savingsLedgerBalance([root, ...posted]);
+      let backupAmount;
+      try {
+        if (!sourceRoot || sourceRoot.type !== root.type || (postsMonthly(root) && sourceRoot.month !== root.month)) {
+          throw Error("备份缺少对应的原流水或原流水类型、月份不同，请用完整备份核对修正后金额");
+        }
+        const total = D.savingsLedgerBalance([sourceRoot, ...updates]);
+        const issue = savingsFlowProblem({ ...root, amount: total });
+        if (issue) throw Error(issue);
+        backupAmount = total;
+      } catch (error) {
+        const entry = add("savings", key, name, error.message, updates[0], true);
+        if (entry.status === "pending") entry.kind = "flow-identity";
+      }
+      if (backupAmount != null && backupAmount !== localAmount) {
+        const reason = `同一原流水在两份账本中都曾修正。本机为 ${money(localAmount)}，备份为 ${money(backupAmount)}，请核对最终金额`;
+        const entry = add("savings", key, name, reason, { ...root, title: name, amount: backupAmount }, true);
+        if (entry.status === "pending") Object.assign(entry, {
+          kind: "flow-correction", localFlowId: rootId, flowVariants: updates,
+          sourceFlowKeys: [...new Set(updates.filter(flow => !knownFlow(flow)).flatMap(storedFlowKeys))],
+        });
+      }
+      for (const item of [...branches.flat(), ...(rootVariants || [])]) handled.add(item);
+      if (monthlyFlow(root) && backupAmount !== localAmount) operationMonths.add(root.month);
+    }
+  }
+
+  function isStaleLinkedCorrection(conflict, snapshot) {
+    const parent = conflict.incoming?.correctionFor;
+    return conflict.status === "pending" && conflict.kind === "flow" && parent
+      && (savingsCorrections(snapshot.savings.transactions).get(parent) || 0) !== (conflict.postedCorrectionCents || 0);
+  }
 
   function assetIds(value, found = new Set()) {
     if (!value || typeof value !== "object") return found;
@@ -29,15 +133,27 @@
     if (!isObject(archive) || !["records", "lifeRecords", "savings", "collectionCategories", "categories", "categoryOrder", "operationLogs", "operationAssets"].some(key => Object.hasOwn(archive, key))) {
       throw Error("无法识别这份备份，请选择小程序导出的 JSON 文件");
     }
-    for (const key of ["records", "lifeRecords", "operationLogs", "operationAssets"]) {
-      if (archive[key] != null && !Array.isArray(archive[key])) throw Error(`备份中的 ${key} 无法读取`);
+    const issues = [];
+    archive = { ...archive };
+    const holdSection = (key, section, reason) => {
+      issues.push({ section, key, reason });
+      delete archive[key];
+    };
+    const listSections = {
+      records: "collection", lifeRecords: "life", operationLogs: "logs", operationAssets: "images",
+      collectionCategories: "categories", categories: "categories", categoryOrder: "categories", hiddenCategories: "categories",
+    };
+    for (const [key, section] of Object.entries(listSections)) {
+      if (Object.hasOwn(archive, key) && !Array.isArray(archive[key])) holdSection(key, section, "该分类的备份列表无法读取");
     }
-    if (Object.hasOwn(archive, "savings") && !isObject(archive.savings)) throw Error("储蓄数据格式无效");
-    if (archive.savings?.months != null && !isObject(archive.savings.months)) throw Error("储蓄月份列表无法读取");
-    for (const field of ["transactions", "logs"]) if (archive.savings?.[field] != null && !Array.isArray(archive.savings[field])) throw Error("储蓄流水或日志列表无法读取");
-    if (archive.operationLogs?.length > 100_000) throw Error("备份超过单次可导入的 100000 条历史日志");
+    if (Object.hasOwn(archive, "savings") && (!isObject(archive.savings)
+      || (archive.savings.months != null && !isObject(archive.savings.months))
+      || ["transactions", "logs"].some(field => archive.savings[field] != null && !Array.isArray(archive.savings[field])))) {
+      holdSection("savings", "savings", "储蓄月份、流水或日志列表无法读取");
+    }
+    if (archive.operationLogs?.length > 100_000) holdSection("operationLogs", "logs", "备份超过单次可导入的 100000 条历史日志");
     return {
-      archive, records: archive.records || [], life: archive.lifeRecords || [], months: archive.savings?.months || {},
+      archive, issues, records: archive.records || [], life: archive.lifeRecords || [], months: archive.savings?.months || {},
       categoryConfig: importedCategoryConfig(archive, []),
     };
   }
@@ -72,12 +188,7 @@
   }
 
   function mergeProblem(local, incoming, section) {
-    if (!local) return "";
-    if (section === "life") {
-      const time = row => Date.parse(row.updatedAt || row.createdAt || "") || 0;
-      return time(local) === time(incoming) && (Number(local.amount) !== Number(incoming.amount) || local.date !== incoming.date)
-        ? "同一笔支出的金额或日期不同，无法判断哪项更新较新" : "";
-    }
+    if (!local || section !== "collection") return "";
     const prior = index(local.payments || []);
     const differs = (incoming.payments || []).some(payment => {
       const same = prior.get(idOf(payment));
@@ -89,21 +200,45 @@
     return differs ? "同一编号的付款日期或金额不同，请选择正确记录" : "";
   }
 
-  function mergeRows(input, local, section, legacy, add, rows, held) {
+  function identifyRecords(input, section, fingerprint) {
+    const generated = new Set();
+    const rows = input.map((value, position) => {
+      if (idOf(value)) return value;
+      const id = `import-${section}:${fingerprint}:${position}`;
+      generated.add(id);
+      return { ...(isObject(value) ? value : {}), id };
+    });
+    return { rows, generated };
+  }
+
+  function mergeRows(input, local, section, generated, add, rows, held, deleted, trackedEdits) {
     const existing = index(local);
+    const fingerprint = row => D.recordFingerprint(section === "collection" ? I.normalizeRecord(row) : row, section);
+    const localFingerprints = new Set(local.map(fingerprint));
     const seen = new Map();
     const valid = section === "collection" ? isValidImportedRecord : isValidImportedExpense;
     for (const [position, value] of input.entries()) {
       const incoming = isObject(value) ? value : {};
-      const key = idOf(incoming) || crypto.randomUUID();
+      const key = idOf(incoming);
       const named = incoming.name || `第 ${position + 1} 条记录`;
       const row = idOf(incoming) ? incoming : { ...incoming, id: key };
       if (held.has(`${section}:${key}`)) {
-        if (!held.get(`${section}:${key}`).incoming) Object.assign(held.get(`${section}:${key}`), { incoming: row, name: named });
+        const conflict = held.get(`${section}:${key}`);
+        if (conflict.status !== "pending") continue;
+        if (!conflict.incoming) Object.assign(conflict, { incoming: row, name: named });
+        else if (!J.equal(conflict.incoming, row)) {
+          conflict.variants ||= [conflict.incoming];
+          if (!conflict.variants.some(variant => J.equal(variant, row))) conflict.variants.push(row);
+          conflict.decision = true;
+        }
         continue;
       }
       if (seen.has(key)) {
-        if (!J.equal(seen.get(key), row)) add(section, key, named, "备份中同一个编号出现不同记录，请核对后选择", row, true);
+        if (!J.equal(seen.get(key), row)) {
+          const first = seen.get(key);
+          const conflict = add(section, key, first.name || named, "备份中同一个编号出现不同记录，请核对后选择", first, true);
+          conflict.variants = [first, row];
+        }
         else rows.push({ name: named, status: "duplicate", detail: "备份文件内的重复记录" });
         continue;
       }
@@ -112,26 +247,263 @@
         add(section, key, named, section === "collection" ? "收藏资料、付款金额或日期无法通过校验" : "生活支出须使用有效日期和大于零的金额（最多两位小数）", row);
         continue;
       }
-      const reason = mergeProblem(existing.get(key), row, section);
+      if (!existing.has(key) && deleted.has(`${section}:${key}`)) {
+        const conflict = add(section, key, named, "本机曾删除这条记录，请确认是否从备份恢复", row, true);
+        conflict.kind = "deleted-record";
+        continue;
+      }
+      if (generated.has(key) && !existing.has(key) && localFingerprints.has(fingerprint(row))) {
+        add(section, key, named, "备份中的这条记录没有编号，本机已有相似记录。核对后可选择新增或丢弃", row, true);
+        continue;
+      }
+      const base = existing.get(key);
+      const reason = mergeProblem(base, row, section);
       if (reason) add(section, key, named, reason, row, true);
+      else if (base) {
+        const comparable = section === "collection" ? I.normalizeRecord(row) : row;
+        const fields = new Set(D.recordEditConflicts(base, comparable, section));
+        if (trackedEdits) {
+          const [localEdits, incomingEdits] = trackedEdits.map(history => history.get(key) || {});
+          for (const [field, first] of Object.entries(localEdits)) {
+            const second = incomingEdits[field];
+            if (second && J.equal(first.before, second.before) && !J.equal(first.after, second.after)) fields.add(field);
+          }
+        }
+        if (fields.size) {
+          const conflict = add(section, key, named, "同一编号有不同的字段值，无法确定哪次修改较新，请核对本机和备份", row, true);
+          Object.assign(conflict, { kind: "record-fields", fields: [...fields] });
+        }
+      }
     }
     const incoming = [...seen.values()].filter(row => !held.has(`${section}:${idOf(row)}`));
-    return D.mergeRecords(local, incoming, section, legacy, {
+    return D.mergeRecords(local, incoming, section, false, {
       onRecord: (row, before, after) => rows.push(describe(section, row, before, after)),
-      onConflict: (row, before, reason) => add(section, idOf(row), row.name, reason, row),
+      onConflict: (row, before, reason, error) => add(section, idOf(row), row.name, reason, row, error.requiresDecision),
     }).records;
   }
 
-  function mergeSavings(raw, months, local, rows, add, held) {
+  function flowGroups(flows) {
+    const alias = new Map();
+    const parents = flows.map((_, position) => position);
+    const first = position => {
+      while (parents[position] !== position) {
+        parents[position] = parents[parents[position]];
+        position = parents[position];
+      }
+      return position;
+    };
+    for (const [position, flow] of flows.entries()) {
+      for (const key of flowKeys(flow)) {
+        if (alias.has(key)) parents[first(position)] = first(alias.get(key));
+        else alias.set(key, position);
+      }
+    }
+    const groups = new Map();
+    for (const [position, flow] of flows.entries()) {
+      const root = first(position);
+      if (!groups.has(root)) groups.set(root, []);
+      groups.get(root).push(flow);
+    }
+    return [...groups.values()];
+  }
+
+  const isMergedSavingsConflict = item => item.status === "pending"
+    && (item.kind === "unknown-flow" && item.linkedMonths?.length
+      || item.linkedMonths?.length > 1 && flowGroups(item.flowVariants || []).length > 1);
+
+  function prepareSavingsFlows(raw, months, localHasLedger, available, logs, add, held, operationMonths, corrections) {
+    const blocked = new Set();
+    const holdMonth = (key, reason, variants) => {
+      const conflict = add("savings", key, key, reason, isObject(months[key]) ? months[key] : {}, true);
+      if (conflict.status === "pending") {
+        const relatedMonths = conflict.linkedMonths || [key];
+        conflict.savingsLogs = logs.filter(log => relatedMonths.includes(log.month) && log.type !== "manual");
+        if (variants?.length) conflict.flowVariants = variants;
+      }
+      delete available[key];
+    };
+    const holdFlow = (position, flow, message, variants = null) => {
+      const conflict = add("savings", `flow:${position}`, flow.title || "储蓄流水", message, flow, true);
+      if (conflict.status === "pending") {
+        conflict.kind = "flow";
+        if (variants?.length > 1) conflict.variants = variants;
+      }
+      return conflict;
+    };
+    const flows = (raw.transactions || []).filter(flow => isObject(flow) && !corrections.has(flow));
+    if (!Array.isArray(raw.transactions) && !localHasLedger && raw.currentBalance != null && raw.currentBalance !== "") {
+      const opening = { id: "legacy-opening-balance", type: "opening_balance", title: "期初存款", amount: raw.currentBalance };
+      let heldTotal = 0;
+      let uncertain = false;
+      try {
+        for (const [key, row] of Object.entries(months)) {
+          if (!held.has(`savings:${key}`) || !row || row.confirmed === false || row.actual == null || row.actual === "") continue;
+          heldTotal = D.validateSavingsChange(heldTotal, row.actual);
+        }
+        opening.amount = D.validateSavingsChange(raw.currentBalance, -heldTotal);
+      } catch { uncertain = true; }
+      if (uncertain) {
+        holdFlow("legacy-opening", opening, "旧版余额包含待核对的储蓄，请填写扣除待处理月份后的期初金额").needsOpeningBalance = true;
+      } else if (opening.amount !== 0) flows.push(opening);
+    }
+
+    const positions = new Map((raw.transactions || []).map((flow, position) => [flow, position]));
+    const holdMonthlyFlows = (choices, group, reason) => {
+      const [first] = choices;
+      const position = positions.get(group[0]);
+      const conflict = add("savings", `monthly-flow:${position}`, first.month, reason, first, true);
+      if (conflict.status === "pending") {
+        conflict.kind = "monthly-flow";
+        conflict.variants = choices;
+        conflict.flowVariants = group;
+        conflict.backupMonths = Object.fromEntries(choices.map(flow => [flow.month, months[flow.month]]));
+      }
+      for (const flow of choices) {
+        operationMonths.add(flow.month);
+        delete available[flow.month];
+      }
+    };
+    for (const group of flowGroups(flows)) {
+      const unknown = group.find(hasUnknownFlowType);
+      if (unknown) {
+        for (const flow of group) blocked.add(flow);
+        const reason = `无法识别备份中的流水类型「${String(unknown.type).slice(0, 80)}」，请核对原备份后再导入`;
+        const conflict = holdFlow(positions.get(unknown), unknown, reason);
+        conflict.kind = "unknown-flow";
+        if (conflict.status === "pending") conflict.flowVariants = group;
+        for (const month of new Set(group.filter(monthlyFlow).map(flow => flow.month))) {
+          operationMonths.add(month);
+          delete available[month];
+        }
+        continue;
+      }
+      if (group.length < 2) continue;
+      const versions = new Map();
+      for (const flow of group) {
+        const key = JSON.stringify(flowProjection(flow));
+        if (!versions.has(key)) versions.set(key, flow);
+      }
+      const alternatives = [...versions.values()];
+      if (alternatives.length === 1) {
+        group.slice(1).forEach(flow => blocked.add(flow));
+        continue;
+      }
+      group.forEach(flow => blocked.add(flow));
+      const reason = "同一编号的储蓄流水金额、月份或时间不同，请核对后入账";
+      const monthly = alternatives.filter(monthlyFlow);
+      if (monthly.length) {
+        const first = monthly.findIndex(flow => D.currencyCents(flow.amount) === actual(months[flow.month]));
+        if (first > 0) monthly.unshift(monthly.splice(first, 1)[0]);
+        holdMonthlyFlows(monthly, group, reason);
+      }
+      const independent = alternatives.filter(flow => !monthlyFlow(flow));
+      if (independent.length) holdFlow(positions.get(independent[0]), independent[0], reason, independent);
+    }
+
+    let accepted = [], balance = 0;
+    // When a month is held back, rerun the running total without any of that month's flows.
+    for (let position = 0; position < flows.length;) {
+      const flow = flows[position++];
+      if (blocked.has(flow) || monthlyFlow(flow) && held.has(`savings:${flow.month}`)) continue;
+      try {
+        const issue = savingsFlowProblem(flow);
+        if (issue) throw Error(issue);
+        if (monthlyFlow(flow) && operationMonths.has(flow.month)) {
+          holdMonthlyFlows([flow], [flow], "本月有其他待核对流水，请单独核对这笔入账");
+          continue;
+        }
+        if (!localHasLedger) balance = D.validateSavingsChange(balance, flow.amount);
+        accepted.push(flow);
+      } catch (error) {
+        blocked.add(flow);
+        if (monthlyFlow(flow) && Object.hasOwn(months, flow.month)) {
+          holdMonth(flow.month, error.message);
+          if (accepted.some(row => monthlyFlow(row) && row.month === flow.month)) {
+            accepted = [];
+            balance = 0;
+            position = 0;
+          }
+        } else holdFlow(positions.get(flow), flow, error.message);
+      }
+    }
+    return accepted;
+  }
+
+  function mergeSavings(raw, months, local, rows, add, held, file, operationMonths) {
     if (!raw) return local;
+    if (Array.isArray(raw.transactions) && file.fingerprint) {
+      raw = { ...raw, transactions: raw.transactions.map((flow, position) => {
+        if (!isObject(flow) || flow.id || flow.operationId) return flow;
+        const legacyId = `import-savings:${file.rawFingerprint || file.fingerprint}:${position}`;
+        return { ...flow, id: `import-savings:${file.fingerprint}:${position}`, importSourceKeys: flowKeys({ id: legacyId }) };
+      }) };
+    }
+    const localSources = new Map(local.transactions.flatMap(flow => storedFlowKeys(flow).map(key => [key, flow])));
+    const knownFlow = flow => storedFlowKeys(flow).map(key => localSources.get(key)).find(Boolean);
+    const correctionTotals = savingsCorrections(local.transactions);
+    const incomingFlows = (raw.transactions || []).filter(isObject);
+    const positions = new Map((raw.transactions || []).map((flow, position) => [flow, position]));
+    const possibleParents = index([...incomingFlows, ...local.transactions]);
+    const localHasLedger = local.transactions.length > 0 || Object.values(local.months).some(hasActual);
+    const corrections = new Set();
+    const groups = flowGroups(incomingFlows);
+    reviewCorrectionBranches(groups, local, knownFlow, positions, add, operationMonths, corrections);
+    for (const group of groups) {
+      const [flow] = group;
+      if (corrections.has(flow)) continue;
+      const existing = knownFlow(flow);
+      if (hasUnknownFlowType(flow) || savingsFlowProblem(flow) || !group.every(item => J.equal(flowProjection(item), flowProjection(flow)))) continue;
+      if (existing?.correctionFor && flow.correctionFor === existing.correctionFor && idOf(existing) !== idOf(flow)) {
+        for (const alternative of group) corrections.add(alternative);
+        continue;
+      }
+      if (flow.correctionFor && !existing) {
+        const parent = possibleParents.get(String(flow.correctionFor));
+        const compatible = matchesCorrectionParent(flow, parent);
+        if (!compatible || localHasLedger && postsMonthly(flow)) {
+          const reason = compatible ? "备份含有这笔月度流水的差额修正，请核对后入账" : "差额修正缺少对应的原流水或月份不一致，请核对原备份";
+          const conflict = add("savings", `flow:${positions.get(flow)}`, flow.title || "储蓄流水修正", reason, flow, true);
+          if (conflict.status === "pending") {
+            conflict.kind = compatible ? "flow" : "flow-identity";
+            if (compatible) conflict.postedCorrectionCents = correctionTotals.get(flow.correctionFor) || 0;
+          }
+          for (const alternative of group) corrections.add(alternative);
+          if (monthlyFlow(flow)) operationMonths.add(flow.month);
+        }
+      }
+      if (!existing) continue;
+      if (monthlyFlow(flow) && existing.month !== flow.month) continue;
+      const current = correctedFlowAmount(existing, correctionTotals);
+      if (Number(flow.amount) === Number(existing.amount) || Number(flow.amount) === current) continue;
+      const compatible = !existing.correctionFor && existing.type === (flow.type || existing.type)
+        && (!postsMonthly(flow) && !postsMonthly(existing) || flow.month === existing.month);
+      const reason = compatible
+        ? `同编号流水的本机金额为 ${money(current)}，备份金额为 ${money(flow.amount)}，请核对差额`
+        : "同编号流水的类型、月份或修正关系与本机不同，请核对原备份";
+      const conflict = add("savings", `flow-correction:${positions.get(flow)}`, flow.title || "储蓄流水", reason, flow, true);
+      if (conflict.status === "pending") {
+        conflict.kind = compatible ? "flow-correction" : "flow-identity";
+        conflict.localFlowId = idOf(existing);
+        conflict.flowVariants = group;
+      }
+      for (const alternative of group) corrections.add(alternative);
+      for (const monthly of [flow, existing].filter(monthlyFlow)) operationMonths.add(monthly.month);
+    }
+    for (const flow of incomingFlows) {
+      if (!monthlyFlow(flow) || !operationMonths.has(flow.month) || savingsFlowProblem(flow)) continue;
+      const existing = knownFlow(flow);
+      if (existing?.month === flow.month && existing.type === flow.type && Number(existing.amount) === Number(flow.amount)) {
+        corrections.add(flow);
+      }
+    }
     const available = {};
     for (const [key, value] of Object.entries(months)) {
-      if (held.has(`savings:${key}`)) continue;
+      if (held.has(`savings:${key}`) || operationMonths.has(key)) continue;
       try {
         if (!monthKey(key) || !isObject(value) || value.salary != null && Number(value.salary) < 0) throw Error("储蓄月份或工资无效");
         D.validateSavingsAmounts({ months: { [key]: value } });
         const normalized = D.normalizeSavingsData({ months: { [key]: value } }).months[key];
-        if (local.months[key]?.confirmed && normalized.confirmed && actual(local.months[key]) !== actual(normalized)) {
+        if (hasActual(local.months[key]) && hasActual(normalized) && actual(local.months[key]) !== actual(normalized)) {
           add("savings", key, key, "本机和备份都已确认，但实际储蓄金额不同", value, true);
         } else available[key] = normalized;
       } catch (error) { add("savings", key, key, error.message, isObject(value) ? value : {}, true); }
@@ -142,51 +514,103 @@
     });
     for (const [key] of Object.entries(months)) {
       const conflict = held.get(`savings:${key}`);
-      if (conflict) {
+      if (conflict?.status === "pending") {
         conflict.incoming ||= isObject(months[key]) ? months[key] : {};
         conflict.savingsLogs = logs.filter(log => log.month === key && log.type !== "manual");
       }
     }
-    const localHasLedger = local.transactions.length || local.logs.length || Object.keys(local.months).length;
+    const anonymousKey = flow => JSON.stringify([D.currencyCents(flow.amount), flow.type || "manual_increase",
+      flow.month || "", String(flow.title || "").trim(), String(flow.note || "").trim()]);
+    const anonymousHistory = new Set(local.transactions.filter(flow => String(flow.id).startsWith("import-savings:")).map(anonymousKey));
+    const sourceHasLedger = Array.isArray(raw.transactions) || Object.hasOwn(raw, "currentBalance");
     const source = { months: available, logs: logs.filter(log => !held.has(`savings:${log.month}`)) };
-    if (localHasLedger) {
-      for (const [position, flow] of (raw.transactions || []).entries()) {
-        if (isObject(flow) && !D.isCentAmount(flow.amount)) {
-          const conflict = add("savings", `flow:${position}`, flow.title || "储蓄流水", "储蓄金额或累计余额超出可精确记录的范围，请核对金额", flow, true);
-          conflict.kind = "flow";
-        }
-      }
-    }
+    let acceptedFlows = prepareSavingsFlows(raw, months, localHasLedger, available, logs, add, held, operationMonths, corrections);
     if (!localHasLedger) {
-      let balance = 0;
-      const flows = Array.isArray(raw.transactions) ? raw.transactions
-        : raw.currentBalance ? [{ id: "legacy-opening-balance", type: "opening_balance", title: "期初存款", amount: raw.currentBalance }] : [];
-      const accepted = [], seen = new Set();
-      const pending = key => held.has(`savings:${key}`);
-      for (const [position, flow] of flows.entries()) {
-        const key = String(flow?.month || "");
-        if (["monthly_saving", "monthly_adjustment", "reversal"].includes(flow?.type) && pending(key)) continue;
-        if (!isObject(flow) || seen.has(flow.operationId || flow.id)) continue;
-        try {
-          balance = D.validateSavingsChange(balance, flow.amount);
-          accepted.push(flow);
-          if (flow.operationId || flow.id) seen.add(flow.operationId || flow.id);
-        } catch (error) {
-          if (available[key] && ["monthly_saving", "monthly_adjustment", "reversal"].includes(flow.type)) {
-            const conflict = add("savings", key, key, error.message, available[key], true);
-            conflict.savingsLogs = logs.filter(log => log.month === key && log.type !== "manual");
-            delete available[key];
-          } else {
-            const conflict = add("savings", `flow:${position}`, flow.title || "储蓄流水", error.message, flow, true);
-            conflict.kind = "flow";
-          }
+      const admitted = index(acceptedFlows);
+      const orphans = acceptedFlows.filter(flow => flow.correctionFor && !matchesCorrectionParent(flow, admitted.get(flow.correctionFor)));
+      for (const flow of orphans) {
+        const conflict = add("savings", `flow:${positions.get(flow)}`, flow.title || "储蓄流水修正",
+          "这笔差额的原流水尚未通过校验，请先核对原流水", flow, true);
+        if (conflict.status === "pending") conflict.kind = "flow";
+        corrections.add(flow);
+        if (monthlyFlow(flow)) {
+          operationMonths.add(flow.month);
+          delete available[flow.month];
         }
       }
-      source.transactions = accepted.filter(flow => !["monthly_saving", "monthly_adjustment", "reversal"].includes(flow.type) || !pending(flow.month));
-      source.logs = source.logs.filter(log => !pending(log.month));
+      if (orphans.length) acceptedFlows = prepareSavingsFlows(raw, months, localHasLedger, available, logs, add, held, operationMonths, corrections);
     }
+    if (Array.isArray(raw.transactions)) {
+      if (raw.currentBalance != null && raw.currentBalance !== "") {
+        const ambiguous = flowGroups(raw.transactions.filter(isObject))
+          .some(group => group.some(flow => hasUnknownFlowType(flow) || !J.equal(flowProjection(flow), flowProjection(group[0]))));
+        const sourceLedger = D.normalizeSavingsData({ transactions: raw.transactions });
+        const ledgerBalance = sourceLedger.currentBalance;
+        if (!D.isCentAmount(raw.currentBalance) || !D.isCentAmount(ledgerBalance)
+          || !ambiguous && D.currencyCents(raw.currentBalance) !== D.currencyCents(ledgerBalance)) {
+          const reason = `备份汇总余额 ${money(raw.currentBalance)} 与可识别流水合计 ${money(ledgerBalance)} 不一致，请核对原备份`;
+          add("savings", "ledger-balance", "备份储蓄余额", reason);
+        }
+      }
+      const sums = new Map();
+      const monthlyFlows = new Map();
+      for (const flow of acceptedFlows) {
+        if (!monthlyFlow(flow)) continue;
+        sums.set(flow.month, (sums.get(flow.month) || 0) + D.currencyCents(flow.amount));
+        if (!monthlyFlows.has(flow.month)) monthlyFlows.set(flow.month, []);
+        monthlyFlows.get(flow.month).push(flow);
+      }
+      const legacyOpening = acceptedFlows.find(flow => flow.type === "opening_balance" && flow.id === "legacy-opening-balance");
+      const legacyTime = Date.parse(legacyOpening?.createdAt || "");
+      let removed = false;
+      for (const [key, amount] of sums) {
+        if (!amount || hasActual(available[key])) continue;
+        const related = monthlyFlows.get(key);
+        if (hasActual(local.months[key]) && actual(local.months[key]) === amount
+          && related.every(flow => knownFlow(flow)?.month === key)) {
+          delete available[key];
+          rows.push({ name: key, status: "duplicate", detail: "本机已确认这笔月度储蓄" });
+          continue;
+        }
+        const incoming = { ...available[key], actual: available[key]?.actual ?? amount / 100, confirmed: false };
+        const conflict = add("savings", key, key, "备份中的月份尚未确认或缺少月度记录，但已有对应流水，请核对后一次入账", incoming, true);
+        if (conflict.status === "pending") {
+          conflict.kind = "unconfirmed-month";
+          conflict.flowVariants = related;
+          conflict.savingsLogs = logs.filter(log => log.month === key && log.type !== "manual");
+        }
+        delete available[key];
+        removed = true;
+      }
+      for (const [key, value] of Object.entries(available)) {
+        if (!hasActual(value) || actual(value) === (sums.get(key) || 0)
+          || (hasActual(local.months[key]) && actual(value) === actual(local.months[key]))) continue;
+        const confirmedAt = Date.parse(value.confirmedAt || "");
+        // Some version 5 archives contain a ledger migrated from a pre-ledger aggregate.
+        if (legacyOpening && (confirmedAt <= legacyTime || monthlyFlows.get(key)?.[0]?.type === "monthly_adjustment")) continue;
+        const reason = sums.has(key) ? "已确认的月度金额与备份流水不一致，请核对实际储蓄"
+          : "已确认的储蓄月份缺少对应流水，请核对后入账";
+        add("savings", key, key, reason, value, true).savingsLogs = logs.filter(log => log.month === key && log.type !== "manual");
+        delete available[key];
+        removed = true;
+      }
+      if (removed) acceptedFlows = prepareSavingsFlows(raw, months, localHasLedger, available, logs, add, held, operationMonths, corrections);
+    }
+    if (localHasLedger) {
+      for (const flow of acceptedFlows) {
+        if (!monthlyFlow(flow) || !available[flow.month]) continue;
+        const existing = knownFlow(flow);
+        if (!existing || existing.month === flow.month) continue;
+        const conflict = add("savings", flow.month, flow.month, "同一笔来源流水已在另一个月份入账", months[flow.month], true);
+        if (conflict.status === "pending") conflict.flowVariants = [flow, existing];
+        delete available[flow.month];
+      }
+    }
+    if (!localHasLedger) source.transactions = acceptedFlows;
+    source.logs = source.logs.filter(log => !held.has(`savings:${log.month}`) && !operationMonths.has(log.month));
     const { savings, usedBackupLedger } = D.mergeSavingsData(local, source, undefined, {
-      force: !localHasLedger && !Array.isArray(raw.transactions) && !Object.hasOwn(raw, "currentBalance"),
+      force: !localHasLedger && !sourceHasLedger && !Object.keys(local.months).length,
+      adoptLedger: !localHasLedger && sourceHasLedger,
       onConflict: (key, item, error) => {
         const conflict = add("savings", key, key, error, item, true);
         conflict.savingsLogs = source.logs.filter(log => log.month === key && log.type !== "manual");
@@ -199,14 +623,111 @@
       for (const flow of savings.transactions.filter(flow => !flow.month || !savings.months[flow.month])) {
         rows.push({ name: flow.title, status: "added", detail: money(flow.amount) });
       }
+    } else if (localHasLedger) {
+      for (const flow of acceptedFlows) {
+        if (monthlyFlow(flow) && Object.hasOwn(months, flow.month)) continue;
+        const existing = knownFlow(flow);
+        const name = flow.title || "储蓄流水";
+        if (existing && [Number(existing.amount), correctedFlowAmount(existing, correctionTotals)].includes(Number(flow.amount))) {
+          rows.push({ name, status: "duplicate", detail: "本机已有这笔流水" });
+        } else if (!existing && ["manual_increase", "manual_decrease"].includes(flow.type) && Number(flow.amount)) {
+          const possibleDuplicate = String(flow.id).startsWith("import-savings:") && anonymousHistory.has(anonymousKey(flow));
+          const conflict = add("savings", `flow:${positions.get(flow)}`, name,
+            possibleDuplicate ? "本机已有相似的无编号流水，请核对是否为同一笔"
+              : "备份含有本机尚未入账的独立流水，请核对后决定是否合并", flow, true);
+          if (conflict.status === "pending") {
+            conflict.kind = "flow";
+            if (flow.correctionFor) conflict.postedCorrectionCents = correctionTotals.get(flow.correctionFor) || 0;
+          }
+        } else {
+          rows.push({ name, status: "retained", detail: "沿用本机账本，未采用备份中的期初或独立流水" });
+        }
+      }
     }
     return savings;
   }
 
-  async function plan(archive, local, file, report = () => {}) {
+  function rawCategoryNames(archive) {
+    const source = archive.collectionCategories || archive.categories || archive.categoryOrder || [];
+    return source.map(entry => typeof entry === "string" ? entry : entry?.name).filter(name => typeof name === "string" && name.trim());
+  }
+
+  function categoryDetails(rows, before, after, labels) {
+    const previous = new Set(before.map(item => D.categoryKey(item.name)));
+    const names = new Map(after.map(item => [D.categoryKey(item.name), item.name]));
+    const listed = new Set(rows.map(row => row.name));
+    const addedKeys = new Set(rows.filter(row => row.status === "added").map(row => D.categoryKey(row.name)));
+    for (const name of labels) {
+      const key = D.categoryKey(name);
+      const canonical = names.get(key);
+      if (!canonical || listed.has(name)) continue;
+      const added = !previous.has(key) && !addedKeys.has(key) && name === canonical;
+      rows.push({
+        name, status: added ? "added" : canonical === name ? "duplicate" : "retained",
+        detail: canonical === name ? canonical : `归入 ${canonical} · ${previous.has(key) ? "沿用本机分类" : "统一分类名称"}`,
+      });
+      listed.add(name);
+      if (added) addedKeys.add(key);
+    }
+  }
+
+  function recordImageDetails(rows, changes, previous, included) {
+    for (const { section, before, after } of changes) {
+      const image = cover(after);
+      if (!image || image === cover(before) || included.has(image)) continue;
+      rows.push({ name: after.name, status: previous.has(image) ? "duplicate" : "added", detail: section === "collection" ? "收藏封面" : "支出凭证" });
+      previous.add(image);
+      included.add(image);
+    }
+  }
+
+  function savedImages(snapshot, assets) {
+    const images = new Set(assets.map(asset => asset.src));
+    for (const row of [...snapshot.records, ...snapshot.lifeRecords]) if (cover(row)) images.add(cover(row));
+    return images;
+  }
+
+  function reviewBackupDeletions(events, local, exported, archive, decisions, add) {
+    const latest = new Map();
+    const reviewed = new Set(decisions.map(item => item.eventId));
+    const time = event => Date.parse(event.occurredAt) || 0;
+    for (const event of events) {
+      const id = String(event.entityId);
+      if (!local[event.module]?.has(id) || !exported[event.module] || exported[event.module].has(id)) continue;
+      if (event.type !== "delete" && !isObject(event.after)) continue;
+      const key = eventKey(event), prior = latest.get(key);
+      if (!prior || time(prior) < time(event) || time(prior) === time(event) && (prior.sequence || 0) < (event.sequence || 0)) {
+        latest.set(key, event);
+      }
+    }
+    const pending = new Map();
+    for (const event of latest.values()) {
+      const { module, entityId, before, after } = event;
+      const field = module === "collection" ? "records" : "lifeRecords";
+      if (event.type !== "delete" || event.source !== "manual" || !isObject(before) || after != null
+        || !Array.isArray(archive[field]) || reviewed.has(event.id)) continue;
+      const record = local[module].get(String(entityId));
+      const entry = add(module, `delete:${event.id}`, record.name || event.entityName, "备份已删除这条记录，本机仍有该记录，请确认是否删除");
+      if (entry.status !== "pending") continue;
+      Object.assign(entry, { kind: "backup-deletion", key: String(entityId),
+        deletion: { id: event.id, occurredAt: event.occurredAt, before } });
+      pending.set(event.id, entry);
+    }
+    return pending;
+  }
+
+  async function plan(archive, local, file, report = () => {}, previous = null) {
     const parsed = dataOf(archive);
+    archive = parsed.archive;
+    const unavailable = new Set((parsed.issues || []).map(issue => issue.section));
     const rows = Object.fromEntries(Object.keys(sections).map(key => [key, []]));
-    const held = new Map();
+    const held = new Map((previous?.conflicts || [])
+      .filter(item => item.status !== "resolved" && !isMergedSavingsConflict(item) && !isStaleLinkedCorrection(item, local.snapshot))
+      .map(item => [item.id, { ...item, events: [] }]));
+    const operationMonths = new Set();
+    for (const item of [...held.values()]) {
+      for (const month of item.linkedMonths || []) held.set(`savings:${month}`, item);
+    }
     const add = (section, key, name, reason, incoming = null, decision = false) => {
       const id = `${section}:${key}`;
       if (held.has(id)) return held.get(id);
@@ -214,10 +735,14 @@
       held.set(id, conflict);
       return conflict;
     };
+    for (const issue of parsed.issues || []) add(issue.section, `section:${issue.key}`, sections[issue.section], issue.reason);
     const snapshot = local.snapshot;
     const baseRows = { collection: index(snapshot.records), life: index(snapshot.lifeRecords) };
-    const rawRecords = parsed.records.map(row => isObject(row) && (!row.payments || Array.isArray(row.payments)) ? repairBackupRecord(row) : row);
-    const recordIds = new Set(rawRecords.map(idOf)), lifeIds = new Set(parsed.life.map(idOf));
+    const recordSource = file.fingerprint || file.rawFingerprint || crypto.randomUUID();
+    const collectionInput = identifyRecords(parsed.records, "collection", recordSource);
+    const lifeInput = identifyRecords(parsed.life, "life", recordSource);
+    const rawRecords = collectionInput.rows.map(row => isObject(row) && (!row.payments || Array.isArray(row.payments)) ? repairBackupRecord(row) : row);
+    const recordIds = new Set(rawRecords.map(idOf)), lifeIds = new Set(lifeInput.rows.map(idOf));
     const associated = event => event.module === "collection" ? recordIds.has(String(event.entityId))
       : event.module === "life" ? lifeIds.has(String(event.entityId))
       : event.module === "savings" && Object.hasOwn(parsed.months, event.entityId);
@@ -244,29 +769,39 @@
         add("logs", idOf(value) || String(position), value?.title || "历史日志", error.message);
       }
     }
-    const conflictingIds = new Set();
+    const deletionReviews = reviewBackupDeletions(events, baseRows,
+      { collection: recordIds, life: lifeIds }, archive, local.importDeletionDecisions || [], add);
+    const conflictingIds = new Set(), matchingCollections = new Set();
     for (const row of rawRecords.filter(isObject)) {
       const base = baseRows.collection.get(idOf(row));
-      if (base && isValidImportedRecord(row) && !(D.hasCollectionEditTimes(base) && D.hasCollectionEditTimes(row))
-        && !J.equal(J.collection(base), J.collection(row))) conflictingIds.add(idOf(row));
+      if (!base || !isValidImportedRecord(row) || J.equal(J.collection(base), J.collection(row))) continue;
+      matchingCollections.add(idOf(row));
+      if (!(D.hasCollectionEditTimes(base) && D.hasCollectionEditTimes(row))) conflictingIds.add(idOf(row));
     }
-    const records = mergeRows(D.recoverCollectionEditTimes(rawRecords, events, conflictingIds),
-      D.recoverCollectionEditTimes(snapshot.records, local.operationLogs, conflictingIds),
-      "collection", !(archive.version >= 5), add, rows.collection, held);
-    const life = mergeRows(parsed.life, snapshot.lifeRecords, "life", false, add, rows.life, held);
-    const savings = mergeSavings(archive.savings, parsed.months, snapshot.savings, rows.savings, add, held);
+    const deleted = new Set(localDeletedKeys(local.operationLogs));
+    const incomingRecords = D.recoverCollectionEditTimes(rawRecords, events, conflictingIds);
+    const currentRecords = D.recoverCollectionEditTimes(snapshot.records, local.operationLogs, conflictingIds);
+    const records = mergeRows(incomingRecords, currentRecords, "collection", collectionInput.generated, add, rows.collection, held, deleted, [
+      D.collectionTrackedEdits(currentRecords, local.operationLogs, matchingCollections),
+      D.collectionTrackedEdits(incomingRecords, events, matchingCollections),
+    ]);
+    const matchingLife = new Set([...lifeIds].filter(id => baseRows.life.has(id)));
+    const incomingLife = D.lifeEditHistory(lifeInput.rows, events, matchingLife);
+    const currentLife = D.lifeEditHistory(snapshot.lifeRecords, local.operationLogs, matchingLife);
+    const life = mergeRows(incomingLife.records, currentLife.records,
+      "life", lifeInput.generated, add, rows.life, held, deleted, [currentLife.changes, incomingLife.changes]);
+    const savings = mergeSavings(archive.savings, parsed.months, snapshot.savings, rows.savings, add, held, file, operationMonths);
+    const monthlyOwners = new Map();
+    for (const item of new Set(held.values())) {
+      if (item.status !== "pending" || !flowConflict(item)) continue;
+      const months = new Set((item.variants || [item.incoming]).filter(monthlyFlow).map(flow => flow.month));
+      for (const month of months) monthlyOwners.set(month, monthlyOwners.has(month) ? null : item);
+    }
     const categoryConfig = D.mergeCategoryConfigs(snapshot.collectionCategories, parsed.categoryConfig, records, DEFAULT_COLLECTION_CATEGORIES);
-    const categories = new Map(categoryConfig.map(item => [D.categoryKey(item.name), item.name]));
     const originalCategories = new Set(snapshot.collectionCategories.map(item => D.categoryKey(item.name)));
-    const explicitCategories = new Set(parsed.categoryConfig.map(item => D.categoryKey(item.name)));
-    const seenCategories = new Set();
-    for (const { name } of [...parsed.categoryConfig, ...records.map(record => ({ name: record.category }))]) {
-      const key = D.categoryKey(name);
-      if (!categories.has(key) || seenCategories.has(key) || (!explicitCategories.has(key) && originalCategories.has(key))) continue;
-      seenCategories.add(key);
-      const canonical = categories.get(key);
-      rows.categories.push({ name, status: originalCategories.has(key) ? canonical === name ? "duplicate" : "retained" : "added", detail: canonical === name ? canonical : `归入 ${canonical}` });
-    }
+    const newLabels = categoryConfig.filter(item => !originalCategories.has(D.categoryKey(item.name))).map(item => item.name);
+    const observedLabels = records.filter(row => row.category !== baseRows.collection.get(idOf(row))?.category).map(row => row.category);
+    categoryDetails(rows.categories, snapshot.collectionCategories, categoryConfig, [...newLabels, ...rawCategoryNames(archive), ...observedLabels]);
     const goodAssets = new Map(), currentAssets = index(local.operationAssets), assets = archive.operationAssets || [];
     for (const [position, asset] of assets.entries()) {
       try { await J.validateAsset(asset); goodAssets.set(asset.id, asset); }
@@ -274,7 +809,9 @@
       if (assets.length) report(position + 1, assets.length);
     }
     const splitParents = new Set();
-    const waitingEvent = (event) => held.has(eventKey(event)) || [...assetIds(event)].some(id => !goodAssets.has(id) && !currentAssets.has(id));
+    const waitingEvent = event => unavailable.has(event.module) || held.has(eventKey(event)) || deletionReviews.has(event.id)
+      || event.module === "savings" && operationMonths.has(String(event.entityId))
+      || [...assetIds(event)].some(id => !goodAssets.has(id) && !currentAssets.has(id));
     for (const event of events) if (event.parentId && waitingEvent(event)) splitParents.add(event.parentId);
     const importedEvents = [], allReferences = new Set(), safeReferences = new Set(), pendingReferences = new Set(), assetNames = new Map();
     for (const event of events) {
@@ -283,14 +820,17 @@
         allReferences.add(id);
         assetNames.set(id, event.entityName || event.title);
       }
-      if (splitParents.has(event.id)) continue;
+      if (splitParents.has(event.id) || unavailable.has(event.module)) continue;
       const entry = splitParents.has(event.parentId) ? { ...event, parentId: "" } : event;
       if (waitingEvent(event)) {
-        const owner = held.get(eventKey(event));
-        if ([...refs].every(id => goodAssets.has(id) || currentAssets.has(id)) && owner && editable(owner) && !savedEvents.has(event.id)) {
+        const owner = deletionReviews.get(event.id) || held.get(eventKey(event)) || (event.module === "savings" && monthlyOwners.get(String(event.entityId)));
+        if ([...refs].every(id => goodAssets.has(id) || currentAssets.has(id)) && owner?.status === "pending"
+          && (owner.kind === "backup-deletion" || editable(owner)) && !savedEvents.has(event.id)) {
           (owner.events ||= []).push(entry);
           for (const id of refs) pendingReferences.add(id);
-        } else if (!owner) add("logs", event.id, event.title || "历史日志", "对应的历史图片缺失或校验未通过");
+        } else if (!owner) add("logs", event.id, event.title || "历史日志",
+          operationMonths.has(String(event.entityId)) && event.module === "savings"
+            ? "对应月份仍有待核对的流水，请核对原备份中的历史日志" : "对应的历史图片缺失或校验未通过");
         continue;
       }
       rows.logs.push({ name: event.title || "历史日志", status: savedEvents.has(event.id) ? "duplicate" : "added", detail: [event.entityName, event.businessDate || event.occurredAt?.slice(0, 10)].filter(Boolean).join(" · ") });
@@ -308,19 +848,12 @@
       if (status === "added") importedAssets.push(asset);
     }
     const finalRecords = D.canonicalizeRecordCategories(records.map(I.normalizeRecord), categoryConfig);
-    const cover = row => row?.imageUrl || row?.catalogCoverImage || "";
-    const knownImages = new Set(local.operationAssets.map(asset => asset.src));
-    for (const row of [...snapshot.records, ...snapshot.lifeRecords]) if (cover(row)) knownImages.add(cover(row));
+    const knownImages = savedImages(snapshot, local.operationAssets);
     const countedImages = new Set([...goodAssets.values()].filter(asset => !allReferences.has(asset.id) || safeReferences.has(asset.id)).map(asset => asset.src));
-    for (const [section, records] of [["collection", finalRecords], ["life", life]]) {
-      for (const row of records) {
-        const image = cover(row);
-        if (!image || image === cover(baseRows[section].get(idOf(row))) || countedImages.has(image)) continue;
-        rows.images.push({ name: row.name, status: knownImages.has(image) ? "duplicate" : "added", detail: section === "collection" ? "收藏封面" : "支出凭证" });
-        knownImages.add(image);
-        countedImages.add(image);
-      }
-    }
+    const changes = [["collection", finalRecords], ["life", life]].flatMap(([section, items]) => items.map(after => ({
+      section, before: baseRows[section].get(idOf(after)), after,
+    })));
+    recordImageDetails(rows.images, changes, knownImages, countedImages);
     const present = {
       collection: Array.isArray(archive) || Object.hasOwn(archive, "records"), life: Object.hasOwn(archive, "lifeRecords"),
       savings: Object.hasOwn(archive, "savings"), categories: parsed.categoryConfig.length > 0 || rows.categories.length > 0,
@@ -329,8 +862,9 @@
     return {
       snapshot: { records: finalRecords, lifeRecords: life, savings, collectionCategories: categoryConfig },
       importedEvents, importedAssets, receipt: {
-        id: crypto.randomUUID(), version: 1, name: file.name, size: file.size, at: new Date().toISOString(),
-        rows, present, conflicts: [...held.values()], pendingAssets,
+        id: previous?.id || crypto.randomUUID(), version: previous ? previous.version + 1 : 1, name: file.name, size: file.size,
+        fingerprint: file.fingerprint, rawFingerprint: file.rawFingerprint, at: new Date().toISOString(), restoreEpoch: local.restoreEpoch || 0,
+        rows, present, conflicts: [...new Set(held.values())], pendingAssets,
         savingsDelta: D.currencyCents(savings.currentBalance) - D.currencyCents(snapshot.savings.currentBalance),
       },
     };
@@ -345,6 +879,15 @@
   const lifeFields = [["name", "名称"], ["category", "分类", ["衣", "食", "住", "行", "玩", "收藏"]], ["date", "支出日期", "date"], ["amount", "支出金额", "money"], ["note", "备注"]];
   const savingsFields = [["month", "月份"], ["salary", "工资", "money"], ["actual", "实际储蓄", "money"], ["confirmed", "确认状态", ["已确认", "未确认"]], ["note", "备注"]];
   const flowFields = [["title", "流水名称"], ["amount", "流水金额", "money"], ["note", "备注"]];
+  const monthlyFlowFields = [["month", "月份"], ["salary", "工资", "money"], ["amount", "本笔流水金额", "money"], ["note", "备注"]];
+  const collectionChoices = {
+    status: { label: "状态与售卖资料", props: ["status", "sale", "soldPrice", "soldDate", "wasPreorder"],
+      labels: ["状态", "成交价", "售出日期", "待卖状态", "挂价", "计划上架日期", "实际上架日期", "商品链接", "售卖备注"] },
+    arrival: { label: "实际到货", props: ["arrivalCompletedDate", "arrivalCompletedAt"], labels: ["实际到货日期"] },
+    paymentPlan: { label: "预计补款", plan: true, labels: ["预计补款"] },
+    arrivalPlan: { label: "预计到货", plan: true, labels: ["预计到货"] },
+  };
+  const statusFields = ["status", "soldDate", "soldPrice"];
   const field = ([key, label, type = "text"], local, incoming, preferred) => ({
     key, label, type, local: local?.[key], incoming: incoming?.[key], value: preferred?.[key] ?? "",
   });
@@ -357,10 +900,21 @@
     };
   }
 
-  function conflictView(conflict, snapshot) {
-    const { section, key, incoming } = conflict;
+  function conflictView(conflict, snapshot, variant = 0, targetMonth = null) {
+    const { section, key } = conflict;
+    if (conflict.kind === "backup-deletion") {
+      const local = (section === "collection" ? snapshot.records : snapshot.lifeRecords).find(row => idOf(row) === key);
+      const project = section === "collection" ? J.collection : J.life;
+      const labels = section === "collection" ? ["名称", "分类", "状态", "总价", "备注"] : ["名称", "分类", "支出日期", "支出金额", "备注"];
+      const current = project(local) || {};
+      return { fields: [], payments: [], deletion: {
+        time: conflict.deletion.occurredAt, exists: Boolean(local),
+        fields: labels.map(label => ({ label, local: current[label], source: conflict.deletion.before[label] })),
+      } };
+    }
+    const incoming = conflict.variants?.[variant] || conflict.incoming;
     if (!editable(conflict)) return { fields: [], payments: [], auto: false };
-    let local, compared = incoming, base, specs, payments = [];
+    let local, compared = incoming, base, specs, payments = [], coverChoice = null, sourceChoices = [];
     if (section === "collection") {
       local = inCollection(snapshot.records.find(row => idOf(row) === key));
       compared = inCollection(incoming);
@@ -368,8 +922,17 @@
       // Retain invalid fields from the source so the editor can show and correct them.
       if (Array.isArray(incoming.payments)) for (const row of incoming.payments.filter(isObject)) if (row.id) incomingPayments.set(idOf(row), row);
       base = { ...compared, ...(local || {}) };
+      if (local && conflict.kind === "record-fields") base = D.mergeRecordFields(local, compared, section);
+      if (cover(local) || cover(compared)) {
+        const ambiguous = conflict.fields?.includes("imageUrl");
+        const selected = ambiguous ? "local" : cover(base) === cover(local) ? "local" : "incoming";
+        coverChoice = { local, incoming: compared, selected: !local || (!ambiguous && !cover(base) && !local.coverRemoved) ? "incoming" : selected };
+      }
       if (local && /日期|早于/.test(conflict.reason) && compared.purchaseDate) base.purchaseDate = compared.purchaseDate;
       specs = collectionFields;
+      sourceChoices = Object.entries(collectionChoices).filter(([field]) => local && conflict.fields?.includes(field))
+        .map(([field, item]) => ({ field, ...item, local: J.collection(local), incoming: J.collection(compared) }));
+      if (sourceChoices.some(item => item.field === "status")) specs = specs.filter(([field]) => !statusFields.includes(field));
       payments = [...new Set([...localPayments.keys(), ...incomingPayments.keys()])].map((id, position) => {
         const before = localPayments.get(id), after = incomingPayments.get(id);
         const selected = before || after;
@@ -377,35 +940,68 @@
       });
     } else if (section === "life") {
       local = snapshot.lifeRecords.find(row => idOf(row) === key);
-      base = { ...local, ...incoming };
+      base = local ? D.mergeRecordFields(local, incoming, section) : { ...incoming };
+      if (cover(local) || cover(incoming)) {
+        coverChoice = { local, incoming, selected: local && cover(base) === cover(local) ? "local" : "incoming", label: "图片" };
+      }
       specs = lifeFields;
-    } else if (conflict.kind === "flow") {
-      base = incoming;
+    } else if (conflict.kind === "flow-correction") {
+      const root = snapshot.savings.transactions.find(flow => idOf(flow) === conflict.localFlowId);
+      local = root && { ...root, amount: correctedFlowAmount(root, savingsCorrections(snapshot.savings.transactions)) };
+      base = { ...incoming, type: root?.type || incoming.type };
+      specs = [["amount", "更正后金额", "money"], ["note", "修正说明"]];
+    } else if (flowConflict(conflict)) {
+      base = conflict.needsOpeningBalance ? { ...incoming, amount: "" } : incoming;
       specs = flowFields;
+      if (postsMonthly(incoming)) {
+        const target = targetMonth ?? incoming.month;
+        const existing = snapshot.savings.months[target];
+        base = { ...base, month: target, salary: existing?.salary ?? conflict.backupMonths?.[incoming.month]?.salary,
+          note: existing?.note ?? conflict.backupMonths?.[incoming.month]?.note ?? base.note };
+        local = existing && { ...existing, month: target };
+        specs = monthlyFlowFields;
+      }
     } else {
-      local = snapshot.savings.months[key];
-      const labels = row => row && { ...row, month: key, confirmed: (row.confirmed ?? (row.actual != null && row.actual !== "")) ? "已确认" : "未确认" };
-      compared = labels(incoming);
-      local = labels(local);
-      base = { ...local, ...compared };
+      const sourceMonth = conflict.linkedMonths?.length ? incoming.month : key;
+      const target = targetMonth ?? sourceMonth;
+      const labels = (row, month) => row && { ...row, month, confirmed: (row.confirmed ?? (row.actual != null && row.actual !== "")) ? "已确认" : "未确认" };
+      compared = labels(incoming, sourceMonth);
+      local = labels(snapshot.savings.months[target], target);
+      base = { ...local, ...compared, month: target };
       specs = savingsFields;
     }
-    const view = { local, compared, base, fields: specs.map(item => field(item, local, compared, base)), payments, auto: false };
+    const view = { local, compared, base, fields: specs.map(item => field(item, local, compared, base)), payments, coverChoice, sourceChoices, auto: false };
+    if (conflict.needsOpeningBalance) view.fields.find(item => item.key === "amount").allowSource = false;
     try {
       view.candidate = candidate(conflict, view);
-      view.auto = !conflict.decision;
+      view.auto = !conflict.decision || conflict.kind === "deleted-record" && !local;
     } catch (error) { view.error = error.message; }
     return view;
   }
 
   function candidate(conflict, view, form = null) {
     if (!editable(conflict)) throw Error("这条来源记录无法写入，请核对原备份或丢弃此项");
+    if (conflict.kind === "deleted-record" && !form && !view.local) {
+      if (conflict.section === "collection" && isValidImportedRecord(view.compared)) return I.normalizeRecord(view.compared);
+      if (conflict.section === "life" && isValidImportedExpense(view.compared)) return view.compared;
+    }
     const result = { ...view.base };
     for (const item of view.fields) {
       const value = String(form?.get(item.key) ?? item.value).trim();
       if (item.type === "money" && value && !D.isCentAmount(value)) throw Error(`${item.label}须使用可精确记录到分的金额`);
       if (item.type === "integer" && value && (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value)))) throw Error(`${item.label}须使用有效整数`);
       result[item.key] = ["money", "integer"].includes(item.type) ? value === "" ? null : Number(value) : value;
+    }
+    if (view.coverChoice) {
+      const source = form?.get("coverSource") || view.coverChoice.selected;
+      const record = view.coverChoice[source];
+      if (!["local", "incoming"].includes(source) || !record) throw Error("请选择有效的图片来源");
+      result.imageUrl = record.imageUrl || "";
+      if (conflict.section === "collection") {
+        result.catalogCoverImage = record.catalogCoverImage || "";
+        if (record.coverRemoved === true) result.coverRemoved = true;
+        else delete result.coverRemoved;
+      }
     }
     if (conflict.section === "collection") {
       const key = conflict.key;
@@ -415,6 +1011,21 @@
       result.purchaseDateUnknown = !result.purchaseDate;
       result.pricePending = result.price == null;
       result.legacyPaid ??= 0;
+      for (const choice of view.sourceChoices) {
+        const source = form?.get(`source-${choice.field}`) || "local";
+        if (!["local", "incoming"].includes(source)) throw Error("请选择有效的资料来源");
+        const record = source === "local" ? view.local : view.compared;
+        if (choice.plan) {
+          D.copyCollectionPlan(result, choice.field, record);
+          result.expectedDate = "";
+          result.expectedQuarter = "";
+        } else {
+          for (const prop of choice.props) {
+            if (Object.hasOwn(record, prop)) result[prop] = record[prop];
+            else delete result[prop];
+          }
+        }
+      }
       result.payments = view.payments.flatMap(payment => {
         const { position, value, id } = payment;
         if (form && !form.has(`keep-${position}`)) return [];
@@ -448,60 +1059,178 @@
       if (!isValidImportedExpense(record)) throw Error("请选择有效的支出分类、日期和金额");
       return record;
     }
-    if (conflict.kind === "flow") {
-      if (result.amount == null || result.amount === 0) throw Error("请填写非零的流水金额");
-      const id = result.id || `import-${conflict.id}`;
+    if (flowConflict(conflict)) {
+      if (result.amount == null || result.amount === 0 && conflict.kind !== "flow-correction") throw Error("请填写有效的流水金额");
+      const issue = savingsFlowProblem(result);
+      if (issue) throw Error(issue);
+      if (conflict.kind !== "flow-correction" && postsMonthly(result) && (result.salary == null || result.salary < 0)) {
+        throw Error("请填写有效的工资金额");
+      }
+      const id = result.id || result.operationId || "";
       return { ...result, id, operationId: result.operationId || id };
     }
     if (!monthKey(result.month)) throw Error("请填写有效月份，例如 2026-12");
     if (result.salary == null || result.salary < 0) throw Error("请填写有效的工资金额");
+    if (conflict.kind === "unconfirmed-month" && (result.confirmed !== "已确认" || result.actual == null)) {
+      throw Error("请核对实际储蓄并将月份设为已确认，或丢弃此项");
+    }
     return { ...result, confirmed: result.confirmed === "已确认" };
   }
 
-  function resolve(saved, conflict, value, discard) {
+  function resolve(saved, conflict, value, discard, restore = false) {
     const receipt = structuredClone(saved.receipt);
-    const entry = receipt.conflicts.find(row => row.id === conflict.id && row.status === "pending");
-    if (!entry) throw Error("这条冲突已处理，请查看最新结果");
-    const snapshot = saved.snapshot;
+    const pending = receipt.conflicts.find(row => row.id === conflict.id && row.status === "pending");
+    if (!pending) throw Error("这条冲突已处理，请查看最新结果");
+    const snapshot = structuredClone(saved.snapshot);
+    const entry = restorationConflict(pending, snapshot, localDeletedKeys(saved.operationLogs));
+    if (!discard && entry.kind === "deleted-record" && !restore) throw Error("本机已删除这条记录，请确认是否从备份恢复");
     const oldBalance = D.currencyCents(snapshot.savings.currentBalance);
     const now = new Date().toISOString();
     const recorded = !discard;
+    const deletion = entry.kind === "backup-deletion" ? entry.deletion : null;
+    const originalFlowKeys = conflictFlowKeys(entry);
     const importedEvents = [], importedAssets = [];
-    if (recorded) {
+    let imageChange = null, previousImages;
+    if (deletion) {
+      if (recorded) {
+        const field = entry.section === "collection" ? "records" : "lifeRecords";
+        const before = snapshot[field].find(item => idOf(item) === entry.key);
+        if (before) {
+          snapshot[field] = snapshot[field].filter(item => idOf(item) !== entry.key);
+          receipt.rows[entry.section].push({ name: entry.name, status: "deleted", detail: "已确认按备份删除本机记录" });
+        } else {
+          receipt.rows[entry.section].push({ name: entry.name, status: "retained", detail: "本机记录已删除" });
+        }
+      }
+    } else if (recorded) {
+      if (entry.kind === "unknown-flow") throw Error("请先更正原备份里的流水类型");
+      if (entry.kind === "flow-identity") throw Error("请先核对原备份里的流水类型、月份或修正关系");
+      if (isMergedSavingsConflict(entry)) throw Error("请重新选择原备份，将不同来源流水分开核对");
+      if (entry.section === "savings" && originalFlowKeys.length) {
+        const alternativeMonths = new Set((entry.flowVariants || []).filter(monthlyFlow).map(flow => flow.month));
+        const resolvedAlternative = receipt.conflicts.find(item => item.section === "savings" && item.status === "resolved"
+          && (conflictFlowKeys(item).some(key => originalFlowKeys.includes(key))
+            || !item.sourceFlowKeys && item.reason === entry.reason && alternativeMonths.has(item.key)
+              && hasActual(snapshot.savings.months[item.key])));
+        if (resolvedAlternative) throw Error("同一笔来源流水的另一版本已处理，请保留已入账版本");
+      }
       let row;
       if (entry.section === "collection" || entry.section === "life") {
         const field = entry.section === "collection" ? "records" : "lifeRecords";
         const before = snapshot[field].find(item => idOf(item) === entry.key);
+        if (entry.kind === "deleted-record" && before) throw Error("本机已有同编号的记录，请重新选择备份核对");
         let record = { ...value, updatedAt: now };
         if (field === "records") {
-          snapshot.collectionCategories = D.ensureCategoryConfig(snapshot.collectionCategories, record.category).categories;
+          const oldCategories = snapshot.collectionCategories;
+          snapshot.collectionCategories = D.ensureCategoryConfig(oldCategories, record.category).categories;
           [record] = D.canonicalizeRecordCategories([record], snapshot.collectionCategories);
           record = D.trackCollectionEdit(record, before);
+          if (before?.category !== record.category || value.category !== record.category) {
+            categoryDetails(receipt.rows.categories, oldCategories, snapshot.collectionCategories, [record.category, value.category]);
+          }
+        } else record = D.trackLifeEdit(record, before);
+        if (entry.fields?.length) {
+          record.fieldUpdatedAt = { ...record.fieldUpdatedAt, ...Object.fromEntries(entry.fields.map(field => [field, now])) };
+          if (entry.fields.includes("imageUrl") && field === "records") record.fieldUpdatedAt.catalogCoverImage = now;
+        }
+        if (cover(record) && cover(record) !== cover(before)) {
+          previousImages = savedImages(snapshot, saved.operationAssets);
+          imageChange = { section: entry.section, before, after: record };
         }
         snapshot[field] = before ? snapshot[field].map(item => idOf(item) === entry.key ? record : item) : [record, ...snapshot[field]];
-        row = describe(entry.section, entry.incoming, before, record);
-      } else if (entry.kind === "flow") {
-        const existing = snapshot.savings.transactions.find(item => idOf(item) === idOf(value) || item.operationId === value.operationId);
-        if (existing && Number(existing.amount) !== value.amount) throw Error("本机已有同编号的储蓄流水，请核对后保留原记录");
-        if (!existing) {
-          snapshot.savings.currentBalance = D.validateSavingsChange(snapshot.savings.currentBalance, value.amount);
-          snapshot.savings.transactions.push({ ...value, createdAt: value.createdAt || now });
+        row = describe(entry.section, value, before, record);
+      } else if (entry.kind === "flow-correction") {
+        const savings = snapshot.savings;
+        const root = savings.transactions.find(flow => idOf(flow) === entry.localFlowId);
+        if (!root || root.correctionFor || value.type !== root.type || (postsMonthly(root) && value.month !== root.month)) {
+          throw Error("本机来源流水已变化，请重新核对");
         }
-        row = { name: value.title || entry.name, status: existing ? "duplicate" : "added", detail: money(value.amount) };
+        const issue = savingsFlowProblem(value);
+        if (issue) throw Error(issue);
+        const before = correctedFlowAmount(root, savingsCorrections(savings.transactions));
+        const delta = D.savingsActualDelta(before, value.amount);
+        const sourceKeys = entry.sourceFlowKeys ? originalFlowKeys : [];
+        if (delta !== 0) {
+          savings.currentBalance = D.validateSavingsChange(savings.currentBalance, delta);
+          const monthly = postsMonthly(root);
+          const currentMonth = monthly && savings.months[root.month];
+          if (currentMonth?.confirmed) {
+            const posted = D.savingsMonthPostedAmount(savings, root.month);
+            currentMonth.actual = D.validateSavingsChange(posted ?? 0, delta);
+            currentMonth.confirmedAt = now;
+          }
+          const id = `savings-correction:${crypto.randomUUID()}`;
+          savings.transactions.push({
+            id, operationId: id, correctionFor: idOf(root), amount: delta,
+            type: monthly ? "monthly_adjustment" : delta > 0 ? "manual_increase" : "manual_decrease",
+            month: monthly ? root.month : "", title: `修正${root.title || "储蓄流水"}`,
+            note: value.note || `金额由 ${money(before)} 修正为 ${money(value.amount)}`, createdAt: now,
+            ...(sourceKeys.length ? { importSourceKeys: sourceKeys } : {}),
+          });
+        } else if (sourceKeys.length) {
+          const existing = savings.transactions.findLast(flow => flow.correctionFor === idOf(root));
+          if (existing) existing.importSourceKeys = [...new Set([...(existing.importSourceKeys || []), ...sourceKeys])];
+        }
+        row = { name: value.title || entry.name, status: delta ? "updated" : "duplicate",
+          detail: `${money(before)} → ${money(value.amount)} · 差额 ${money(delta)}` };
+      } else if (flowConflict(entry)) {
+        if (hasUnknownFlowType(value)) throw Error("请先更正原备份里的流水类型");
+        const issue = savingsFlowProblem(value);
+        if (issue) throw Error(issue);
+        const id = value.id || `import-savings:${receipt.fingerprint || receipt.id}:${entry.key}`;
+        const source = { ...value, id, operationId: value.operationId || id };
+        const keys = [...new Set([...originalFlowKeys, ...storedFlowKeys(source)])];
+        const existing = snapshot.savings.transactions.find(item => matchesFlow(item, keys));
+        const monthly = postsMonthly(value);
+        if (existing && (Number(existing.amount) !== value.amount || monthly && existing.month !== value.month)) {
+          throw Error("本机已有同编号的储蓄流水，请核对后保留原记录");
+        }
+        if (!existing) {
+          if (source.correctionFor) {
+            const parent = snapshot.savings.transactions.find(item => idOf(item) === source.correctionFor);
+            if (!matchesCorrectionParent(source, parent)) {
+              throw Error("这笔差额修正还缺少对应的原流水，请先合并原流水并核对月份");
+            }
+            const posted = savingsCorrections(snapshot.savings.transactions).get(source.correctionFor) || 0;
+            if (posted !== (entry.postedCorrectionCents || 0)) {
+              throw Error("原流水已有新的修正，请从资料保险箱重新选择备份核对最终金额");
+            }
+          }
+          snapshot.savings.currentBalance = D.validateSavingsChange(snapshot.savings.currentBalance, value.amount);
+          if (monthly) {
+            const previous = D.savingsMonthPostedAmount(snapshot.savings, value.month);
+            const actual = D.validateSavingsChange(previous ?? 0, value.amount);
+            if (!D.isCentAmount(value.salary) || value.salary < 0) throw Error("请填写有效的工资金额");
+            snapshot.savings.months[value.month] = { salary: value.salary, actual, confirmed: true, confirmedAt: now, note: value.note || "" };
+          }
+          const { salary, ...transaction } = source;
+          snapshot.savings.transactions.push({ ...transaction, createdAt: transaction.createdAt || now, importSourceKeys: keys });
+        }
+        row = { name: value.title || entry.name, status: existing ? "duplicate" : "added",
+          detail: monthly ? `${value.month} · ${money(value.amount)}` : money(value.amount) };
       } else {
         const { month, ...rest } = value;
         const before = snapshot.savings.months[month];
         const updated = { ...rest, confirmedAt: value.confirmed ? now : "" };
-        const logs = month === entry.key ? entry.savingsLogs || [] : [];
+        const existing = originalFlowKeys.length && snapshot.savings.transactions.find(item => matchesFlow(item, originalFlowKeys));
+        const delta = D.savingsMonthDelta(snapshot.savings, month, updated);
+        if (existing && (existing.month !== month || delta !== 0)) throw Error("同一笔来源流水已入账，请核对原流水后保留已入账版本");
+        const logs = (entry.savingsLogs || []).filter(log => log.month === month && (month === entry.key || entry.linkedMonths?.includes(month)));
+        const previousFlowCount = snapshot.savings.transactions.length;
         snapshot.savings = D.mergeSavingsData(snapshot.savings, { months: { [month]: updated }, logs }, now, { force: true }).savings;
+        if (originalFlowKeys.length && snapshot.savings.transactions.length > previousFlowCount) {
+          snapshot.savings.transactions.at(-1).importSourceKeys = originalFlowKeys;
+        }
         row = savingsRow(month, before, updated, updated);
       }
       receipt.rows[entry.section].push(row);
+    }
+    if (recorded || deletion) {
       const existing = index(saved.operationLogs), savedAssets = index(saved.operationAssets), refs = new Set();
       for (const event of entry.events || []) {
         if (existing.has(event.id)) continue;
-        if (entry.section === "savings" && entry.kind !== "flow" && value.month !== entry.key) continue;
-        if (entry.section === "collection" && event.id.startsWith(`payment:${entry.key}:`)) {
+        if (entry.section === "savings" && (!flowConflict(entry) || postsMonthly(value)) && value.month !== String(event.entityId)) continue;
+        if (!deletion && entry.section === "collection" && event.id.startsWith(`payment:${entry.key}:`)) {
           const payment = value.payments.find(payment => payment.id === event.id.slice(`payment:${entry.key}:`.length));
           if (!payment || event.amountCents !== -I.cents(payment.amount) || event.businessDate && event.businessDate !== payment.date) continue;
         }
@@ -515,16 +1244,27 @@
           receipt.rows.images.push({ name: entry.name, status: "added", detail: "历史图片" });
         }
       }
+      if (imageChange) recordImageDetails(receipt.rows.images, [imageChange], previousImages, new Set(importedAssets.map(asset => asset.src)));
     }
-    receipt.conflicts = receipt.conflicts.map(item => item !== entry ? item : {
-      id: item.id, section: item.section, key: item.key, name: item.name, reason: item.reason, status: discard ? "discarded" : "resolved",
+    receipt.conflicts = receipt.conflicts.map(item => {
+      const alternative = item !== pending && recorded && item.section === "savings" && item.status === "pending"
+        && conflictFlowKeys(item).some(key => originalFlowKeys.includes(key));
+      if (item !== pending && !alternative) return item;
+      return {
+        id: item.id, section: item.section, key: item.key, name: item.name, linkedMonths: item.linkedMonths,
+        ...(recorded && item === pending && originalFlowKeys.length ? { sourceFlowKeys: originalFlowKeys } : {}),
+        reason: alternative ? "同一笔流水已采用另一版本" : deletion && discard ? "已确认保留本机记录" : item.reason,
+        status: discard || alternative ? "discarded" : "resolved",
+      };
     });
     const stillNeeded = new Set(receipt.conflicts.flatMap(item => (item.events || []).flatMap(event => [...assetIds(event)])));
     receipt.pendingAssets = receipt.pendingAssets.filter(asset => stillNeeded.has(asset.id));
     receipt.savingsDelta += D.currencyCents(snapshot.savings.currentBalance) - oldBalance;
     receipt.version++;
-    return { receipt, snapshot, importedEvents, importedAssets };
+    return { receipt, snapshot, importedEvents, importedAssets,
+      importDeletionDecision: deletion && { eventId: deletion.id, choice: recorded ? "delete" : "keep" } };
   }
 
-  scope.MiniImportData = { sections, editable, display, plan, conflictView, candidate, resolve };
+  scope.MiniImportData = { sections, editable, display, plan, conflictView, candidate, resolve, flowConflict, postsMonthly, isMergedSavingsConflict,
+    isStaleLinkedCorrection, localDeletedKeys, restorationConflict };
 })(window);

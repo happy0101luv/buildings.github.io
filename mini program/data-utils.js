@@ -9,25 +9,45 @@
     return normalizedText(String(value ?? "").normalize("NFKC"));
   }
 
+  const collectionPlanTypes = { paymentPlan: "payment", arrivalPlan: "arrival" };
+  const hasPreorder = record => record.status === "预定中" || record.wasPreorder === true;
   const collectionFieldGroups = {
     name: ["name"], series: ["series"], category: ["category"], quantity: ["quantity"], note: ["note"],
     imageUrl: ["imageUrl", "coverRemoved"], catalogCoverImage: ["catalogCoverImage"],
     purchaseDate: ["date", "purchaseDate", "purchaseDateUnknown"],
     status: ["status", "sale", "soldPrice", "soldDate", "wasPreorder"],
     arrival: ["arrivalCompletedDate", "arrivalCompletedAt"],
+    paymentPlan: ["dueDate", "dueQuarter"], arrivalPlan: ["arrivalDate", "arrivalQuarter"],
+    preorderPrice: ["price", "totalPrice", "pricePending"],
   };
   const collectionDetailFields = Object.keys(collectionFieldGroups);
   const collectionLogFields = {
     name: ["名称"], series: ["厂牌与系列"], category: ["分类"], quantity: ["数量"], note: ["备注"],
     imageUrl: ["封面", "已移除封面"], catalogCoverImage: ["封面"], purchaseDate: ["购买日期"], arrival: ["实际到货日期"],
+    paymentPlan: ["预计补款"], arrivalPlan: ["预计到货"], preorderPrice: ["总价", "总价待定"],
     status: ["状态", "成交价", "售出日期", "待卖状态", "挂价", "计划上架日期", "实际上架日期", "商品链接", "售卖备注"],
   };
+  const lifeLogFields = {
+    name: "名称", category: "分类", amount: "支出金额", date: "支出日期", note: "备注", imageUrl: "图片",
+  };
+  const lifeDetailFields = Object.keys(lifeLogFields);
+  const lifeFieldValue = (record, field) => globalScope.MiniOperation.life(record)[lifeLogFields[field]];
+  const recordFieldTime = (record, field) => record.fieldUpdatedAt?.[field] ?? record.updatedAt ?? record.createdAt ?? "";
+  const editTime = time => Date.parse(time) || 0;
 
   function collectionFieldValue(record, field) {
     return field === "quantity" ? Number(record[field] || 1) : String(record[field] ?? "");
   }
 
   function collectionFieldChanged(first, second, field) {
+    if (field === "preorderPrice") {
+      return (hasPreorder(first) || hasPreorder(second))
+        && globalScope.MiniInvestment.totalCents(first) !== globalScope.MiniInvestment.totalCents(second);
+    }
+    if (Object.hasOwn(collectionPlanTypes, field)) {
+      return globalScope.MiniInvestment.schedule(first, collectionPlanTypes[field]).label
+        !== globalScope.MiniInvestment.schedule(second, collectionPlanTypes[field]).label;
+    }
     const props = collectionFieldGroups[field];
     if (props.length === 1) return collectionFieldValue(first, field) !== collectionFieldValue(second, field);
     return props.some(prop => {
@@ -38,7 +58,8 @@
   }
 
   function hasCollectionEditTimes(record) {
-    return collectionDetailFields.every(field => Object.hasOwn(record?.fieldUpdatedAt || {}, field));
+    return collectionDetailFields.every(field => Object.hasOwn(record?.fieldUpdatedAt || {}, field)
+      || field === "preorderPrice" && record && !hasPreorder(record));
   }
 
   function trackCollectionEdit(record, previous) {
@@ -56,6 +77,75 @@
       fields.purchasePrice = time;
     }
     return { ...record, fieldUpdatedAt: fields };
+  }
+
+  function trackLifeEdit(record, previous) {
+    const fieldUpdatedAt = { ...previous?.fieldUpdatedAt };
+    for (const field of lifeDetailFields) {
+      fieldUpdatedAt[field] = !previous || lifeFieldValue(record, field) !== lifeFieldValue(previous, field)
+        ? record.updatedAt
+        : fieldUpdatedAt[field] ?? previous.createdAt ?? previous.updatedAt ?? "";
+    }
+    return { ...record, fieldUpdatedAt };
+  }
+
+  function lifeEditHistory(records, events, matchingIds) {
+    const changes = new Map();
+    if (!matchingIds.size) return { records, changes };
+    const history = new Map();
+    for (const event of events) {
+      const id = String(event.entityId);
+      if (event.module !== "life" || event.source !== "manual" || !matchingIds.has(id) || !editTime(event.occurredAt)) continue;
+      if (!history.has(id)) history.set(id, []);
+      history.get(id).push(event);
+    }
+    const recovered = records.map(record => {
+      const id = String(record?.id);
+      const edits = history.get(id);
+      if (!edits) return record;
+      edits.sort((a, b) => editTime(b.occurredAt) - editTime(a.occurredAt) || (b.sequence || 0) - (a.sequence || 0));
+      const latest = edits[0];
+      const recent = latest.after && Math.abs(editTime(latest.occurredAt) - updatedTime(record)) <= 1000;
+      const createdAt = record.createdAt || edits.find(event => event.type === "create")?.occurredAt || "";
+      const fieldUpdatedAt = { ...record.fieldUpdatedAt };
+      const verified = {};
+      for (const field of lifeDetailFields) {
+        const entry = edits.find(event => event.changes.some(change => change.field === lifeLogFields[field]));
+        const change = entry?.changes.find(item => item.field === lifeLogFields[field]);
+        const value = lifeFieldValue(record, field);
+        const knownTime = editTime(fieldUpdatedAt[field]);
+        const matches = change && change.after === value;
+        if (matches && (knownTime ? Math.abs(knownTime - editTime(entry.occurredAt)) <= 1000 : recent) && entry.type === "edit") {
+          verified[field] = change;
+        }
+        if (!Object.hasOwn(fieldUpdatedAt, field) && recent) {
+          if (matches) fieldUpdatedAt[field] = entry.occurredAt;
+          else if (!entry) fieldUpdatedAt[field] = createdAt;
+        }
+      }
+      changes.set(id, verified);
+      return recent ? { ...record, fieldUpdatedAt } : record;
+    });
+    return { records: recovered, changes };
+  }
+
+  function recordEditConflicts(local, incoming, type) {
+    const project = type === "life" ? globalScope.MiniOperation.life : globalScope.MiniOperation.collection;
+    const first = project(local), second = project(incoming);
+    const fields = type === "life" ? lifeLogFields : collectionLogFields;
+    return Object.entries(fields).filter(([field, labels]) => {
+      if (field === "catalogCoverImage") return false;
+      if (field === "preorderPrice" && !hasPreorder(local) && !hasPreorder(incoming)) return false;
+      const differs = [labels].flat().some(label => label === "分类" && type === "collection"
+        ? categoryKey(first[label]) !== categoryKey(second[label]) : first[label] !== second[label]);
+      if (!differs) return false;
+      const a = editTime(recordFieldTime(local, field)), b = editTime(recordFieldTime(incoming, field));
+      if (a === b) return true;
+      if (a && b) return false;
+      const known = a ? local : incoming;
+      const unknown = a ? incoming : local;
+      return !editTime(known.fieldUpdatedAt?.[field]) && !Object.hasOwn(unknown.fieldUpdatedAt || {}, field);
+    }).map(([field]) => field);
   }
 
   function recoverCollectionEditTimes(records, events, conflictingIds) {
@@ -81,7 +171,15 @@
         if (Object.hasOwn(fieldUpdatedAt, field)) continue;
         const entry = edits.find(event => event.changes.some(change => collectionLogFields[field].includes(change.field)));
         const change = entry?.changes.find(change => collectionLogFields[field].includes(change.field));
-        if (field === "imageUrl" || field === "catalogCoverImage" || collectionFieldGroups[field].length > 1) {
+        if (field === "preorderPrice") {
+          const investment = globalScope.MiniInvestment;
+          if (hasPreorder(record) && (!entry || entry.after && investment.totalCents(record) === collectionPriceAt(entry))) {
+            fieldUpdatedAt[field] = entry?.occurredAt || createdAt;
+          }
+        } else if (Object.hasOwn(collectionPlanTypes, field)) {
+          const plan = globalScope.MiniInvestment.schedule(record, collectionPlanTypes[field]);
+          if (!entry || change.after === plan.label) fieldUpdatedAt[field] = entry?.occurredAt || createdAt;
+        } else if (field === "imageUrl" || field === "catalogCoverImage" || collectionFieldGroups[field].length > 1) {
           fieldUpdatedAt[field] = entry?.occurredAt || createdAt;
         }
         else if (change && String(change.after ?? "") === String(collectionFieldValue(record, field))) fieldUpdatedAt[field] = entry.occurredAt;
@@ -92,6 +190,39 @@
       if (!fieldUpdatedAt.purchasePrice && purchaseChange && globalScope.MiniInvestment.canCorrectPurchasePrice(record)) fieldUpdatedAt.purchasePrice = purchaseChange.occurredAt;
       return { ...record, fieldUpdatedAt };
     });
+  }
+
+  function collectionPriceAt(event) {
+    const price = event.after?.总价;
+    return price == null ? null : globalScope.MiniInvestment.cents(price, true);
+  }
+
+  function collectionTrackedEdits(records, events, matchingIds) {
+    const rows = new Map(records.filter(record => matchingIds.has(String(record?.id))).map(record => [String(record.id), record]));
+    const edits = new Map();
+    for (const event of events) {
+      const key = String(event.entityId), record = rows.get(key);
+      if (!record || event.module !== "collection" || event.source !== "manual" || event.type !== "edit" || !editTime(event.occurredAt)) continue;
+      for (const field of [...Object.keys(collectionPlanTypes), "preorderPrice"]) {
+        const time = editTime(record.fieldUpdatedAt?.[field]);
+        if (!time || Math.abs(time - editTime(event.occurredAt)) > 1000) continue;
+        const change = event.changes.find(item => item.field === collectionLogFields[field][0]);
+        const value = field === "preorderPrice" ? (globalScope.MiniInvestment.totalCents(record) == null ? null : globalScope.MiniInvestment.totalCents(record) / 100)
+          : globalScope.MiniInvestment.schedule(record, collectionPlanTypes[field]).label;
+        if (!change || change.after !== value) continue;
+        if (!edits.has(key)) edits.set(key, {});
+        const fields = edits.get(key);
+        if (!fields[field] || event.occurredAt > fields[field].occurredAt) fields[field] = { ...change, occurredAt: event.occurredAt };
+      }
+    }
+    return edits;
+  }
+
+  function copyCollectionPlan(target, field, source) {
+    const [date, quarter] = collectionFieldGroups[field];
+    const plan = globalScope.MiniInvestment.schedule(source, collectionPlanTypes[field]);
+    target[date] = plan.date;
+    target[quarter] = plan.quarter;
   }
 
   function recordFingerprint(record, type = "collection") {
@@ -121,29 +252,43 @@
   }
 
   function updatedTime(record) {
-    const value = Date.parse(record?.updatedAt || record?.createdAt || "");
-    return Number.isFinite(value) ? value : 0;
+    return editTime(record?.updatedAt || record?.createdAt || "");
   }
 
-  function fillMissingFields(primary, secondary, sameCollection) {
+  function mergeRecordFields(primary, secondary, type) {
     const merged = { ...secondary, ...primary };
-    if (!sameCollection || !globalScope.MiniInvestment) return merged;
     if (primary.fieldUpdatedAt || secondary.fieldUpdatedAt) {
+      const groups = type === "life" ? Object.fromEntries(lifeDetailFields.map(field => [field, [field]])) : collectionFieldGroups;
       const times = { ...primary.fieldUpdatedAt };
-      for (const field of collectionDetailFields) {
-        const primaryTime = primary.fieldUpdatedAt?.[field] ?? primary.updatedAt ?? primary.createdAt ?? "";
-        const secondaryTime = secondary.fieldUpdatedAt?.[field] ?? secondary.updatedAt ?? secondary.createdAt ?? "";
-        const fromSecondary = (Date.parse(secondaryTime) || 0) > (Date.parse(primaryTime) || 0);
+      for (const [field, props] of Object.entries(groups)) {
+        if (field === "preorderPrice" && !hasPreorder(primary) && !hasPreorder(secondary)) continue;
+        const primaryTime = recordFieldTime(primary, field);
+        const secondaryTime = recordFieldTime(secondary, field);
+        const fromSecondary = editTime(secondaryTime) > editTime(primaryTime);
         const source = fromSecondary ? secondary : primary;
-        for (const prop of collectionFieldGroups[field]) {
-          if (Object.hasOwn(source, prop)) merged[prop] = source[prop];
-          else if (source.fieldUpdatedAt && Object.hasOwn(source.fieldUpdatedAt, field)) delete merged[prop];
+        if (type === "collection" && Object.hasOwn(collectionPlanTypes, field)) {
+          copyCollectionPlan(merged, field, source);
+        } else {
+          for (const prop of props) {
+            if (Object.hasOwn(source, prop)) merged[prop] = source[prop];
+            else if (source.fieldUpdatedAt && Object.hasOwn(source.fieldUpdatedAt, field)) delete merged[prop];
+          }
         }
         times[field] = fromSecondary ? secondaryTime : primaryTime;
       }
       merged.fieldUpdatedAt = times;
+      if (type === "collection") {
+        merged.expectedDate = "";
+        merged.expectedQuarter = "";
+      }
     }
-    return globalScope.MiniInvestment.mergeRecordDetails(merged, secondary, primary);
+    return merged;
+  }
+
+  function fillMissingFields(primary, secondary, type) {
+    const merged = mergeRecordFields(primary, secondary, type);
+    return type === "collection" && globalScope.MiniInvestment
+      ? globalScope.MiniInvestment.mergeRecordDetails(merged, secondary, primary) : merged;
   }
 
   function mergeRecords(existingRecords, incomingRecords, type = "collection", allowLegacyDedup = true, { onRecord, onConflict } = {}) {
@@ -177,10 +322,10 @@
       const sameCollection = type === "collection";
       try {
         if (existingIndex != null && updatedTime(next) > updatedTime(current)) {
-          merged[index] = fillMissingFields(next, current, sameCollection);
+          merged[index] = fillMissingFields(next, current, type);
           summary.updated += 1;
         } else {
-          merged[index] = fillMissingFields(current, next, sameCollection);
+          merged[index] = fillMissingFields(current, next, type);
           if (sameCollection && merged[index].fieldUpdatedAt
             && (collectionDetailFields.some(field => collectionFieldChanged(merged[index], current, field))
               || globalScope.MiniInvestment?.totalCents(merged[index]) !== globalScope.MiniInvestment?.totalCents(current))) summary.updated += 1;
@@ -188,7 +333,7 @@
         }
       } catch (error) {
         if (!onConflict || error.code !== "MERGE_PAYMENT_CONFLICT") throw error;
-        onConflict(next, current, error.message);
+        onConflict(next, current, error.message, error);
         continue;
       }
       onRecord?.(next, current, merged[index]);
@@ -425,6 +570,26 @@
     }, 0) / 100;
   }
 
+  const monthlySavingsTypes = ["monthly_saving", "monthly_adjustment", "reversal"];
+  const savingsFlowTypes = [...monthlySavingsTypes, "opening_balance", "manual_increase", "manual_decrease"];
+
+  const isSavingsFlowType = type => savingsFlowTypes.includes(type);
+  const requiresSavingsMonth = type => type === "monthly_saving" || type === "monthly_adjustment";
+  const isMonthlySavingsFlow = flow => monthlySavingsTypes.includes(flow?.type) && /^\d{4}-(0[1-9]|1[0-2])$/.test(flow.month || "");
+
+  function savingsMonthPostedAmount(savings, month) {
+    const saved = savings.months?.[month];
+    if (saved?.confirmed && saved.actual != null) return saved.actual;
+    const entries = (savings.transactions || []).filter(flow => flow.month === month && isMonthlySavingsFlow(flow));
+    return entries.length ? savingsLedgerBalance(entries) : null;
+  }
+
+  function savingsMonthDelta(savings, month, entry) {
+    const previous = savings.months?.[month];
+    if (!entry.confirmed && (!previous?.confirmed || previous.actual == null)) return 0;
+    return savingsActualDelta(savingsMonthPostedAmount(savings, month), entry.confirmed ? entry.actual : null);
+  }
+
   function normalizeSavingsData(source) {
     const raw = source && typeof source === "object" ? source : {};
     const legacyCurrentBalance = Number(raw.currentBalance);
@@ -475,12 +640,16 @@
       transactions.push({
         id,
         operationId,
-        type: ["opening_balance", "monthly_saving", "monthly_adjustment", "manual_increase", "manual_decrease", "reversal"].includes(transaction.type) ? transaction.type : "manual_increase",
+        type: isSavingsFlowType(transaction.type) ? transaction.type : "manual_increase",
         month: /^\d{4}-\d{2}$/.test(String(transaction.month || "")) ? String(transaction.month) : "",
         title: String(transaction.title || "储蓄变动"),
         amount,
         note: String(transaction.note || "").trim().slice(0, 60),
         createdAt: transaction.createdAt || new Date().toISOString(),
+        ...(typeof transaction.correctionFor === "string" && transaction.correctionFor ? { correctionFor: transaction.correctionFor } : {}),
+        ...(Array.isArray(transaction.importSourceKeys)
+          ? { importSourceKeys: [...new Set(transaction.importSourceKeys.filter(key => typeof key === "string" && /^(?:id|op):.+/.test(key)))] }
+          : {}),
       });
     }
 
@@ -510,23 +679,30 @@
     return (currencyCents(nextActual) - currencyCents(previousActual)) / 100;
   }
 
-  function mergeSavingsData(local, incoming, createdAt = new Date().toISOString(), { force = false, onConflict } = {}) {
+  function mergeSavingsData(local, incoming, createdAt = new Date().toISOString(), { force = false, adoptLedger = false, onConflict } = {}) {
     const next = normalizeSavingsData(local);
     const imported = normalizeSavingsData(incoming);
     const localHasSavings = next.transactions.length || next.logs.length || Object.keys(next.months).length;
-    if (!localHasSavings && !force) return { savings: imported, changedMonths: Object.keys(imported.months).length, usedBackupLedger: true };
+    if (!localHasSavings && !force && !adoptLedger) return { savings: imported, changedMonths: Object.keys(imported.months).length, usedBackupLedger: true };
+    if (adoptLedger) {
+      next.transactions = imported.transactions;
+      next.currentBalance = imported.currentBalance;
+    }
 
     const changed = new Set();
     for (const [month, entry] of Object.entries(imported.months)) {
       const previous = next.months[month];
       const importedTime = Date.parse(entry.confirmedAt) || 0;
       const localTime = Date.parse(previous?.confirmedAt) || 0;
-      if (!force && previous && (previous.confirmed && !entry.confirmed || previous.confirmed === entry.confirmed && importedTime <= localTime)) continue;
+      const previousActual = previous?.confirmed && previous.actual != null;
+      const incomingActual = entry.confirmed && entry.actual != null;
+      if (!force && previous && (previousActual && !incomingActual || previous.confirmed && !entry.confirmed
+        || previousActual === incomingActual && previous.confirmed === entry.confirmed && importedTime <= localTime)) continue;
 
-      const before = previous?.confirmed ? currencyCents(previous.actual) : 0;
-      const after = entry.confirmed ? currencyCents(entry.actual) : 0;
-      if (before !== after) {
-        try { validateSavingsChange(next.currentBalance, (after - before) / 100); }
+      const before = adoptLedger ? 0 : savingsMonthPostedAmount(next, month);
+      const delta = adoptLedger ? 0 : savingsMonthDelta(next, month, entry);
+      if (delta !== 0) {
+        try { validateSavingsChange(next.currentBalance, delta); }
         catch (error) {
           if (!onConflict) throw error;
           onConflict(month, entry, error.message);
@@ -535,21 +711,21 @@
       }
       next.months[month] = entry;
       changed.add(month);
-      if (before === after) continue;
+      if (delta === 0) continue;
       const id = `savings-import:${month}:${crypto.randomUUID()}`;
-      next.transactions.push({ id, operationId: id, type: before ? "monthly_adjustment" : "monthly_saving", month, title: `${month} 储蓄合并`, amount: (after - before) / 100, note: "合并备份中的月度储蓄", createdAt });
+      next.transactions.push({ id, operationId: id, type: before ? "monthly_adjustment" : "monthly_saving", month, title: `${month} 储蓄合并`, amount: delta, note: "合并备份中的月度储蓄", createdAt });
       next.currentBalance = savingsLedgerBalance(next.transactions);
     }
 
     const knownLogs = new Set(next.logs.map((entry) => entry.id));
     for (const entry of imported.logs) {
-      if (entry.type === "manual" || !changed.has(entry.month) || knownLogs.has(entry.id)) continue;
+      if ((!adoptLedger && (entry.type === "manual" || !changed.has(entry.month))) || knownLogs.has(entry.id)) continue;
       knownLogs.add(entry.id);
       next.logs.push({ ...entry, balanceSource: "backup" });
     }
     next.logs.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     next.currentBalance = savingsLedgerBalance(next.transactions);
-    return { savings: next, changedMonths: changed.size, usedBackupLedger: false };
+    return { savings: next, changedMonths: changed.size, usedBackupLedger: adoptLedger };
   }
 
   function monthlyExpenseTotal(expenses, month) {
@@ -569,9 +745,14 @@
     filterCollectionRecords,
     hasCollectionEditTimes,
     collectionPreorderStage,
+    collectionTrackedEdits,
+    copyCollectionPlan,
     ensureCategoryConfig,
     isCentAmount,
+    isMonthlySavingsFlow,
+    isSavingsFlowType,
     mergeCategoryConfigs,
+    mergeRecordFields,
     mergeRecords,
     mergeSavingsData,
     monthlyExpenseTotal,
@@ -580,11 +761,17 @@
     normalizeCategoryConfig,
     normalizeSavingsData,
     recoverCollectionEditTimes,
+    lifeEditHistory,
+    recordEditConflicts,
     recordFingerprint,
+    requiresSavingsMonth,
     summarizeCollectionRecords,
     savingsActualDelta,
     savingsLedgerBalance,
+    savingsMonthDelta,
+    savingsMonthPostedAmount,
     trackCollectionEdit,
+    trackLifeEdit,
     toggleCategoryVisibility,
     validateSavingsAmounts,
     validateSavingsChange,
