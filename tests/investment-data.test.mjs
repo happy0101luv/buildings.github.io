@@ -155,6 +155,32 @@ test("same operation id never records a second payment", () => {
   assert.equal(I.paidCents(first), I.paidCents(second));
   assert.equal(second.payments.length, first.payments.length);
 });
+
+test("settling a preorder after arrival retires the full balance and preserves actual cost", () => {
+  const order = I.prepareRecord({
+    id: "discount-after-arrival", name: "到货后结清", category: "其他", status: "预定中",
+    price: 1000, preorderChannel: "淘宝", date: "2026-11-26",
+  }, null, base, { initialPayment: { method: "deposit", amount: 100, date: "2026-11-30" } });
+  const arrived = I.completeArrival(order, base, base);
+  assert.equal(I.stage(arrived), "payment");
+  assert.equal(I.dueCents(arrived), 90000);
+  assert.deepEqual(I.activePreorders([arrived]).map(record => record.id), [order.id]);
+
+  const payment = { id: "discount-settlement", amount: 880, date: base, explanation: "省钱卡" };
+  const settled = I.recordPayment(arrived, payment, base, { settle: true });
+  assert.equal(settled.status, "已入库");
+  assert.equal(I.stage(settled), "");
+  assert.equal(I.dueCents(settled), 0);
+  assert.equal(I.costCents(settled), 98000);
+  assert.equal(I.settlementDifferenceCents(I.settlementEntry(settled)), -2000);
+  assert.equal(I.paidInPeriodCents([settled], "2026-11"), 10000);
+  assert.equal(I.paidInPeriodCents([settled], "2026-12"), 88000);
+  assert.ok(I.validImportedRecord(settled, base));
+  assert.equal(I.recordPayment(settled, payment, base, { settle: true }).payments.length, 2);
+
+  const other = I.recordPayment(arrived, { ...payment, id: "another-settlement" }, base, { settle: true });
+  assert.throws(() => I.mergeRecordDetails(settled, other), /两笔结清记录/);
+});
 test("invalid amounts and dates reject without mutating the record", () => {
   const record = row("P02");
   const snapshot = structuredClone(record);

@@ -26,7 +26,8 @@
 .inv-note-cover { width: 44px; height: 46px; border: 1px solid #e7e2da; background: var(--paper); border-radius: 6px; display: grid; place-items: center; flex: 0 0 44px; overflow: hidden; color: #aaa198; }
 .inv-note-cover img { width: 100%; height: 100%; object-fit: contain; }
 .inv-note-cover svg { width: 24px; height: 24px; }
-.inv-note-main { flex: 1; min-width: 0; display: grid; grid-template-rows: 20px 26px; row-gap: 4px; }
+.inv-note-main { flex: 1; min-width: 0; display: grid; grid-template-rows: 20px auto; row-gap: 4px; }
+.inv-preorder-meta { margin: 0; color: var(--muted); font-size: 11px; line-height: 16px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .inv-badge { display: inline-block; padding: 3px 6px; border-radius: 5px; color: #a3282b; background: #fae9e7; font-size: 10px; line-height: 1.2; font-weight: 650; }
 .inv-badge.arrival, .inv-badge.listed { color: #2b6657; background: #e9f2ec; }
 .inv-badge.planned { color: #8a6b29; background: #f6efdf; }
@@ -60,6 +61,7 @@
 .inv-day i b, .inv-calendar-legend i { width: 4px; height: 4px; border-radius: 50%; display: inline-block; }
 .inv-calendar .purchase, .inv-calendar-legend .purchase { background: #557da4; }
 .inv-calendar .balance, .inv-calendar-legend .balance { background: #5b8a70; }
+.inv-calendar .refund, .inv-calendar-legend .refund { background: #397e96; }
 .inv-calendar .due, .inv-calendar-legend .due { background: #c6a14a; }
 .inv-day.selected i b { outline: 1px solid rgba(255,255,255,.7); }
 .inv-calendar-legend { display: flex; gap: 13px; justify-content: center; margin: 11px 0 15px; }
@@ -73,6 +75,7 @@
 .inv-event-type { border-radius: 4px; padding: 3px 5px; white-space: nowrap; font-size: 9px; line-height: 1.4; color: #fff; }
 .inv-event-type.purchase { background: #557da4; }
 .inv-event-type.balance { background: #5b8a70; }
+.inv-event-type.refund, .trend-detail-kind.refund { background: #397e96; color: #fff; }
 .inv-event-type.due { background: #aa852f; }
 .inv-month-summary { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 8px; margin-top: 12px; }
 .inv-month-summary > div { min-width: 0; background: var(--paper); padding: 12px 9px; border-radius: 8px; color: var(--muted); font-size: 10px; }
@@ -178,6 +181,7 @@
 .monthly-search-actions { display: flex; justify-content: flex-end; gap: 7px; }
 .monthly-search-actions > button:not(.inv-small-button) { padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 12px; }
 .monthly-type-tabs { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 6px; margin: 0 0 13px; }
+.monthly-type-tabs:has([data-monthly-type="refund"]) { grid-template-columns: repeat(5,minmax(0,1fr)); }
 .monthly-type-tabs > button { min-width: 0; display: flex; flex-direction: column; gap: 5px; padding: 10px 2px; border: 1px solid var(--line); border-radius: 8px; background: #fff; color: var(--muted); font-size: 10px; cursor: pointer; }
 .monthly-type-tabs > button b { font-size: 13px; }
 .monthly-type-tabs > button.active { border-color: #e5aaa5; background: #faeeec; color: var(--red); }

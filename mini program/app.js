@@ -383,18 +383,16 @@ function paidAmount(record) {
   return MiniInvestment.paidCents(record) / 100;
 }
 
-function dueAmount(record) {
-  if (record.status !== "预定中" || record.pricePending) return 0;
-  return Math.max(0, recordPrice(record) - paidAmount(record));
-}
-
 function preorderStage(record) {
   return MiniInvestment.stage(record);
 }
 
 function preorderStageLabel(record) {
-  if (record.status !== "预定中") return record.status || "已入库";
-  return preorderStage(record) === "arrival" ? "待到货" : "待补款";
+  if (MiniInvestment.pendingPreorderSale(record)) return "已售出 · 待买家确认";
+  if (MiniInvestment.latestPreorderSale(record)?.status === "confirmed") return "已卖出 · 已入账";
+  if (record.preorderCancellation) return "预定已取消";
+  const stage = preorderStage(record);
+  return ({ payment: "待补款", arrival: "待到货" })[stage] || record.status || "已入库";
 }
 
 function yearOf(record) {
@@ -531,6 +529,7 @@ function recordCard(record, index) {
   const image = getRecordImage(record);
   const price = recordPrice(record);
   const isSold = record.status === "已卖出";
+  const pendingSale = MiniInvestment.pendingPreorderSale(record);
   const profit = isSold ? saleProfit(record) : 0;
   const arrivalDate = MiniInvestment.dateValue(record.arrivalCompletedDate);
   const purchaseDate = MiniInvestment.dateValue(record.purchaseDate) || (!record.arrivalCompletedAt && !arrivalDate ? MiniInvestment.dateValue(record.date) : "");
@@ -538,6 +537,8 @@ function recordCard(record, index) {
   const displayDate = record.status === "预定中" ? purchaseDate : arrivalDate || purchaseDate;
   const sideValue = isSold
     ? `<strong class="sale-result ${profitClass(profit)}" aria-label="售出盈亏">${signedMoney(profit)}</strong>`
+    : pendingSale
+      ? `<strong aria-label="预计入账">¥${formatMoney(pendingSale.expectedAmount)}</strong>`
     : record.pricePending
       ? `<strong class="price-pending-value">价格待定</strong>`
       : `<strong>¥${formatMoney(price)}</strong>`;
@@ -552,7 +553,7 @@ function recordCard(record, index) {
         <time>${displayDate ? `${dateLabel} ${escapeHtml(formatDate(displayDate))}` : "日期待核对"}</time>
       </div>
       <div class="record-side">
-        <span class="status-badge${record.status === "预定中" ? " preorder" : isSold ? " sold" : ""}">${escapeHtml(preorderStageLabel(record))}</span>
+        <span class="status-badge${preorderStage(record) ? " preorder" : isSold ? " sold" : ""}">${escapeHtml(preorderStageLabel(record))}</span>
         ${sideValue}
       </div>
     </article>`;
@@ -614,7 +615,7 @@ function allLifeExpenses() {
   const collections = state.records.flatMap((record) => {
     if (paidAmount(record) <= 0) return [];
     const common = { sourceId: record.id, sourceType: "collection", name: record.name || "收藏支出", category: "收藏", displayCategory: record.category || "其他", collectionStatus: record.status || "已入库", saleResult: null, note: [record.category, record.series].filter(Boolean).join(" · "), imageUrl: record.imageUrl || record.catalogCoverImage || "" };
-    const rows = MiniInvestment.cashEvents([record]).map((entry) => ({ ...common, id: `collection-${record.id}-${entry.id}`, amount: entry.cents / 100, date: entry.date, name: `${record.name}${entry.eventType === "balance" ? " · 补款" : ""}` }));
+    const rows = MiniInvestment.cashEvents([record]).map((entry) => ({ ...common, id: `collection-${record.id}-${entry.id}`, amount: entry.cents / 100, date: entry.date, name: `${record.name}${({ balance: " · 补款", refund: " · 商家退款" })[entry.eventType] || ""}` }));
     const legacy = MiniInvestment.legacyExpense(record);
     if (legacy.cents > 0) rows.push({ ...common, id: `collection-${record.id}-legacy`, amount: legacy.cents / 100, date: legacy.date, note: `${common.note} · ${legacy.date ? "按购买日期归账，实际付款日期待核对" : "历史付款日期待补充"}` });
     return rows;
@@ -629,7 +630,7 @@ function expenseCard(expense) {
   const isSold = isCollection && expense.collectionStatus === "已卖出" && expense.saleResult != null;
   const collectionValue = isSold ? Number(expense.saleResult || 0) : Number(expense.amount || 0);
   const amountMarkup = isCollection
-    ? `<div class="expense-amount collection-value"><span>${escapeHtml(expense.displayCategory || "其他")}</span><strong class="${isSold ? profitClass(collectionValue) : "owned"}">${isSold ? signedMoney(collectionValue) : `¥${formatMoney(collectionValue)}`}</strong></div>`
+    ? `<div class="expense-amount collection-value"><span>${escapeHtml(expense.displayCategory || "其他")}</span><strong class="${isSold ? profitClass(collectionValue) : "owned"}">${isSold ? signedMoney(collectionValue) : investmentMoney(collectionValue)}</strong></div>`
     : `<div class="expense-amount"><strong>-¥${formatMoney(expense.amount)}</strong><span>${escapeHtml(expense.category)}</span></div>`;
   return `<article class="expense-card" data-expense-id="${escapeHtml(expense.id)}" data-expense-source="${escapeHtml(expense.sourceType || "life")}" data-source-id="${escapeHtml(expense.sourceId || expense.id)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(expense.name)}">
     <div class="expense-icon ${expense.category === "收藏" ? "collection" : ""}">${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" decoding="async" />` : `<i data-lucide="${icon}"></i>`}</div>
@@ -750,9 +751,11 @@ function dashboardView() {
   const preorders = records.filter((record) => record.status === "预定中");
   const preorderCount = preorders.reduce((sum, record) => sum + quantity(record), 0);
   const soldCount = records.filter((record) => record.status === "已卖出").reduce((sum, record) => sum + quantity(record), 0);
-  const paymentPending = preorders.filter((record) => preorderStage(record) === "payment");
-  const arrivalPending = preorders.filter((record) => preorderStage(record) === "arrival");
-  const due = preorders.reduce((sum, record) => sum + dueAmount(record), 0);
+  const paymentPending = allRecords.filter(record => preorderStage(record) === "payment");
+  const arrivalPending = allRecords.filter(record => preorderStage(record) === "arrival");
+  const dueAmounts = paymentPending.map(record => MiniInvestment.dueCents(record));
+  const due = dueAmounts.reduce((sum, cents) => sum + (cents ?? 0), 0) / 100;
+  const dueUnknown = dueAmounts.filter(cents => cents == null).length;
   const recent = [...records].sort((a, b) => String(b.date || "").localeCompare(String(a.date || ""))).slice(0, 3);
   const recentImage = recent.map(getRecordImage).find(Boolean);
   const reportTitle = state.dashboardPeriod === "month"
@@ -766,12 +769,12 @@ function dashboardView() {
       <div class="annual-toggle"><button data-dashboard-period="year" class="${state.dashboardPeriod === "year" ? "active" : ""}" type="button">全年</button><button data-dashboard-period="month" class="${state.dashboardPeriod === "month" ? "active" : ""}" type="button">本月</button></div>
       <h3>${reportTitle}</h3>
       <p class="annual-amount"><small>¥</small><strong>${formatMoney(totalPaid)}</strong></p>
-      <p class="annual-meta">新增 ${count} 件&nbsp; · &nbsp;当前 ${preorders.length} 项待办</p>
+      <p class="annual-meta">新增 ${count} 件&nbsp; · &nbsp;当前 ${paymentPending.length + arrivalPending.length} 项待办</p>
       ${recentImage ? `<div class="annual-thumb"><img src="${escapeHtml(recentImage)}" alt="最近收藏" /><span>最近收藏</span></div>` : ""}
     </div>
     <div class="stat-grid">
       <div class="stat-card"><p>${countLabel}</p><strong>${count}</strong> 件<small>${count - preorderCount - soldCount} 已入库 · ${preorderCount} 预定${soldCount ? ` · ${soldCount} 已卖出` : ""}</small></div>
-      <div class="stat-card"><p>当前待补款</p><strong>${paymentPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small>¥${formatMoney(due)} 待支付</small></div>
+      <div class="stat-card"><p>当前待补款</p><strong>${paymentPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small>¥${formatMoney(due)} 待支付${dueUnknown ? ` · ${dueUnknown} 笔金额待确认` : ""}</small></div>
       <div class="stat-card"><p>当前待到货</p><strong>${arrivalPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small>查看到货进度</small></div>
     </div>
     ${MiniInvestmentUI.recentPrompt()}
@@ -788,7 +791,7 @@ function collectionView() {
     search: state.collectionSearch,
   }).sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
   const summary = MiniProgramData.summarizeCollectionRecords(filtered);
-  const { totalCount, currentInvestment, soldCount, soldCost, soldRevenue, realizedProfit, netInvestment, paymentPendingCount, arrivalPendingCount } = summary;
+  const { totalCount, currentInvestment, soldCount, soldCost, soldRevenue, realizedProfit, netInvestment, paymentPendingCount, arrivalPendingCount, pendingRevenueCents, pendingSaleCount } = summary;
   const soldOnly = state.collectionStatus === "已卖出";
   const statusLabel = state.collectionStatus === "全部" ? "" : state.collectionStatus;
   const categoryLabel = state.collectionCategory === "全部分类" ? "" : state.collectionCategory;
@@ -798,14 +801,14 @@ function collectionView() {
     ? `<div class="big-money sale-headline ${profitClass(realizedProfit)}"><b>${realizedProfit > 0 ? "+" : realizedProfit < 0 ? "-" : ""}¥</b>${formatMoney(Math.abs(realizedProfit))}</div>`
     : `<div class="big-money"><b>${netInvestment < 0 ? "-" : ""}¥</b>${formatMoney(Math.abs(netInvestment))}</div>`;
   const investmentDetails = soldOnly
-    ? `<div class="investment-split collection-investment-split"><div>购入成本<strong>¥${formatMoney(soldCost)}</strong></div><div>售出金额<strong>¥${formatMoney(soldRevenue)}</strong></div><div>售出盈亏<strong class="${profitClass(realizedProfit)}">${signedMoney(realizedProfit)}</strong></div></div>`
+    ? `<div class="investment-split collection-investment-split sold-investment-split"><div>购入成本<strong>¥${formatMoney(soldCost)}</strong></div><div>售出金额<strong>¥${formatMoney(soldRevenue)}</strong></div><div>售出盈亏<strong class="${profitClass(realizedProfit)}">${signedMoney(realizedProfit)}</strong></div><div data-pending-revenue>待入账<strong>¥${formatMoney(pendingRevenueCents / 100)}</strong></div></div>`
     : `<div class="investment-split collection-investment-split"><div>当前投入<strong>¥${formatMoney(currentInvestment)}</strong></div><div>售出盈亏<strong class="${profitClass(realizedProfit)}">${signedMoney(realizedProfit)}</strong></div><div>净投入<strong class="${netInvestment < 0 ? "profit" : ""}">${investmentMoney(netInvestment)}</strong></div></div>`;
   return `<section class="page">
     <div class="archive-intro"><p class="eyebrow">COLLECTION ARCHIVE</p><h2>我的收藏 <small>${totalCount} 件</small></h2></div>
     <div class="investment-card">
       <p class="eyebrow">${soldOnly ? "SALE PERFORMANCE" : "COLLECTION NET INVESTMENT"}</p><span class="investment-pill">${escapeHtml(scopeLabel)}</span>
       ${headline}
-      <p>${soldOnly ? `${soldCount} 件已卖出藏品` : `${totalCount} 件藏品&nbsp; · &nbsp;${paymentPendingCount} 待补款&nbsp; · &nbsp;${arrivalPendingCount} 待到货`}</p>
+      <p>${soldOnly ? `${soldCount} 件已入账${pendingSaleCount ? ` · ${pendingSaleCount} 笔待买家确认` : ""}` : `${totalCount} 件藏品&nbsp; · &nbsp;${paymentPendingCount} 待补款&nbsp; · &nbsp;${arrivalPendingCount} 待到货`}</p>
       ${investmentDetails}
     </div>
     <form class="search-box collection-search" id="collectionSearchForm"><i data-lucide="search"></i><input id="collectionSearch" value="${escapeHtml(state.collectionSearchDraft)}" placeholder="搜索藏品 / 厂牌 / 分类 / 备注" enterkeyhint="search" autocapitalize="none" spellcheck="false" /><button id="collectionSearchButton" type="submit" aria-label="执行搜索"><i data-lucide="search"></i></button></form>
@@ -1035,18 +1038,27 @@ function todayValue() {
   return MiniInvestment.today();
 }
 
+function preorderPlanField(source, type, key, label) {
+  const { date, quarter } = MiniInvestment.schedule(source, type);
+  return `<div class="field expected-field" data-preorder-plan>
+    <div class="field-heading"><span>${label} <small>选填</small></span><button class="mode-toggle" type="button" data-plan-toggle>${quarter ? "⇄ 按具体日期" : "⇄ 按季度"}</button></div>
+    <input name="${key}Mode" type="hidden" value="${quarter ? "quarter" : "date"}" />
+    <input name="${key}Date" type="hidden" value="${escapeHtml(date)}" />
+    <div class="ant-date-picker-host" data-antd-date-picker data-input-name="${key}Date" data-placeholder="暂不确定" ${quarter ? "hidden" : ""}></div>
+    <input name="${key}Quarter" type="hidden" value="${escapeHtml(quarter)}" />
+    <div class="ant-date-picker-host" data-antd-date-picker data-input-name="${key}Quarter" data-picker="quarter" data-placeholder="选择预计季度" ${quarter ? "" : "hidden"}></div>
+  </div>`;
+}
+
 function addView() {
   const existing = state.records.find((record) => String(record.id) === String(state.editingId));
   const source = existing || {};
   const category = source.category || "高达模型";
   const status = source.status || "已入库";
-  const isPreorder = status === "预定中";
-  const stage = preorderStage(source) || "payment";
+  const lockStatus = Boolean(source.preorderCancellation || MiniInvestment.pendingPreorderSale(source) || MiniInvestment.latestPreorderSale(source)?.status === "confirmed");
+  const delaySale = MiniInvestment.isPreorder(source) && !source.arrivalCompletedDate && !source.arrivalCompletedAt && status !== "已卖出";
   const pricePending = Boolean(source.pricePending);
-  const { date: expectedDate, quarter: expectedQuarter } = MiniInvestment.schedule(source, stage);
-  const expectedMode = expectedQuarter || (!expectedDate && source.expectedMode === "quarter") ? "quarter" : "date";
-  const priceValue = pricePending ? "" : (recordPrice(source) || "");
-  const paidValue = Number.isFinite(Number(source.paid)) ? Number(source.paid) : 0;
+  const priceValue = pricePending ? "" : (source.price ?? source.totalPrice ?? "");
   const imageValue = source.imageUrl || "";
   const image = getRecordImage(source);
   return `<form class="page form-page" id="collectionForm">
@@ -1059,20 +1071,34 @@ function addView() {
     </section>
     <section class="form-section">
       <p class="eyebrow">PURCHASE STATUS</p><h2 class="form-title">购买状态</h2>
-      <label class="field"><span>收藏状态</span><input type="hidden" name="status" value="${escapeHtml(status)}" /><div class="status-segment"><button type="button" data-form-status="已入库" class="${status === "已入库" ? "active" : ""}">已入库</button><button type="button" data-form-status="预定中" class="${status === "预定中" ? "active" : ""}">预定中</button><button type="button" data-form-status="已卖出" class="${status === "已卖出" ? "active" : ""}">已卖出</button></div></label>
-      <label class="field preorder-stage-field" id="preorderStageField" ${isPreorder ? "" : "hidden"}><span>预定阶段</span><input type="hidden" name="preorderStage" value="${stage}" /><div class="preorder-stage-segment"><button type="button" data-preorder-stage="payment" class="${stage === "payment" ? "active" : ""}">待补款</button><button type="button" data-preorder-stage="arrival" class="${stage === "arrival" ? "active" : ""}">待到货</button></div></label>
-      <div class="form-two"><label class="field"><span>数量</span><input name="quantity" type="number" min="1" max="${Math.max(quantity(source), MiniInvestment.MAX_QUANTITY)}" step="1" value="${quantity(source)}" /></label><div class="field"><div class="field-heading"><span>总价（人民币）</span><button class="inline-toggle ${pricePending ? "active" : ""}" id="togglePricePending" type="button">${pricePending ? "✓ 总价待定" : "+ 设为待定"}</button></div><input name="price" type="number" min="0" step="0.01" value="${priceValue}" placeholder="${pricePending ? "待定" : "0"}" ${pricePending ? "readonly" : ""} /><input name="pricePending" type="hidden" value="${pricePending ? "true" : "false"}" /></div></div>
-      <label class="field" id="preorderPaidField" ${isPreorder ? "" : "hidden"}><span id="preorderPaidLabel">${pricePending ? "已付定金（人民币）" : "已支付（人民币）"}</span><input name="paid" type="number" min="0" step="0.01" value="${paidValue}" placeholder="${pricePending ? "填写定金金额，如 50" : "0"}" ${stage === "arrival" && !pricePending ? "readonly" : ""} /></label>
-      <div class="form-two preorder-date-row ${isPreorder ? "" : "single"}" id="preorderDateRow"><label class="field"><span>购买 / 预定日期 <small>记不清可留空</small></span><input name="date" type="hidden" value="${escapeHtml(source.purchaseDateUnknown ? "" : source.date || todayValue())}" /><div class="ant-date-picker-host" data-antd-date-picker data-input-name="date" data-placeholder="选择日期" data-allow-clear="true"></div></label><div class="field expected-field" id="expectedField" ${isPreorder ? "" : "hidden"}><div class="field-heading"><span id="expectedFieldLabel">${stage === "arrival" ? "预计到货 <small>可选</small>" : "预计补款"}</span><button class="mode-toggle" id="toggleExpectedMode" type="button">${expectedMode === "quarter" ? "⇄ 按具体日期" : "⇄ 按季度/待定"}</button></div><input name="expectedMode" type="hidden" value="${expectedMode}" /><input name="expectedDate" type="hidden" value="${escapeHtml(expectedDate)}" /><div class="ant-date-picker-host" id="expectedDatePicker" data-antd-date-picker data-input-name="expectedDate" data-placeholder="暂不确定" ${expectedMode === "date" ? "" : "hidden"}></div><input name="expectedQuarter" type="hidden" value="${escapeHtml(expectedQuarter)}" /><div class="ant-date-picker-host" id="expectedQuarterPicker" data-antd-date-picker data-input-name="expectedQuarter" data-picker="quarter" data-placeholder="选择预计季度" ${expectedMode === "quarter" ? "" : "hidden"}></div></div></div>
+      <label class="field"><span>收藏状态</span><input type="hidden" name="status" value="${escapeHtml(status)}" /><div class="status-segment"><button type="button" data-form-status="已入库" ${lockStatus ? "disabled" : ""} class="${status === "已入库" ? "active" : ""}">已入库</button><button type="button" data-form-status="预定中" ${lockStatus ? "disabled" : ""} class="${status === "预定中" ? "active" : ""}">预定中</button><button type="button" data-form-status="已卖出" ${lockStatus || delaySale ? "disabled" : ""} class="${status === "已卖出" ? "active" : ""}">已卖出</button></div></label>
+      <div class="form-two"><label class="field"><span>数量</span><input name="quantity" type="number" min="1" max="${Math.max(quantity(source), MiniInvestment.MAX_QUANTITY)}" step="1" value="${quantity(source)}" /></label><div class="field"><div class="field-heading"><span id="collectionPriceLabel">总价（人民币）</span><button class="inline-toggle" id="togglePricePending" type="button">设为待定</button></div><input aria-labelledby="collectionPriceLabel" name="price" type="number" min="0" step="0.01" value="${escapeHtml(priceValue)}" placeholder="0" /><input name="pricePending" type="hidden" value="${pricePending}" /></div></div>
+      <label class="field"><span>购买 / 预定日期 <small>记不清可留空</small></span><input name="date" type="hidden" value="${escapeHtml(source.purchaseDateUnknown ? "" : source.purchaseDate || source.date || todayValue())}" /><div class="ant-date-picker-host" data-antd-date-picker data-input-name="date" data-placeholder="选择日期" data-allow-clear="true"></div></label>
+      <div id="preorderFields" hidden>
+        <div class="form-two">
+          <label class="field"><span>预定渠道</span><select name="preorderChannel"><option value="">${existing ? "待补充" : "请选择"}</option>${MiniInvestment.PREORDER_CHANNELS.map(channel => `<option ${channel === source.preorderChannel ? "selected" : ""}>${channel}</option>`).join("")}</select></label>
+          <label class="field"><span>预定店铺 <small>选填</small></span><input name="preorderShop" maxlength="80" value="${escapeHtml(source.preorderShop || "")}" placeholder="店铺名称" /></label>
+        </div>
+        ${existing ? "" : `<div class="form-two">
+          <label class="field"><span>付款状态</span><select name="paymentStatus"><option value="unpaid">未付款</option><option value="paid">已付款</option></select></label>
+          <label class="field" id="preorderPaymentMethod" hidden><span>付款方式</span><select name="paymentMethod"><option value="deposit">定金</option><option value="full">全款</option></select></label>
+        </div>
+        <div class="form-two" id="preorderInitialPayment" hidden>
+          <label class="field" id="preorderDeposit" hidden><span>定金金额（人民币）</span><input name="depositAmount" type="number" min="0.01" step="0.01" /></label>
+          <label class="field"><span>实际付款日期</span><input name="initialPaymentDate" type="date" max="${todayValue()}" /></label>
+        </div>`}
+        <div class="form-two">${preorderPlanField(source, "payment", "due", "预计补款")}${preorderPlanField(source, "arrival", "arrival", "预计到货")}</div>
+        <p class="preorder-money-preview" id="preorderMoneyPreview" aria-live="polite"></p>
+      </div>
     </section>
     <section class="form-section"><p class="eyebrow">PRIVATE NOTE</p><h2 class="form-title">收藏备注 <small>可选</small></h2><label class="field"><textarea name="note" maxlength="800" placeholder="缺件、存放位置、版本状态…">${escapeHtml(source.note || "")}</textarea></label></section>
     <section class="form-section"><p class="eyebrow">PRODUCT IMAGE</p><h2 class="form-title">产品图片 <small>可选</small></h2>
       <div class="image-uploader"><div class="image-preview" id="imagePreview">${image ? `<img src="${escapeHtml(image)}" alt="产品图预览" />` : `<b>＋</b><span>产品图</span>`}</div><div class="image-actions"><button id="chooseImage" type="button">上传图片</button><button id="clearImage" class="alt" type="button">移除图片</button></div></div>
       <input name="imageUrl" type="hidden" value="${escapeHtml(imageValue)}" /><input id="imageFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /><p class="upload-note" id="uploadNote">上传后自动压缩为 WebP，较大图片会进行多轮压缩。</p>
     </section>
-    <section class="sale-editor" id="saleEditor" ${status === "已卖出" || (existing && !isPreorder) ? "" : "hidden"}>
+    <section class="sale-editor" id="saleEditor" ${status === "已卖出" || (existing && status !== "预定中") ? "" : "hidden"}>
       <div class="sale-editor-head"><div><p class="eyebrow">SALE STATUS</p><h2 class="form-title">出售藏品</h2></div></div>
-      <div class="sale-status-segment" ${existing ? "" : "hidden"}><button type="button" data-sale-status="已入库" class="${status !== "已卖出" ? "active" : ""}">仍在收藏</button><button type="button" data-sale-status="已卖出" class="${status === "已卖出" ? "active" : ""}">已卖出</button></div>
+      <div class="sale-status-segment" ${existing ? "" : "hidden"}><button type="button" data-sale-status="已入库" ${lockStatus ? "disabled" : ""} class="${status !== "已卖出" ? "active" : ""}">仍在收藏</button><button type="button" data-sale-status="已卖出" ${lockStatus || delaySale ? "disabled" : ""} class="${status === "已卖出" ? "active" : ""}">已卖出</button></div>
       <div id="saleFields" ${status === "已卖出" ? "" : "hidden"}><div class="form-two"><label class="field"><span>售出价格（人民币）<b>*</b></span><input name="soldPrice" type="number" min="0" step="0.01" value="${source.soldPrice ?? ""}" placeholder="请输入实际售出总价" ${status === "已卖出" ? "required" : "disabled"} /></label><label class="field"><span>售出日期<b>*</b></span><input name="soldDate" type="date" max="${todayValue()}" value="${escapeHtml(source.soldDate || source.sale?.soldDate || todayValue())}" ${status === "已卖出" ? "required" : "disabled"} /></label></div></div>
     </section>
     ${existing ? `<button class="delete-record" id="deleteRecord" type="button">删除这条收藏</button>` : ""}
@@ -1852,73 +1878,68 @@ function bindAddEvents() {
     label: "产品图", onChange: change => { coverEdit = change; },
   });
   const editing = state.records.find((record) => String(record.id) === String(state.editingId));
-  const expectedField = form.querySelector("#expectedField");
-  const plans = {
-    payment: { ...MiniInvestment.schedule(editing, "payment"), mode: "" },
-    arrival: { ...MiniInvestment.schedule(editing, "arrival"), mode: "" },
-  };
-  const savePlan = () => {
-    const mode = form.elements.expectedMode.value;
-    plans[form.elements.preorderStage.value] = {
-      date: mode === "date" ? form.elements.expectedDate.value : "",
-      quarter: mode === "quarter" ? form.elements.expectedQuarter.value : "",
-      mode,
-    };
-  };
+  const wasPreorder = MiniInvestment.isPreorder(editing);
   content.querySelectorAll("[data-quick-category]").forEach((button) => button.addEventListener("click", () => {
     form.elements.category.value = button.dataset.quickCategory;
     content.querySelectorAll("[data-quick-category]").forEach((item) => item.classList.toggle("active", item === button));
   }));
 
-  const syncExpectedMode = () => {
-    const mode = form.elements.expectedMode?.value === "quarter" ? "quarter" : "date";
-    const datePicker = content.querySelector("#expectedDatePicker");
-    const quarterPicker = content.querySelector("#expectedQuarterPicker");
-    const toggle = content.querySelector("#toggleExpectedMode");
-    if (datePicker) datePicker.hidden = mode !== "date";
-    if (quarterPicker) quarterPicker.hidden = mode !== "quarter";
-    if (toggle) toggle.textContent = mode === "quarter" ? "⇄ 按具体日期" : "⇄ 按季度/待定";
-  };
+  form.querySelectorAll("[data-plan-toggle]").forEach(button => button.addEventListener("click", () => {
+    const field = button.closest("[data-preorder-plan]");
+    const mode = field.querySelector('[name$="Mode"]');
+    const quarter = mode.value !== "quarter";
+    mode.value = quarter ? "quarter" : "date";
+    field.querySelector("[data-antd-date-picker]:not([data-picker])").hidden = quarter;
+    field.querySelector('[data-picker="quarter"]').hidden = !quarter;
+    button.textContent = quarter ? "⇄ 按具体日期" : "⇄ 按季度";
+  }));
 
+  let paymentDateEdited = false;
   const syncPreorderControls = () => {
     const isPreorder = form.elements.status.value === "预定中";
-    const stage = form.elements.preorderStage?.value === "arrival" ? "arrival" : "payment";
-    const pricePending = form.elements.pricePending?.value === "true";
+    const showPreorder = isPreorder || wasPreorder;
+    const pricePending = form.elements.pricePending.value === "true";
     const priceInput = form.elements.price;
-    const paidInput = form.elements.paid;
-    const stageField = content.querySelector("#preorderStageField");
-    const paidField = content.querySelector("#preorderPaidField");
-    const dateRow = content.querySelector("#preorderDateRow");
-    const priceToggle = content.querySelector("#togglePricePending");
-    if (stageField) stageField.hidden = !isPreorder;
-    if (paidField) paidField.hidden = !isPreorder;
-    if (expectedField) expectedField.hidden = !isPreorder;
-    if (dateRow) dateRow.classList.toggle("single", !isPreorder);
-    if (priceToggle) {
-      priceToggle.classList.toggle("active", pricePending);
-      priceToggle.textContent = pricePending ? "✓ 总价待定" : "+ 设为待定";
+    const priceToggle = form.querySelector("#togglePricePending");
+    const settlement = MiniInvestment.settlementEntry(editing);
+    form.querySelector("#preorderFields").hidden = !showPreorder;
+    form.querySelector("#collectionPriceLabel").textContent = showPreorder ? "商品总价（人民币）" : "总价（人民币）";
+    form.elements.preorderChannel.required = isPreorder && !wasPreorder;
+    priceToggle.hidden = showPreorder && !editing?.pricePending;
+    priceToggle.classList.toggle("active", pricePending);
+    priceToggle.textContent = pricePending ? "填写商品总价" : "设为待定";
+    const paidInFull = editing?.payments?.some(entry => entry.type === "purchase" && entry.actualDateRecorded);
+    priceInput.readOnly = pricePending || Boolean(settlement || paidInFull);
+    priceInput.required = isPreorder && !pricePending;
+    priceInput.placeholder = pricePending ? "待定" : "0";
+
+    const total = pricePending ? null : MiniInvestment.cents(priceInput.value, true);
+    let paid = editing ? MiniInvestment.paidCents(editing) : 0;
+    if (!editing) {
+      const isPaid = isPreorder && form.elements.paymentStatus.value === "paid";
+      const isDeposit = isPaid && form.elements.paymentMethod.value === "deposit";
+      const paymentDate = form.elements.initialPaymentDate;
+      form.querySelector("#preorderPaymentMethod").hidden = !isPaid;
+      form.querySelector("#preorderInitialPayment").hidden = !isPaid;
+      form.querySelector("#preorderDeposit").hidden = !isDeposit;
+      form.elements.depositAmount.required = isDeposit;
+      form.elements.depositAmount.disabled = !isDeposit;
+      paymentDate.required = isPaid;
+      paymentDate.disabled = !isPaid;
+      if (!paymentDateEdited) paymentDate.value = form.elements.date.value || todayValue();
+      paid = isDeposit ? MiniInvestment.cents(form.elements.depositAmount.value) : isPaid ? total ?? 0 : 0;
     }
-    if (priceInput) {
-      priceInput.readOnly = pricePending;
-      priceInput.placeholder = pricePending ? "待定" : "0";
-    }
-    if (paidInput) {
-      const lockPaid = Boolean(editing) || (isPreorder && stage === "arrival" && !pricePending);
-      if (editing) paidInput.value = paidAmount(editing);
-      else if (lockPaid) paidInput.value = priceInput?.value || "0";
-      paidInput.readOnly = lockPaid;
-      paidInput.placeholder = pricePending ? "填写定金金额，如 50" : "0";
-    }
-    const paidLabel = content.querySelector("#preorderPaidLabel");
-    if (paidLabel) paidLabel.textContent = pricePending ? "已付定金（人民币）" : "已支付（人民币）";
-    const expectedLabel = content.querySelector("#expectedFieldLabel");
-    if (expectedLabel) expectedLabel.innerHTML = stage === "arrival" ? "预计到货 <small>可选</small>" : "预计补款";
-    content.querySelectorAll("[data-preorder-stage]").forEach((item) => item.classList.toggle("active", item.dataset.preorderStage === stage));
-    syncExpectedMode();
+    const due = settlement ? 0 : total == null ? null : Math.max(0, total - paid);
+    const formattedDue = due == null ? "金额待确认" : "¥" + formatMoney(due / 100);
+    form.querySelector("#preorderMoneyPreview").textContent = (editing ? "累计实付" : "本次计入投入") + " ¥" + formatMoney(paid / 100) + " · 剩余待补 " + formattedDue;
   };
 
   const selectStatus = status => {
     const isSold = status === "已卖出";
+    if (status === "预定中" && !wasPreorder && form.elements.pricePending.value === "true") {
+      form.elements.pricePending.value = "false";
+      form.elements.price.value = form.elements.price.dataset.lastKnownPrice || "";
+    }
     form.elements.status.value = status;
     content.querySelectorAll("[data-form-status]").forEach(button => button.classList.toggle("active", button.dataset.formStatus === status));
     content.querySelectorAll("[data-sale-status]").forEach(button => button.classList.toggle("active", button.dataset.saleStatus === status));
@@ -1933,19 +1954,7 @@ function bindAddEvents() {
   content.querySelectorAll("[data-form-status], [data-sale-status]").forEach(button => {
     button.addEventListener("click", () => selectStatus(button.dataset.formStatus || button.dataset.saleStatus));
   });
-  content.querySelectorAll("[data-preorder-stage]").forEach((button) => button.addEventListener("click", () => {
-    const stage = button.dataset.preorderStage;
-    if (form.elements.preorderStage.value === stage) return;
-    savePlan();
-    const plan = plans[stage];
-    form.elements.preorderStage.value = stage;
-    form.elements.expectedMode.value = plan.mode || (plan.quarter ? "quarter" : "date");
-    form.elements.expectedDate.value = plan.date;
-    form.elements.expectedQuarter.value = plan.quarter;
-    window.WanwuAntDatePicker?.unmountAll(expectedField);
-    syncPreorderControls();
-    window.WanwuAntDatePicker?.mountAll(expectedField);
-  }));
+
   content.querySelector("#togglePricePending")?.addEventListener("click", () => {
     const priceInput = form.elements.price;
     const isPending = form.elements.pricePending.value === "true";
@@ -1961,15 +1970,9 @@ function bindAddEvents() {
       syncPreorderControls();
     }
   });
-  form.elements.price?.addEventListener("input", () => {
-    if (form.elements.status.value === "预定中" && form.elements.preorderStage?.value === "arrival" && form.elements.pricePending?.value !== "true") {
-      form.elements.paid.value = form.elements.price.value || "0";
-    }
-  });
-  content.querySelector("#toggleExpectedMode")?.addEventListener("click", () => {
-    form.elements.expectedMode.value = form.elements.expectedMode.value === "quarter" ? "date" : "quarter";
-    syncExpectedMode();
-  });
+  for (const name of ["price", "depositAmount"]) form.elements[name]?.addEventListener("input", syncPreorderControls);
+  for (const name of ["paymentStatus", "paymentMethod", "date"]) form.elements[name]?.addEventListener("change", syncPreorderControls);
+  form.elements.initialPaymentDate?.addEventListener("input", () => { paymentDateEdited = true; });
   selectStatus(form.elements.status.value);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -1982,22 +1985,17 @@ function bindAddEvents() {
     if (state.editingId && !existing) return showToast("找不到要修改的藏品，请返回列表重试");
     const status = String(data.get("status") || "已入库");
     const isPreorder = status === "预定中";
+    const hasPreorder = isPreorder || MiniInvestment.isPreorder(existing);
     const pricePending = data.get("pricePending") === "true";
-    const price = pricePending ? null : Math.max(0, Number(data.get("price") || 0));
-    const stage = isPreorder && data.get("preorderStage") === "arrival" ? "arrival" : isPreorder ? "payment" : "";
-    const enteredPaid = Math.max(0, Number(data.get("paid") || 0));
-    const paid = ["已入库", "已卖出"].includes(status)
-      ? Number(price || 0)
-      : stage === "arrival" && !pricePending
-        ? Number(price || 0)
-        : enteredPaid;
-    const expectedMode = isPreorder && data.get("expectedMode") === "quarter" ? "quarter" : "date";
-    const expectedDate = isPreorder && expectedMode === "date" ? String(data.get("expectedDate") || "") : "";
-    const expectedQuarter = isPreorder && expectedMode === "quarter" ? String(data.get("expectedQuarter") || "") : "";
-    if (isPreorder) savePlan();
+    const priceInput = String(data.get("price") || "");
+    const price = pricePending ? null : Number(priceInput || 0);
+    const preorderChannel = String(data.get("preorderChannel") || "");
+    if (isPreorder && !MiniInvestment.isPreorder(existing) && !preorderChannel) return showToast("请选择预定渠道");
+    if (isPreorder && !pricePending && !priceInput) return showToast("请填写商品总价");
+    const plan = (key, mode) => hasPreorder && data.get(key + "Mode") === mode ? String(data.get(key + (mode === "quarter" ? "Quarter" : "Date")) || "") : "";
     const saleAmount = Math.max(0, Number(data.get("soldPrice") || 0));
     if (status === "已卖出" && !String(data.get("soldPrice") || "").trim()) return showToast("请填写卖出价格");
-    if (!pricePending && isPreorder && paid > Number(price || 0)) return showToast("已支付金额不能高于总价");
+
     const next = {
       ...(existing || {}),
       id: existing?.id || (crypto.randomUUID?.() || `local-${Date.now()}`),
@@ -2005,22 +2003,22 @@ function bindAddEvents() {
       category: String(data.get("category") || "高达模型").trim() || "高达模型",
       series,
       status,
-      preorderStage: stage,
       quantity: Number(data.get("quantity") || 1),
       price,
       pricePending,
-      paid,
+      paid: existing ? paidAmount(existing) : isPreorder ? 0 : price || 0,
       soldPrice: status === "已卖出" ? saleAmount : null,
       soldDate: status === "已卖出" ? String(data.get("soldDate") || "") : "",
       date: String(data.get("date") || ""),
       purchaseDateUnknown: !data.get("date"),
-      expectedMode: isPreorder ? expectedMode : "",
-      expectedDate,
-      expectedQuarter,
-      dueDate: plans.payment.date,
-      dueQuarter: plans.payment.quarter,
-      arrivalDate: plans.arrival.date,
-      arrivalQuarter: plans.arrival.quarter,
+      expectedMode: "",
+      expectedDate: "",
+      expectedQuarter: "",
+      dueDate: plan("due", "date"),
+      dueQuarter: plan("due", "quarter"),
+      arrivalDate: plan("arrival", "date"),
+      arrivalQuarter: plan("arrival", "quarter"),
+      ...(hasPreorder ? { preorderChannel, preorderShop: String(data.get("preorderShop") || "").trim() } : {}),
       note: String(data.get("note") || "").trim(),
       imageUrl: String(data.get("imageUrl") || ""),
       catalogId: existing?.catalogId || "",
@@ -2037,7 +2035,12 @@ function bindAddEvents() {
       if (next.date && (!MiniInvestment.dateValue(next.date) || next.date > todayValue())) throw new Error("购买日期请选择今天或之前的有效日期");
       const newTotal = MiniInvestment.totalCents(next);
       correctPurchasePrice = !isPreorder && MiniInvestment.canCorrectPurchasePrice(existing) && newTotal != null && newTotal !== MiniInvestment.totalCents(existing);
-      prepared = MiniInvestment.prepareRecord(next, existing, todayValue(), { correctPurchasePrice });
+      const initialPayment = !existing && isPreorder ? {
+        method: data.get("paymentStatus") === "paid" ? data.get("paymentMethod") : "unpaid",
+        amount: data.get("depositAmount"),
+        date: data.get("initialPaymentDate"),
+      } : undefined;
+      prepared = MiniInvestment.prepareRecord(next, existing, todayValue(), { correctPurchasePrice, initialPayment });
       if (correctPurchasePrice && !window.confirm(`将原购买金额从 ¥${formatMoney(MiniInvestment.paidCents(existing) / 100)} 更正为 ¥${formatMoney(newTotal / 100)}？这会更新原付款及关联账目。`)) return;
     } catch (error) { return showToast(error.message); }
     const categoryResult = MiniProgramData.ensureCategoryConfig(state.collectionCategories, prepared.category);

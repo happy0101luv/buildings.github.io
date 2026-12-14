@@ -339,6 +339,8 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .investment-split strong { display: block; margin-top: 5px; color: #fff; font-size: 15px; }
 .investment-split div:last-child strong { color: #ff4d51; }
 .collection-investment-split { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.sold-investment-split { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.sold-investment-split strong { overflow-wrap: anywhere; }
 .collection-investment-split div + div { padding-left: 8px; }
 .collection-investment-split div:last-child strong { color: #fff; }
 .collection-investment-split strong.profit { color: #62bd82; }
@@ -623,9 +625,8 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .status-segment { display: grid; grid-template-columns: repeat(3, 1fr); padding: 3px; border: 1px solid #d3cfc8; border-radius: 7px; background: #ebe8e2; }
 .status-segment button { height: 40px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 850; }
 .status-segment button.active { background: #151210; color: #fff; }
-.preorder-stage-segment { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); padding: 3px; border: 1px solid #d3cfc8; border-radius: 7px; background: #ebe8e2; }
-.preorder-stage-segment button { height: 40px; border: 0; border-radius: 5px; background: transparent; color: var(--muted); font-size: 14px; font-weight: 850; }
-.preorder-stage-segment button.active { background: var(--red); color: #fff; box-shadow: 0 3px 8px rgba(201, 39, 45, .18); }
+#preorderFields .field-heading { flex-wrap: wrap; }
+.preorder-money-preview { margin: 12px 0 0; padding: 10px 12px; border-radius: 7px; background: #f3f0ea; font-size: 13px; font-weight: 750; }
 .form-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .form-two > * { min-width: 0; }
 .form-two > .field > span { min-height: 27px; display: flex; align-items: center; }

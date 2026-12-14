@@ -189,11 +189,21 @@
 
   function mergeProblem(local, incoming, section) {
     if (!local || section !== "collection") return "";
+    const sale = I.latestPreorderSale(local), otherSale = I.latestPreorderSale(incoming);
+    if (sale?.id && sale.id === otherSale?.id && sale.status !== "pending" && otherSale.status !== "pending" && !J.equal(sale, otherSale)) {
+      return "同一笔提前出售有不同的完成记录，请核对买家确认或取消情况";
+    }
     const prior = index(local.payments || []);
     const differs = (incoming.payments || []).some(payment => {
       const same = prior.get(idOf(payment));
       if (!same) return false;
       const changedAmount = Number(same.amount) !== Number(payment.amount);
+      if (same.type === "refund" || payment.type === "refund") return changedAmount || same.date !== payment.date || same.type !== payment.type;
+      if (same.settlesOrder || payment.settlesOrder) {
+        return changedAmount || same.date !== payment.date || same.settlesOrder !== payment.settlesOrder
+          || Number(same.expectedDueAmount) !== Number(payment.expectedDueAmount);
+      }
+      if (same.actualDateRecorded || payment.actualDateRecorded) return changedAmount || same.date !== payment.date;
       if (idOf(payment) !== `initial-${local.id}`) return changedAmount || same.date !== payment.date;
       return changedAmount && !(I.canCorrectPurchasePrice(local) && I.canCorrectPurchasePrice(incoming));
     });
@@ -886,6 +896,10 @@
     arrival: { label: "实际到货", props: ["arrivalCompletedDate", "arrivalCompletedAt"], labels: ["实际到货日期"] },
     paymentPlan: { label: "预计补款", plan: true, labels: ["预计补款"] },
     arrivalPlan: { label: "预计到货", plan: true, labels: ["预计到货"] },
+    preorderChannel: { label: "预定渠道", props: ["preorderChannel"], labels: ["预定渠道"] },
+    preorderShop: { label: "预定店铺", props: ["preorderShop"], labels: ["预定店铺"] },
+    preorderSales: { label: "提前出售记录", props: ["preorderSales"], labels: ["提前出售记录"] },
+    preorderCancellation: { label: "商家取消预定", props: ["preorderCancellation"], labels: ["商家取消预定"] },
   };
   const statusFields = ["status", "soldDate", "soldPrice"];
   const field = ([key, label, type = "text"], local, incoming, preferred) => ({
@@ -1040,7 +1054,7 @@
           entry.expectedDueAmount = expected ? Number(expected) : null;
           entry.excessAmount = expected ? Math.max(0, I.cents(entry.amount) - I.cents(expected)) / 100 : 0;
         }
-        if (id === `initial-${key}` && result.purchaseDate && ["deposit", "purchase"].includes(entry.type)) entry.date = result.purchaseDate;
+        if (id === `initial-${key}` && !entry.actualDateRecorded && result.purchaseDate && ["deposit", "purchase"].includes(entry.type)) entry.date = result.purchaseDate;
         return [entry];
       });
       result.paymentLedgerVersion = 1;

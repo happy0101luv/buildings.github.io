@@ -10,7 +10,7 @@
   }
 
   const collectionPlanTypes = { paymentPlan: "payment", arrivalPlan: "arrival" };
-  const hasPreorder = record => record.status === "预定中" || record.wasPreorder === true;
+  const hasPreorder = record => globalScope.MiniInvestment.isPreorder(record);
   const collectionFieldGroups = {
     name: ["name"], series: ["series"], category: ["category"], quantity: ["quantity"], note: ["note"],
     imageUrl: ["imageUrl", "coverRemoved"], catalogCoverImage: ["catalogCoverImage"],
@@ -19,12 +19,16 @@
     arrival: ["arrivalCompletedDate", "arrivalCompletedAt"],
     paymentPlan: ["dueDate", "dueQuarter"], arrivalPlan: ["arrivalDate", "arrivalQuarter"],
     preorderPrice: ["price", "totalPrice", "pricePending"],
+    preorderChannel: ["preorderChannel"], preorderShop: ["preorderShop"],
+    preorderSales: ["preorderSales"], preorderCancellation: ["preorderCancellation"],
   };
   const collectionDetailFields = Object.keys(collectionFieldGroups);
   const collectionLogFields = {
     name: ["名称"], series: ["厂牌与系列"], category: ["分类"], quantity: ["数量"], note: ["备注"],
     imageUrl: ["封面", "已移除封面"], catalogCoverImage: ["封面"], purchaseDate: ["购买日期"], arrival: ["实际到货日期"],
     paymentPlan: ["预计补款"], arrivalPlan: ["预计到货"], preorderPrice: ["总价", "总价待定"],
+    preorderChannel: ["预定渠道"], preorderShop: ["预定店铺"],
+    preorderSales: ["提前出售记录"], preorderCancellation: ["商家取消预定"],
     status: ["状态", "成交价", "售出日期", "待卖状态", "挂价", "计划上架日期", "实际上架日期", "商品链接", "售卖备注"],
   };
   const lifeLogFields = {
@@ -49,7 +53,7 @@
         !== globalScope.MiniInvestment.schedule(second, collectionPlanTypes[field]).label;
     }
     const props = collectionFieldGroups[field];
-    if (props.length === 1) return collectionFieldValue(first, field) !== collectionFieldValue(second, field);
+    if (props.length === 1 && !["preorderSales", "preorderCancellation"].includes(field)) return collectionFieldValue(first, field) !== collectionFieldValue(second, field);
     return props.some(prop => {
       if (["purchaseDateUnknown", "wasPreorder", "coverRemoved"].includes(prop)) return Boolean(first[prop]) !== Boolean(second[prop]);
       if (prop === "date" || prop.endsWith("Date") || prop.endsWith("At")) return String(first[prop] || "") !== String(second[prop] || "");
@@ -59,7 +63,8 @@
 
   function hasCollectionEditTimes(record) {
     return collectionDetailFields.every(field => Object.hasOwn(record?.fieldUpdatedAt || {}, field)
-      || field === "preorderPrice" && record && !hasPreorder(record));
+      || field === "preorderPrice" && record && !hasPreorder(record)
+      || ["preorderChannel", "preorderShop", "preorderSales", "preorderCancellation"].includes(field) && !Object.hasOwn(record || {}, field));
   }
 
   function trackCollectionEdit(record, previous) {
@@ -137,7 +142,7 @@
       if (field === "catalogCoverImage") return false;
       if (field === "preorderPrice" && !hasPreorder(local) && !hasPreorder(incoming)) return false;
       const differs = [labels].flat().some(label => label === "分类" && type === "collection"
-        ? categoryKey(first[label]) !== categoryKey(second[label]) : first[label] !== second[label]);
+        ? categoryKey(first[label]) !== categoryKey(second[label]) : !globalScope.MiniOperation.equal(first[label], second[label]));
       if (!differs) return false;
       const a = editTime(recordFieldTime(local, field)), b = editTime(recordFieldTime(incoming, field));
       if (a === b) return true;
@@ -428,6 +433,7 @@
   }
 
   function collectionDueAmount(record) {
+    if (globalScope.MiniInvestment) return globalScope.MiniInvestment.stage(record) === "payment" ? (globalScope.MiniInvestment.dueCents(record) ?? 0) / 100 : 0;
     if (record?.status !== "预定中" || record?.pricePending) return 0;
     const price = Number(record?.price ?? record?.totalPrice ?? 0);
     return Math.max(0, (Number.isFinite(price) ? price : 0) - collectionPaidAmount(record));
@@ -447,7 +453,7 @@
     if (!Array.isArray(statuses) || statuses.length === 0) return true;
     return statuses.some((status) => {
       if (status === "已入库") return record?.status === "已入库";
-      if (status === "已卖出") return record?.status === "已卖出";
+      if (status === "已卖出") return record?.status === "已卖出" || Boolean(globalScope.MiniInvestment?.pendingPreorderSale(record));
       if (status === "待补款") return collectionPreorderStage(record) === "payment";
       if (status === "待到货") return collectionPreorderStage(record) === "arrival";
       return false;
@@ -471,7 +477,13 @@
       const parsedQuantity = Math.floor(Number(record?.quantity || 1));
       const itemQuantity = Number.isFinite(parsedQuantity) && parsedQuantity > 0 ? parsedQuantity : 1;
       const paid = collectionPaidAmount(record);
+      const investment = globalScope.MiniInvestment ? globalScope.MiniInvestment.netPaidCents(record) / 100 : paid;
       const due = collectionDueAmount(record);
+      const pendingSale = globalScope.MiniInvestment?.pendingPreorderSale(record);
+      if (pendingSale) {
+        result.pendingRevenueCents += globalScope.MiniInvestment.cents(pendingSale.expectedAmount);
+        result.pendingSaleCount += 1;
+      }
       result.totalCount += itemQuantity;
       result.totalPaid += paid;
       result.totalDue += due;
@@ -485,7 +497,7 @@
         result.soldRevenue += safeRevenue;
         result.realizedProfit += safeRevenue - safeCost;
       } else {
-        result.currentInvestment += paid;
+        result.currentInvestment += investment;
       }
       if (collectionPreorderStage(record) === "payment") result.paymentPendingCount += 1;
       if (collectionPreorderStage(record) === "arrival") result.arrivalPendingCount += 1;
@@ -499,6 +511,8 @@
       soldCost: 0,
       soldRevenue: 0,
       realizedProfit: 0,
+      pendingRevenueCents: 0,
+      pendingSaleCount: 0,
       paymentPendingCount: 0,
       arrivalPendingCount: 0,
     });

@@ -60,6 +60,80 @@ async function writeFixtures(page, suite = "complete", mode = "merge") {
   await expect(dialog).toHaveCount(0);
 }
 async function stored(page) { await page.waitForFunction(() => !operationSaving); return page.evaluate((key) => JSON.parse(localStorage.getItem(key) || "[]"), key); }
+
+test("preorder channels and one-time settlement move actual cash and clear the original balance", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const tab = name => page.locator(`#tabbar [data-route="${name}"]`);
+  const dialog = page.locator("dialog.inv-modal");
+  async function create(name, channel, method) {
+    await tab("collection").click();
+    await page.locator("#floatingAdd").click();
+    const form = page.locator("#collectionForm");
+    await form.locator('[name="name"]').fill(name);
+    await form.locator('[name="series"]').fill("预定样品");
+    await form.getByRole("button", { name: "预定中", exact: true }).click();
+    const channelInput = form.locator('[name="preorderChannel"]');
+    await expect(channelInput.locator("option")).toHaveText(["请选择", "抖音", "抖音商城", "拼多多", "淘宝"]);
+    await channelInput.selectOption(channel);
+    await form.locator('[name="preorderShop"]').fill("模型旗舰店");
+    await form.locator('[name="price"]').fill("1000");
+    if (method) {
+      await form.locator('[name="paymentStatus"]').selectOption("paid");
+      await expect(form.locator('[name="paymentMethod"] option')).toHaveText(["定金", "全款"]);
+      await form.locator('[name="paymentMethod"]').selectOption(method);
+      if (method === "deposit") {
+        await form.locator('[name="depositAmount"]').fill("100");
+        await form.locator('[name="date"]').evaluate(input => { input.value = "2026-11-28"; input.dispatchEvent(new Event("change")); });
+        await expect(form.locator('[name="initialPaymentDate"]')).toHaveValue("2026-11-28");
+        await form.locator('[name="initialPaymentDate"]').fill("2026-11-30");
+      }
+    }
+    await page.locator("#formSaveButton").click();
+    await expect(form).toHaveCount(0);
+  }
+  async function settle(name, paid, due, difference) {
+    await tab("investment").click();
+    const card = page.locator(".inv-note").filter({ hasText: name });
+    await expect(card).toContainText("模型旗舰店");
+    await card.getByRole("button", { name: "登记补款" }).click();
+    await expect(dialog.locator('[name="amount"]')).toHaveValue("");
+    await dialog.locator('[name="amount"]').fill(paid);
+    await expect(dialog.getByRole("status")).toContainText(`扣除待补 ¥${due} · 结算差额 ${difference}`);
+    await dialog.getByRole("button", { name: "保存并结清" }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(card.getByRole("button", { name: "确认到货" })).toBeVisible();
+    await expect(card.getByRole("button", { name: "登记补款" })).toHaveCount(0);
+  }
+  async function dashboard(paid, due) {
+    await tab("dashboard").click();
+    await page.locator('[data-dashboard-period="month"]').click();
+    await expect(page.locator(".annual-amount strong")).toHaveText(paid);
+    await expect(page.locator(".stat-card").filter({ hasText: "当前待补款" })).toContainText(`¥${due} 待支付`);
+  }
+
+  await create("未付款预定", "抖音", null);
+  await create("定金预定", "抖音商城", "deposit");
+  await create("全款预定", "拼多多", "full");
+  await dashboard("1,000", "1,900");
+  await settle("定金预定", "908", "900", "+¥8");
+  await dashboard("1,908", "1,000");
+  await settle("未付款预定", "880", "1,000", "-¥120");
+  await dashboard("2,788", "0");
+
+  const records = await stored(page);
+  const deposit = records.find(record => record.name === "定金预定");
+  assert.equal(deposit.preorderChannel, "抖音商城");
+  assert.deepEqual(deposit.payments.map(entry => [entry.amount, entry.date]), [[100, "2026-11-30"], [908, baseDate]]);
+  assert.deepEqual(records.map(record => globalThis.MiniInvestment.dueCents(record)), [0, 0, 0]);
+  const copy = await pageFor(t, null, 390, false);
+  const archive = await downloadBackup(page);
+  await importArchiveFile(copy, archive);
+  await importArchiveFile(copy, archive);
+  const restored = await stored(copy);
+  assert.equal(restored.find(record => record.name === "定金预定").paid, 1008);
+  assert.equal(restored.find(record => record.name === "未付款预定").paid, 880);
+  assert.deepEqual(restored.map(record => globalThis.MiniInvestment.dueCents(record)), [0, 0, 0]);
+});
 async function downloadBackup(page) {
   await page.locator('#tabbar [data-route="profile"]').click();
   const downloaded = page.waitForEvent('download');
@@ -1463,24 +1537,118 @@ test("new collections can be backfilled as sold with a known sale date and unkno
   assert.ok(journal.operationLogs.some(event => event.type === "sale" && event.amountCents === 15000));
 });
 
-test("a preorder may be sold and receive independent payment and arrival records", async t => {
+test("a preorder may be sold before independent payment and buyer confirmation", async t => {
   const row = { id: "independent-steps", name: "按实际补录", series: "样品", category: "其他", date: "2026-12-01", status: "预定中", price: 100, paid: 20, paymentLedgerVersion: 1, payments: [{ type: "deposit", id: "initial-independent-steps", amount: 20, date: "2026-12-01" }] };
   const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
   await page.locator('#tabbar [data-route="collection"]').click();
   await page.getByRole("button", { name: "编辑 按实际补录", exact: true }).click();
   await page.getByRole("button", { name: "登记售出", exact: true }).click();
   const dialog = page.locator("dialog.inv-modal");
-  await dialog.locator('[name="soldDate"]').fill("2026-12-02");
-  await dialog.locator('[name="soldPrice"]').fill("150");
+  await dialog.locator('[name="date"]').fill("2026-12-02");
+  await dialog.locator('[name="expectedAmount"]').fill("150");
   await dialog.getByRole("button", { name: "确认保存" }).click();
   const [sold] = await stored(page);
-  assert.deepEqual([sold.status, sold.paid, sold.arrivalCompletedDate], ["已卖出", 20, undefined]);
-  await page.getByRole("button", { name: "确认到货", exact: true }).click();
-  await dialog.getByRole("button", { name: "确认保存" }).click();
-  await page.getByRole("button", { name: "记录补款", exact: true }).click();
-  await dialog.getByRole("button", { name: "确认保存" }).click();
+  assert.deepEqual([sold.status, sold.paid, sold.arrivalCompletedDate, sold.preorderSales[0].status], ["预定中", 20, undefined, "pending"]);
+  await page.getByRole("button", { name: "确认买家收货并入账", exact: true }).click();
+  await expect(dialog.locator('[name="amount"]')).toHaveValue("");
+  await dialog.locator('[name="amount"]').fill("140");
+  await dialog.getByRole("button", { name: "确认入账" }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "登记补款", exact: true }).click();
+  await dialog.locator('[name="amount"]').fill("80");
+  await dialog.getByRole("button", { name: "保存并结清" }).click();
   const [completed] = await stored(page);
-  assert.deepEqual([completed.status, completed.paid, completed.soldDate, completed.arrivalCompletedDate], ["已卖出", 100, "2026-12-02", baseDate]);
+  assert.deepEqual([completed.status, completed.paid, completed.soldDate, completed.soldPrice, completed.preorderSales[0].confirmedDate], ["已卖出", 100, "2026-12-02", 140, baseDate]);
+});
+
+test("preorder cancellation, buyer cancellation, and confirmed income keep both ledgers independent", async t => {
+  const rows = [
+    ["resale", "定金转卖", 100], ["full-sale", "全款转卖", 1000], ["cancel-order", "取消定金单", 100], ["no-deposit", "未付预定", 0],
+  ].map(([id, name, paid]) => globalThis.MiniInvestment.prepareRecord({
+    id, name, paid, category: "其他", status: "预定中", price: 1000, date: "2026-11-30", preorderChannel: "淘宝",
+  }, null, baseDate));
+  const page = await pageFor(t, { [key]: JSON.stringify(rows) }, 390, false);
+  const dialog = page.locator("dialog.inv-modal");
+  const tab = name => page.locator(`#tabbar [data-route="${name}"]`);
+  const submit = label => dialog.getByRole("button", { name: label, exact: true }).click();
+  async function detail(name) {
+    await tab("collection").click();
+    await page.locator('[data-status="全部"]').click();
+    await page.getByRole("button", { name: `编辑 ${name}`, exact: true }).click();
+  }
+  async function sell(expected) {
+    await page.getByRole("button", { name: "登记售出", exact: true }).click();
+    await dialog.locator('[name="expectedAmount"]').fill(expected);
+    await submit("确认保存");
+    await expect(dialog).toHaveCount(0);
+  }
+  async function soldSummary(expected) {
+    await tab("collection").click();
+    await page.locator('[data-status="全部"]').click();
+    await expect(page.locator("[data-pending-revenue]")).toHaveCount(0);
+    await page.locator('[data-status="已卖出"]').click();
+    await expect(page.locator("[data-pending-revenue] strong")).toHaveText(expected);
+  }
+
+  await detail("定金转卖");
+  await sell("1200");
+  await soldSummary("¥1,200");
+  await detail("定金转卖");
+  await page.getByRole("button", { name: "登记补款", exact: true }).click();
+  await dialog.locator('[name="amount"]').fill("908");
+  await submit("保存并结清");
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "确认买家收货并入账", exact: true }).click();
+  await expect(dialog.locator('[name="amount"]')).toHaveValue("");
+  await dialog.locator('[name="amount"]').fill("1180");
+  await submit("确认入账");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".inv-detail")).toContainText("+¥172");
+  await soldSummary("¥0");
+
+  await detail("全款转卖");
+  await sell("1200");
+  await expect(page.getByRole("button", { name: "登记补款", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "取消售出", exact: true }).click();
+  await submit("确认取消售出");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".inv-detail-title")).toContainText("待到货");
+  await sell("1300");
+  await soldSummary("¥1,300");
+
+  await detail("取消定金单");
+  await page.getByRole("button", { name: "取消预定", exact: true }).click();
+  await submit("确认取消预定");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".inv-detail")).toContainText("待商家退款");
+  await page.getByRole("button", { name: "登记退款", exact: true }).click();
+  await dialog.locator('[name="amount"]').fill("80");
+  await submit("确认保存");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".inv-detail")).toContainText("实际支出");
+  await detail("未付预定");
+  await sell("900");
+  await page.getByRole("button", { name: "取消售出", exact: true }).click();
+  await submit("确认取消售出");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "登记补款", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "取消预定", exact: true }).click();
+  await submit("确认取消预定");
+  await expect(dialog).toHaveCount(0);
+
+  const archived = await downloadBackup(page);
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, archived);
+  await importArchiveFile(copy, archived);
+  const records = await stored(copy);
+  const investment = globalThis.MiniInvestment;
+  const find = id => records.find(record => record.id === id);
+  assert.equal(investment.paidCents(find("resale")), 100800);
+  assert.equal(find("resale").soldPrice, 1180);
+  assert.equal(investment.netPaidCents(find("cancel-order")), 2000);
+  assert.equal(investment.paidInPeriodCents([find("cancel-order")], "2026-12"), -8000);
+  assert.equal(investment.dueCents(find("no-deposit")), 0);
+  assert.equal(investment.pendingPreorderSale(find("full-sale")).expectedAmount, 1300);
 });
 
 test("archived sale, purchase date and the initial payment date survive a different device's newer note", async t => {
@@ -1912,10 +2080,8 @@ test("confirming an unknown preorder price preserves the payment plan separately
   await page.locator('#tabbar [data-route="collection"]').click();
   await page.getByRole("button", { name: "编辑 确认总价预定", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
-  await page.locator('[data-preorder-stage="arrival"]').click();
-  await expect(page.locator('#expectedDatePicker input')).toHaveValue("");
-  await page.locator('[data-preorder-stage="payment"]').click();
-  await expect(page.locator('#expectedDatePicker input')).toHaveValue("2026/12/18");
+  await expect(page.locator('[data-input-name="arrivalDate"] input')).toHaveValue("");
+  await expect(page.locator('[data-input-name="dueDate"] input')).toHaveValue("2026/12/18");
   await page.locator("#togglePricePending").click();
   await page.locator('#collectionForm [name="price"]').fill("30");
   await page.locator("#formSaveButton").click();
@@ -2133,11 +2299,15 @@ test('operation logs: create and payment -80, safe read-only detail, filters and
   await page.locator('#openOperationLogs').click(); await expect(page.locator('#operationList')).toContainText('还没有操作日志');
   await page.locator('#tabbar [data-route="collection"]').click(); await page.locator('#floatingAdd').click();
   const form = page.locator('#collectionForm'); await form.locator('[name=name]').fill('操作日志验收收藏'); await form.locator('[name=series]').fill('BANDAI');
-  await page.getByRole('button', { name: '预定中', exact: true }).click(); await form.locator('[name=price]').fill('500'); await form.locator('[name=paid]').fill('120');
-  await form.locator('[name=date]').evaluate(input => { input.value = '2026-12-01'; });
+  await page.getByRole('button', { name: '预定中', exact: true }).click();
+  await form.locator('[name=price]').fill('500');
+  await form.locator('[name=preorderChannel]').selectOption('淘宝');
+  await form.locator('[name=paymentStatus]').selectOption('paid');
+  await form.locator('[name=depositAmount]').fill('120');
+  await form.locator('[name=date]').evaluate(input => { input.value = '2026-12-01'; input.dispatchEvent(new Event('change')); });
   await page.locator('#formSaveButton').click(); await expect(form).toHaveCount(0);
   const created = await page.evaluate(() => operationStore.all()); assert.equal(created.operationLogs.length, 1); assert.equal(created.operationLogs[0].amountCents, -12000);
-  await page.locator('[data-record-id]').first().click(); await page.getByRole('button', { name: '记录补款', exact: true }).click();
+  await page.locator('[data-record-id]').first().click(); await page.getByRole('button', { name: '登记补款', exact: true }).click();
   await page.locator('dialog [name=amount]').fill('80'); await page.locator('dialog [name=explanation]').fill('<img src=x onerror="window.logInjected=1">第二次补款');
   await page.locator('dialog button[type=submit]').click(); await expect(page.locator('dialog')).toHaveCount(0);
   await page.locator('#tabbar [data-route="profile"]').click(); await page.locator('#openOperationLogs').click(); await expect(page.locator('.op-row')).toHaveCount(2);
@@ -2711,11 +2881,11 @@ test("B cross-month overpayment moves cash to the actual month and arrival never
   const page = await pageFor(t, { [key]: JSON.stringify([original]) });
   await openRecords(page, { view: "calendar", date: baseDate });
   await expect(page.locator(".monthly-summary strong")).toHaveText(["¥0", "¥80"]);
-  await page.locator(".inv-schedule .inv-note").getByRole("button", { name: "补款完成", exact: true }).click();
+  await page.locator(".inv-schedule .inv-note").getByRole("button", { name: "登记补款", exact: true }).click();
   await page.locator('dialog [name="amount"]').fill("480");
   await page.locator('dialog [name="date"]').fill("2026-11-30");
   await page.locator('dialog [name="explanation"]').fill("补付运费和商品差价");
-  await page.locator("dialog").getByRole("button", { name: "确认补款完成", exact: true }).click();
+  await page.locator("dialog").getByRole("button", { name: "保存并结清", exact: true }).click();
   await expect(page.locator("#toast")).toContainText("2026年11月补款");
   await expect(page.locator(".monthly-summary strong")).toHaveText(["¥0", "¥0"]);
   await page.locator(".payment-month-link").click();
@@ -2762,10 +2932,11 @@ test("one-cent payment updates detail, calendars, filters, and survives refresh"
   const page = await pageFor(t);
   await writeFixtures(page);
   await openFilteredNote(page, "preorder", "P10");
-  await page.getByRole("button", { name: "记录补款", exact: true }).click();
+  await page.getByRole("button", { name: "登记补款", exact: true }).click();
   const dialog = page.locator("dialog");
-  await expect(dialog.locator('[name="amount"]')).toHaveValue("0.01");
-  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await expect(dialog.locator('[name="amount"]')).toHaveValue("");
+  await dialog.locator('[name="amount"]').fill("0.01");
+  await dialog.getByRole("button", { name: "保存并结清" }).click();
   await expect(page.locator(".inv-detail-title")).toContainText("待到货");
   let record = (await stored(page)).find((record) => record.testData.code === "P10");
   assert.equal(record.paid, 10);
@@ -2788,8 +2959,9 @@ for (const surface of ["dashboard", "investment"]) test(`P10 stays in the same t
   const before = await ids(panel);
   assert.equal(before.length, 3);
   assert.equal(before[2], targetId);
-  await panel.locator(`[data-inv-detail="${targetId}"]`).getByRole("button", { name: "补款完成", exact: true }).click();
-  await page.locator("dialog").getByRole("button", { name: "确认补款完成", exact: true }).click();
+  await panel.locator(`[data-inv-detail="${targetId}"]`).getByRole("button", { name: "登记补款", exact: true }).click();
+  await page.locator('dialog [name="amount"]').fill("0.01");
+  await page.locator("dialog").getByRole("button", { name: "保存并结清", exact: true }).click();
   await expect(panel.locator(`[data-inv-detail="${targetId}"] .inv-note-bottom strong`)).toHaveText("已付清");
   await expect(panel.locator(`[data-inv-detail="${targetId}"]`).getByRole("button", { name: "确认到货", exact: true })).toBeVisible();
   assert.deepEqual(await ids(panel), before);
@@ -2823,14 +2995,15 @@ test("preorder lifecycle settles balance, waits for arrival, and ends with the c
   await expect(panel).toContainText("1 待补款 · 0 待到货");
   await expect(panel.locator(".inv-note-bottom strong")).toHaveText("¥90");
   await page.screenshot({ path: `${output}/lifecycle-1-payment.png` });
-  await panel.getByRole("button", { name: "补款完成", exact: true }).click();
-  await expect(page.locator('dialog [name="amount"]')).toHaveValue("90");
+  await panel.getByRole("button", { name: "登记补款", exact: true }).click();
+  await expect(page.locator('dialog [name="amount"]')).toHaveValue("");
   await expect(page.locator('dialog [name="amount"]')).toBeEditable();
-  await page.locator("dialog").getByRole("button", { name: "确认补款完成", exact: true }).click();
+  await page.locator('dialog [name="amount"]').fill("90");
+  await page.locator("dialog").getByRole("button", { name: "保存并结清", exact: true }).click();
   panel = page.locator(".inv-page > .inv-panel").first();
   await expect(panel).toContainText("0 待补款 · 1 待到货");
   await expect(panel.locator(".inv-note-bottom strong")).toHaveText("已付清");
-  await expect(panel.getByRole("button", { name: "补款完成", exact: true })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "登记补款", exact: true })).toHaveCount(0);
   await expect(panel.getByRole("button", { name: "确认到货", exact: true })).toBeVisible();
   await page.locator("#toast").evaluate((node) => node.classList.remove("show"));
   await page.screenshot({ path: `${output}/lifecycle-2-arrival.png` });
@@ -2878,24 +3051,17 @@ for (const source of ["detail", "quick"]) test(`explained overpayment from ${sou
   await page.locator('[data-route="investment"]').click();
   if (source === "detail") {
     await page.locator(".inv-page > .inv-panel").first().locator(".inv-note").click();
-    await page.getByRole("button", { name: "记录补款", exact: true }).click();
-  } else await page.getByRole("button", { name: "补款完成", exact: true }).click();
+    await page.getByRole("button", { name: "登记补款", exact: true }).click();
+  } else await page.getByRole("button", { name: "登记补款", exact: true }).click();
   const dialog = page.locator("dialog");
   await dialog.locator('[name="amount"]').fill("480");
-  await expect(dialog.locator(".inv-payment-overage")).toContainText("超出待补金额 ¥400");
-  await expect(dialog.locator(".inv-payment-overage")).toContainText("后续操作日志");
-  await expect(dialog.locator('[name="explanation"]')).toHaveAttribute("required", "");
-  const before = await stored(page);
-  const submitName = source === "quick" ? "确认补款完成" : "确认保存";
-  await dialog.getByRole("button", { name: submitName, exact: true }).click();
-  assert.deepEqual(await stored(page), before);
-  await dialog.locator('[name="explanation"]').fill("   ");
-  await dialog.getByRole("button", { name: submitName, exact: true }).click();
-  await expect(dialog.locator(".inv-form-error")).toContainText("说明");
+  await expect(dialog.locator(".inv-payment-overage")).toContainText("结算差额 +¥400");
+  await expect(dialog.locator(".inv-payment-overage")).toContainText("扣除待补 ¥80");
+  await expect(dialog.locator('[name="explanation"]')).not.toHaveAttribute("required", "");
   await dialog.locator('[name="explanation"]').fill("补付运费和商品差价");
   await expect(dialog.locator(".inv-form-error")).toHaveText("");
   if (source === "detail") await page.screenshot({ path: `${output}/overpayment-explanation.png` });
-  await dialog.getByRole("button", { name: submitName, exact: true }).click();
+  await dialog.getByRole("button", { name: "保存并结清", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   let record = (await stored(page))[0];
   assert.equal(record.price, 100);
@@ -2908,10 +3074,10 @@ for (const source of ["detail", "quick"]) test(`explained overpayment from ${sou
   const expectedPayment = record.payments.at(-1);
   const expectedLog = record.operationLogs[0];
   if (source === "quick") await page.locator(".inv-page > .inv-panel").first().locator(".inv-note").click();
-  await expect(page.locator(".inv-payment-extra")).toContainText("¥400");
-  await expect(page.locator(".inv-payment-extra")).toContainText("补付运费和商品差价");
+  await expect(page.locator(".inv-payment-block").last()).toContainText("¥400");
+  await expect(page.locator(".inv-payment-block").last()).toContainText("补付运费和商品差价");
   await page.reload();
-  await expect(page.locator(".inv-payment-extra")).toContainText("补付运费和商品差价");
+  await expect(page.locator(".inv-payment-block").last()).toContainText("补付运费和商品差价");
   await page.locator("#headerBack").click();
   await page.locator('[data-route="profile"]').click();
   const downloading = page.waitForEvent("download");
@@ -2961,9 +3127,10 @@ test("storage failures keep original records and show payment and checkpoint err
   await writeFixtures(page);
   await openFilteredNote(page, "preorder", "P02");
   const before = await stored(page);
-  await page.getByRole("button", { name: "记录补款", exact: true }).click();
+  await page.getByRole("button", { name: "登记补款", exact: true }).click();
+  await page.locator('dialog [name="amount"]').fill("1330");
   await page.evaluate(() => { window.__originalPut = IDBObjectStore.prototype.put; IDBObjectStore.prototype.put = function (...args) { if (this.name === 'state') throw new DOMException("Test quota full", "QuotaExceededError"); return window.__originalPut.apply(this, args); }; });
-  await page.locator("dialog").getByRole("button", { name: "确认保存" }).click();
+  await page.locator("dialog").getByRole("button", { name: "保存并结清" }).click();
   await expect(page.locator(".inv-form-error")).toContainText("保存失败");
   assert.deepEqual(await stored(page), before);
   await page.evaluate(() => { IDBObjectStore.prototype.put = window.__originalPut; });

@@ -29,11 +29,13 @@
       名称: text(record.name), 分类: text(record.category), 厂牌与系列: text(record.series), 数量: Math.max(1, Number(record.quantity || 1)),
       总价: record.pricePending ? null : Number(record.price ?? record.totalPrice ?? 0), 总价待定: Boolean(record.pricePending),
       实际已付: I().paidCents(record) / 100, 剩余待补: I().dueCents(record) == null ? null : I().dueCents(record) / 100,
-      状态: text(record.status), 预定阶段: record.status === '预定中' ? (I().stage(record) === 'payment' ? '待补款' : '待到货') : '',
+      状态: text(record.status), 预定阶段: ({ payment: '待补款', arrival: '待到货' })[I().stage(record)] || '',
+      预定渠道: text(record.preorderChannel), 预定店铺: text(record.preorderShop),
+      提前出售记录: record.preorderSales || null, 商家取消预定: record.preorderCancellation || null,
       购买日期: text(record.purchaseDate || (!(record.arrivalCompletedAt || record.arrivalCompletedDate) ? record.date : '')), 预计补款: I().schedule(record, 'payment').label, 预计到货: I().schedule(record, 'arrival').label,
       实际到货日期: text(record.arrivalCompletedDate), 备注: text(record.note), 封面: image(record.imageUrl || record.catalogCoverImage),
       ...(record.coverRemoved === true ? { 已移除封面: true } : {}),
-      付款记录: (record.payments || []).map(entry => ({ 编号: entry.id, 类型: entry.type, 金额: entry.amount, 日期: entry.date, 应补: entry.expectedDueAmount ?? null, 超额: entry.excessAmount || 0, 说明: entry.explanation || '' })),
+      付款记录: (record.payments || []).map(entry => ({ 编号: entry.id, 类型: entry.type, 金额: entry.amount, 日期: entry.date, 应补: entry.expectedDueAmount ?? null, 超额: entry.excessAmount || 0, ...(entry.settlesOrder ? { 已结清: true, 结算差额: I().settlementDifferenceCents(entry) / 100 } : {}), 说明: entry.explanation || '' })),
       待卖状态: ({ planned: '待上架', listed: '已上架', paused: '暂停出售', sold: '已售出' })[sale.status] || '',
       挂价: sale.targetPrice ?? null, 计划上架日期: text(sale.plannedDate), 实际上架日期: text(sale.listedDate), 商品链接: text(sale.url), 售卖备注: text(sale.note),
       成交价: record.status === '已卖出' ? Number(record.soldPrice || 0) : null, 售出日期: record.status === '已卖出' ? text(record.soldDate || sale.soldDate) : '',
@@ -60,15 +62,34 @@
         let type = !a ? 'create' : !b ? 'delete' : 'edit'; let title = `${types[type]}${module === 'collection' ? (b?.status === '预定中' ? '预定收藏' : '收藏') : '生活支出'}`;
         let money = null; let businessDate = b?.purchaseDate || b?.date || a?.purchaseDate || a?.date || ''; let note = b?.note || a?.note || '';
         const newPayments = (b?.payments || []).filter(entry => !(a?.payments || []).some(previous => previous.id === entry.id));
+        const currentSale = I().latestPreorderSale(b);
+        const previousSale = I().latestPreorderSale(a);
         if (a && b && newPayments.length && !meta.correctPurchasePrice && meta.mode !== 'import' && meta.mode !== 'restore') {
-          type = 'payment'; title = newPayments.every(entry => entry.type === 'balance') ? '预定补款' : '记录付款';
-          money = -newPayments.reduce((sum, entry) => sum + cents(entry.amount), 0); businessDate = newPayments.at(-1).date; note = newPayments.map(entry => entry.explanation).filter(Boolean).join('；');
+          type = 'payment';
+          title = newPayments.every(entry => entry.type === 'refund') ? (a.preorderCancellation ? '登记商家退款' : '取消预定并登记退款')
+            : newPayments.every(entry => entry.type === 'balance') ? '预定补款' : '记录付款';
+          money = newPayments.reduce((sum, entry) => sum + (entry.type === 'refund' ? 1 : -1) * cents(entry.amount), 0);
+          businessDate = newPayments.at(-1).date; note = newPayments.map(entry => entry.explanation).filter(Boolean).join('；');
+        } else if (a && b?.preorderCancellation && !a.preorderCancellation) {
+          title = '取消商家预定'; businessDate = b.preorderCancellation.date; note = b.preorderCancellation.note;
+        } else if (a && currentSale && (currentSale.status !== previousSale?.status || currentSale.id !== previousSale?.id)) {
+          type = 'sale';
+          if (currentSale.status === 'confirmed') {
+            title = '买家确认收货并入账'; money = cents(currentSale.actualAmount); businessDate = currentSale.confirmedDate;
+          } else if (currentSale.status === 'cancelled') {
+            title = '取消售出'; businessDate = currentSale.cancelDate; note = currentSale.cancelNote;
+          } else {
+            title = '登记提前售出'; businessDate = currentSale.date;
+          }
         } else if (a && b && b.arrivalCompletedDate && b.arrivalCompletedDate !== a.arrivalCompletedDate) { type = 'arrival'; title = '确认到货'; businessDate = b.arrivalCompletedDate; }
         else if (a && b && a.status !== '已卖出' && b.status === '已卖出') { type = 'sale'; title = '登记售出'; money = cents(b.soldPrice); businessDate = b.soldDate || b.sale?.soldDate || businessDate; }
         else if (a?.status === '已卖出' && b && b.status !== '已卖出') title = '撤销售出登记';
         else if (a?.status === '已卖出' && b?.status === '已卖出') title = '修改售出资料';
         else if (a && b && !equal(a.sale, b.sale) && diff.some(change => ['待卖状态', '挂价', '计划上架日期', '实际上架日期', '商品链接', '售卖备注'].includes(change.field))) title = !a.sale && b.sale ? '加入待卖' : !b.sale ? '取消待卖' : '修改待卖资料';
-        if (!a && b) money = (module === 'collection' ? -I().paidCents(b) : -cents(b.amount)) || null;
+        if (!a && b) {
+          money = (module === 'collection' ? -I().paidCents(b) : -cents(b.amount)) || null;
+          if (newPayments.length === 1 && newPayments[0].actualDateRecorded) businessDate = newPayments[0].date;
+        }
         if (meta.mode && ['import', 'restore', 'clear', 'fixture'].includes(meta.mode)) money = null;
         const payment = (type === 'payment' || type === 'create') && newPayments.length === 1 && !meta.mode ? newPayments[0] : null;
         emit({ ...(payment ? { id: `payment:${entityId}:${payment.id}` } : {}), module, type, title, entityId, entityName: b?.name || a?.name || entityId, before: prev, after: current, changes: diff, amountCents: money, businessDate, note });
@@ -124,7 +145,8 @@
       }
       for (const entry of record.payments || []) {
         if (!entry.id || represented.has(entry.id)) continue;
-        events.push({ version: 1, id: `payment:${record.id}:${entry.id}`, actionId: String(entry.id), module: 'collection', type: entry.type === 'balance' ? 'payment' : 'create', title: entry.type === 'balance' ? '历史补款' : '历史购买付款', entityId: String(record.id), entityName: record.name || '', occurredAt: entry.createdAt || '', sortAt: entry.createdAt || '', businessDate: entry.date || '', actor: '历史记录', source: 'legacy', historical: true, parentId: '', amountCents: -cents(entry.amount), before: null, after: { 付款金额: entry.amount }, changes: [{ field: '付款金额', before: null, after: entry.amount }], note: entry.explanation || '' });
+        const refund = entry.type === 'refund';
+        events.push({ version: 1, id: `payment:${record.id}:${entry.id}`, actionId: String(entry.id), module: 'collection', type: refund || entry.type === 'balance' ? 'payment' : 'create', title: refund ? '历史商家退款' : entry.type === 'balance' ? '历史补款' : '历史购买付款', entityId: String(record.id), entityName: record.name || '', occurredAt: entry.createdAt || '', sortAt: entry.createdAt || '', businessDate: entry.date || '', actor: '历史记录', source: 'legacy', historical: true, parentId: '', amountCents: (refund ? 1 : -1) * cents(entry.amount), before: null, after: { 付款金额: entry.amount }, changes: [{ field: '付款金额', before: null, after: entry.amount }], note: entry.explanation || '' });
       }
     }
     for (const entry of snapshot.savings?.logs || []) {
