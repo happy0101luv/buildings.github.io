@@ -111,6 +111,7 @@ test("investment values are summarized from the combined row filters", () => {
     soldRevenue: 0,
     pendingRevenueCents: 0,
     pendingSaleCount: 0,
+    pendingReceiptCount: 0,
     pendingCostReviewCount: 0,
     paymentPendingCount: 1,
     arrivalPendingCount: 1,

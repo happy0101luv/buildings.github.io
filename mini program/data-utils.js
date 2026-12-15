@@ -428,19 +428,18 @@
     });
   }
 
-  function collectionPaidAmount(record) {
-    if (globalScope.MiniInvestment) return globalScope.MiniInvestment.paidCents(record) / 100;
+  function collectionPaidCents(record) {
+    if (globalScope.MiniInvestment) return globalScope.MiniInvestment.paidCents(record);
     const paid = Number(record?.paid);
-    if (Number.isFinite(paid)) return paid;
+    if (Number.isFinite(paid)) return currencyCents(paid);
     const price = Number(record?.price ?? record?.totalPrice ?? 0);
-    return ["已入库", "已卖出"].includes(record?.status) && Number.isFinite(price) ? price : 0;
+    return ["已入库", "已卖出"].includes(record?.status) ? currencyCents(price) : 0;
   }
 
-  function collectionDueAmount(record) {
-    if (globalScope.MiniInvestment) return globalScope.MiniInvestment.stage(record) === "payment" ? (globalScope.MiniInvestment.dueCents(record) ?? 0) / 100 : 0;
+  function collectionDueCents(record) {
+    if (globalScope.MiniInvestment) return globalScope.MiniInvestment.stage(record) === "payment" ? globalScope.MiniInvestment.dueCents(record) ?? 0 : 0;
     if (record?.status !== "预定中" || record?.pricePending) return 0;
-    const price = Number(record?.price ?? record?.totalPrice ?? 0);
-    return Math.max(0, (Number.isFinite(price) ? price : 0) - collectionPaidAmount(record));
+    return Math.max(0, currencyCents(record?.price ?? record?.totalPrice) - collectionPaidCents(record));
   }
 
   function collectionPreorderStage(record) {
@@ -450,7 +449,7 @@
     if (["payment", "payment_pending"].includes(explicit)) return "payment";
     if (["arrival", "arrival_pending"].includes(explicit)) return "arrival";
     if (record?.pricePending) return "payment";
-    return collectionDueAmount(record) > 0 ? "payment" : "arrival";
+    return collectionDueCents(record) > 0 ? "payment" : "arrival";
   }
 
   function matchesCollectionStatus(record, statuses) {
@@ -477,35 +476,34 @@
   }
 
   function summarizeCollectionRecords(records) {
+    const ledger = globalScope.MiniCollectionLedger;
+    const investment = globalScope.MiniInvestment;
     const summary = (Array.isArray(records) ? records : []).reduce((result, record) => {
       const parsedQuantity = Math.floor(Number(record?.quantity || 1));
       const itemQuantity = Number.isFinite(parsedQuantity) && parsedQuantity > 0 ? parsedQuantity : 1;
-      const paid = collectionPaidAmount(record);
-      const investment = globalScope.MiniInvestment ? globalScope.MiniInvestment.netPaidCents(record) / 100 : paid;
-      const due = collectionDueAmount(record);
-      const pendingSale = globalScope.MiniInvestment?.pendingPreorderSale(record);
-      if (pendingSale) {
-        result.pendingRevenueCents += globalScope.MiniInvestment.cents(pendingSale.expectedAmount);
-        result.pendingSaleCount += 1;
-      }
+      const paid = collectionPaidCents(record);
+      const payment = ledger?.salePaymentState(record);
+      const sales = ledger?.saleRows(record) || [];
+      const postedSale = sales.find(row => row.type === "sale" && row.saleId === payment?.sale?.id);
       result.totalCount += itemQuantity;
       result.totalPaid += paid;
-      result.totalDue += due;
-      if (record?.status === "已卖出") {
-        const ledger = globalScope.MiniCollectionLedger;
-        const actualCost = ledger ? ledger.saleCost(record) : undefined;
-        const cost = actualCost != null ? actualCost / 100 : globalScope.MiniInvestment ? globalScope.MiniInvestment.costCents(record) / 100 : Number(record?.price ?? record?.totalPrice ?? paid);
-        const settled = ledger?.salesOf(record).findLast(sale => !sale.returned && sale.actualAmountCents != null);
-        const revenue = settled ? ledger.netReceipt(settled) / 100 : Number(record?.soldPrice ?? 0);
-        const safeCost = Number.isFinite(cost) ? cost : paid;
-        const safeRevenue = Number.isFinite(revenue) ? revenue : 0;
+      result.totalDue += collectionDueCents(record);
+      result.pendingRevenueCents += payment?.remaining ?? 0;
+      const pendingBuyer = payment?.buyer && !payment.buyer.buyerConfirmedDate;
+      if (pendingBuyer) result.pendingSaleCount += 1;
+      if (payment?.waitingForReceipt) result.pendingReceiptCount += 1;
+      if (postedSale && !payment.sale.returned) {
         result.soldCount += itemQuantity;
-        result.soldCost += safeCost;
-        result.soldRevenue += safeRevenue;
-        if (actualCost === null || globalScope.MiniInvestment?.preorderSaleNeedsPaymentReview(record)) result.pendingCostReviewCount += 1;
-        else result.realizedProfit += safeRevenue - safeCost;
-      } else {
-        result.currentInvestment += investment;
+        result.soldCost += postedSale.costCents ?? 0;
+        if (postedSale.costCents == null) result.pendingCostReviewCount += 1;
+      }
+      if (sales.length) {
+        const totals = ledger.totals(sales);
+        result.soldRevenue += totals.revenue - totals.buyerRefund;
+        result.realizedProfit += totals.profit;
+      }
+      if (record?.status !== "已卖出" || !postedSale) {
+        result.currentInvestment += investment?.netPaidCents(record) ?? paid;
       }
       if (collectionPreorderStage(record) === "payment") result.paymentPendingCount += 1;
       if (collectionPreorderStage(record) === "arrival") result.arrivalPendingCount += 1;
@@ -521,11 +519,13 @@
       realizedProfit: 0,
       pendingRevenueCents: 0,
       pendingSaleCount: 0,
+      pendingReceiptCount: 0,
       pendingCostReviewCount: 0,
       paymentPendingCount: 0,
       arrivalPendingCount: 0,
     });
     summary.netInvestment = summary.currentInvestment - summary.realizedProfit;
+    for (const field of ["totalPaid", "totalDue", "soldCost", "soldRevenue", "realizedProfit", "currentInvestment", "netInvestment"]) summary[field] /= 100;
     return summary;
   }
 

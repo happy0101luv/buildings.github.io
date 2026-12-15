@@ -173,6 +173,73 @@ async function saveImportConflict(page) {
 
 const auditInvestment = globalThis.MiniInvestment;
 
+test("collection ledger records dated installments and restores them without closing the buyer early", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const previous = await page.evaluate(async () => {
+    const record = MiniInvestment.prepareRecord({ id: "split-receipt", name: "分次买家到账", category: "其他",
+      status: "预定中", price: 100, paid: 100, date: "2026-10-01", preorderChannel: "淘宝" });
+    const order = MiniInvestment.beginPreorderSale(record, { id: "buyer", date: "2026-11-20", platform: "闲鱼", expectedAmount: 1000 });
+    const first = collectionLedger.setReceipt(order, "buyer", { amount: 800, date: "2026-11-30" });
+    await persistBusiness({ ...businessSnapshot(), records: [first] }, "设置合成数据", { mode: "fixture" });
+    navigate("record-detail", { id: first.id });
+    return { version: 6, records: [first] };
+  });
+  const dialog = page.locator("dialog.inv-modal");
+  const timeline = page.locator("#collectionTimeline");
+  await page.getByRole("button", { name: "买家已收货，等待到账", exact: true }).click();
+  await dialog.locator('[name="date"]').fill("2026-12-01");
+  await dialog.getByRole("button", { name: "确认保存", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".inv-detail-title")).toContainText("已收货 · 待到账");
+  await timeline.getByRole("button", { name: "登记下一笔到账" }).click();
+  await dialog.locator('[name="amount"]').fill("200");
+  await dialog.locator('[name="date"]').fill("2026-12-02");
+  await dialog.getByRole("button", { name: "确认保存", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const second = timeline.locator(".ledger-timeline-row").filter({ hasText: "+¥200" });
+  await second.getByRole("button", { name: "更正到账" }).click();
+  await dialog.locator('[name="amount"]').fill("190");
+  await dialog.getByRole("button", { name: "确认保存", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole("button", { name: "确认全部结清", exact: true }).click();
+  await expect(dialog).toContainText("已登记到账 ¥990");
+  await dialog.getByRole("button", { name: "确认结清", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  const amounts = page => page.evaluate(() => ["2026-11", "2026-12"].map(month => collectionLedger.totals(allLifeExpenses(), month).revenue));
+  assert.deepEqual(await amounts(page), [80000, 19000]);
+  const backup = await downloadBackup(page);
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, backup);
+  await importArchiveFile(copy, previous);
+  assert.deepEqual(await amounts(copy), [80000, 19000]);
+  assert.equal((await stored(copy))[0].preorderSales[0].receipts.length, 2);
+  assert.equal((await stored(copy))[0].preorderSales[0].status, "confirmed");
+});
+
+test("collection ledger keeps undated receipts visible and archives an unsplit old payment", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.evaluate(async () => {
+    const record = { id: "old-cost", name: "原始购买", category: "其他", status: "已入库", price: 500, paid: 500, date: "2026-11-01" };
+    const current = MiniInvestment.prepareRecord({ ...record, id: "undated-sale", name: "日期待核对收藏", status: "已卖出",
+      price: 100, paid: 100, soldPrice: 600, soldDate: "2026-11-02" });
+    const order = collectionLedger.syncSale(current, null);
+    const received = collectionLedger.setReceipt(order, collectionLedger.salePaymentState(order).sale.id, { amount: 600, date: "" });
+    await persistBusiness({ ...businessSnapshot(), records: [record, received] }, "设置合成数据", { mode: "fixture" });
+    navigate("record-detail", { id: record.id });
+  });
+  await page.getByRole("button", { name: "编辑资料", exact: true }).click();
+  await expect(page.locator("#deleteRecord")).toHaveText("归档这条收藏");
+  page.once("dialog", dialog => dialog.accept());
+  await page.locator("#deleteRecord").click();
+  await expect(page.locator("#toast")).toContainText("账单已保留");
+  await openCollectionLedger(page);
+  await page.locator("#ledgerYearSelect").selectOption("all");
+  await expect(page.locator("#ledgerRows .ledger-undated")).toHaveText("日期待补");
+  await expect(page.locator("#ledgerRows")).toContainText("原始购买");
+  await expect(page.locator("#ledgerRows")).toContainText("+¥600");
+  assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).payment), 60000);
+});
+
 async function openCollectionLedger(page) {
   await page.locator('#tabbar [data-route="profile"]').click();
   await page.getByRole("button", { name: "收藏账单", exact: true }).click();
@@ -583,11 +650,96 @@ test("historic income remains available while an unsettled receipt is excluded f
   const page = await pageFor(t, { [key]: JSON.stringify([historical]) }, 390, false);
   await page.locator('#tabbar [data-route="collection"]').click();
   await page.locator('[data-status="已卖出"]').click();
-  await expect(page.locator(".collection-investment-split")).toContainText("售出金额¥1,200");
-  await expect(page.locator(".collection-investment-split")).toContainText("售出盈亏¥0");
+  await expect(page.locator(".collection-investment-split")).toContainText("售出净回款¥1,200");
+  await expect(page.locator(".sale-headline")).toHaveText("¥0");
+  await expect(page.locator(".sold-investment-split")).not.toContainText("售出盈亏");
   await page.getByRole("button", { name: "编辑 旧版先入账", exact: true }).click();
   await expect(page.locator(".inv-detail")).toContainText("售出盈亏商家付款待核对");
   await expect(page.getByRole("button", { name: "登记补款", exact: true })).toBeVisible();
+});
+
+test("money cards keep six-digit amounts and cents on one line at phone widths", async t => {
+  const limit = 999999.99;
+  const base = { category: "其他", quantity: 1, date: baseDate, imageUrl: testImage };
+  const preorder = auditInvestment.prepareRecord({ ...base, id: "wide-pending", name: "待入账高金额", status: "预定中",
+    price: limit, paid: 0, dueDate: baseDate, preorderChannel: "淘宝" }, null, baseDate);
+  const records = [
+    { ...base, id: "wide-cost", name: "成本高金额", status: "已卖出", price: limit, paid: limit, soldPrice: limit },
+    { ...base, id: "wide-profit", name: "盈利高金额", status: "已卖出", price: 0, paid: 0, soldPrice: limit },
+    { ...base, id: "wide-stock", name: "库存高金额", status: "已入库", price: limit, paid: limit },
+  ].map(record => auditInvestment.prepareRecord(record, null, baseDate));
+  records.push(auditInvestment.beginPreorderSale(preorder, { id: "wide-buyer", date: baseDate, platform: "闲鱼", expectedAmount: limit }, baseDate));
+  const page = await pageFor(t, { [key]: JSON.stringify(records), [savingsKey]: JSON.stringify({ currentBalance: limit }) }, 320, false);
+  const tab = route => page.locator(`#tabbar [data-route="${route}"]`).click();
+  const fits = async (selector, values) => {
+    const amounts = page.locator(selector);
+    await expect(amounts).toHaveText(values);
+    const violations = await amounts.evaluateAll(nodes => nodes.flatMap(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      const lines = Array.from(range.getClientRects()).filter(rect => rect.width > 0);
+      let container = node.parentElement;
+      while (container && getComputedStyle(container).containerType === "normal") container = container.parentElement;
+      const available = container.getBoundingClientRect().right - parseFloat(getComputedStyle(container).paddingRight);
+      const onOneLine = Math.max(...lines.map(rect => rect.top)) < Math.min(...lines.map(rect => rect.bottom));
+      return onOneLine && range.getBoundingClientRect().right <= available + 1 ? [] : [node.textContent];
+    }));
+    assert.deepEqual(violations, [], `${selector} at ${page.viewportSize().width}px`);
+  };
+  for (const width of [320, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    await tab("collection");
+    await page.locator('[data-status="全部"]').click();
+    await fits(".collection-investment-split .fitted-money", ["¥999,999.99", "+¥999,999.99"]);
+    await page.locator('[data-status="已卖出"]').click();
+    await fits(".sale-headline .fitted-money", ["+¥999,999.99"]);
+    await fits(".sold-investment-split .fitted-money", ["¥999,999.99", "¥1,999,999.98", "¥999,999.99"]);
+    await expect(page.locator(".sold-investment-split")).not.toContainText("售出盈亏");
+
+    await tab("dashboard");
+    await fits(".annual-amount .fitted-money", ["999,999.99"]);
+    await expect(page.locator(".annual-thumb")).toBeVisible();
+    await fits(".annual-finance-meta .fitted-money", ["¥1,999,999.98", "+¥999,999.99"]);
+    await fits(".trend-totals .fitted-money", ["¥1,999,999.98", "¥999,999.99"]);
+
+    await tab("life");
+    await fits(".life-investment .big-money .fitted-money", ["¥1,999,999.98"]);
+    await fits(".life-investment .investment-split .fitted-money", ["¥999,999.99", "+¥999,999.99"]);
+    await expect(page.locator(".life-investment .investment-split strong.profit")).toHaveCSS("color", "rgb(98, 189, 130)");
+    await openCollectionLedger(page);
+    await fits(".ledger-statement .fitted-money", ["¥999,999.99", "¥1,999,999.98", "+¥999,999.99"]);
+
+    await tab("savings");
+    await fits(".savings-balance-amount .fitted-money", ["¥999,999.99"]);
+  }
+});
+
+test("collection separates unsettled sales from receipts and gives high-value buyer notes enough room", async t => {
+  const page = await pageFor(t, null, 320, false);
+  await page.evaluate(async () => {
+    const day = "2026-12-03";
+    const prepare = (id, name, status, price, fields) => MiniInvestment.prepareRecord({ id, name, status, price, paid: price, category: "其他", date: "2026-12-01", ...fields }, null, day);
+    const deal = collectionLedger.syncSale(prepare("deal", "未到账收藏", "已卖出", 100, { soldPrice: 200, soldDate: day }), null);
+    const purchase = prepare("pending", "高额预定转售", "预定中", 100, { preorderChannel: "淘宝" });
+    const pending = MiniInvestment.beginPreorderSale(purchase, { id: "buyer", date: day, platform: "闲鱼", expectedAmount: 999999.99 }, day);
+    const partial = collectionLedger.setReceipt(pending, "buyer", { amount: 800, date: day });
+    const finished = collectionLedger.syncSale(prepare("formatted", "带角分成交", "已卖出", 30, { soldPrice: 900, soldDate: day }), null);
+    const dated = collectionLedger.setReceipt(finished, collectionLedger.salePaymentState(finished).sale.id, { amount: 900.90, date: day });
+    await persistBusiness({ ...businessSnapshot(), records: [deal, partial, dated] }, "显示核对数据", { mode: "fixture" });
+  });
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.locator('[data-status="已卖出"]').click();
+  await expect(page.locator(".investment-card")).toContainText("2 件已入账 · 1 笔待买家确认 · 1 笔待到账");
+  await expect(page.locator(".sold-investment-split .fitted-money")).toHaveText(["¥130", "¥1,700.90", "¥999,399.99"]);
+  await expect(page.getByRole("button", { name: "编辑 未到账收藏" })).toContainText("已卖出 · 待到账");
+  await page.locator('#tabbar [data-route="investment"]').click();
+  const note = page.locator('.inv-note[data-inv-detail="pending"]');
+  const currency = note.locator(".inv-receipt-value .fitted-money");
+  await expect(currency).toHaveText(["¥800", "¥999,199.99"]);
+  await expect(note.getByRole("button", { name: "确认买家收货" })).toBeVisible();
+  assert.equal(await currency.evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().right <= node.parentElement.getBoundingClientRect().right + 1)), true);
+  await page.locator('#tabbar [data-route="life"]').click();
+  await expect(page.locator(".life-investment .investment-split strong.profit")).toHaveText("+¥1,570.90");
 });
 
 test("follow-up audit: an earlier payment updates the order-level settlement difference without changing its history", async t => {
@@ -1158,7 +1310,7 @@ test("legacy imports keep separate collections with different explicit IDs", asy
 });
 
 test("older backups ask before restoring explicitly deleted collections", async t => {
-  const record = { id: "deleted-toy", name: "主动删除的藏品", category: "其他", status: "已入库", date: baseDate, price: 50, paid: 50 };
+  const record = { id: "deleted-toy", name: "主动删除的藏品", category: "其他", status: "已入库", date: baseDate, price: 0, paid: 0 };
   const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
   const archive = await downloadBackup(page);
   await page.locator('#tabbar [data-route="collection"]').click();

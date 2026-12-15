@@ -39,6 +39,25 @@
     return { id, source, dealAmountCents: I.cents(record.soldPrice, true), dealDate: I.dateValue(record.soldDate || record.sale?.soldDate) };
   }
 
+  const initialReceiptId = "initial";
+  const receiptEntries = sale => sale.receipts ?? (sale.actualAmountCents == null ? [] : [{
+    id: initialReceiptId, amountCents: sale.actualAmountCents, date: sale.actualDate || "", dateSource: sale.dateSource, editedAt: sale.receiptReviewedAt,
+  }]);
+  const activeReceipts = sale => receiptEntries(sale).filter(receipt => !receipt.voided);
+  const receiptOrder = (a, b) => (a.date || "9999").localeCompare(b.date || "9999") || a.id.localeCompare(b.id);
+  const laterDate = (...dates) => dates.filter(Boolean).sort().at(-1) || "";
+
+  function receiptFields(receipts) {
+    const active = receipts.filter(receipt => !receipt.voided).sort(receiptOrder);
+    const first = active[0];
+    return { receipts, actualAmountCents: first ? active.reduce((sum, entry) => sum + entry.amountCents, 0) : null,
+      actualDate: first?.date || "", dateSource: first?.dateSource || "unknown", receiptCleared: !first };
+  }
+
+  function refundEarliest(sale) {
+    return laterDate(sale.dealDate, activeReceipts(sale).sort(receiptOrder)[0]?.date);
+  }
+
   function verifiedInitialPart(record, initial) {
     if (!initial || initial.id !== `initial-${record.id}` || !I.dateValue(initial.date)) return null;
     const matches = (record.legacyPayment?.parts || []).filter(part => part.date === initial.date
@@ -196,7 +215,8 @@
     return { id: entry.id, source: "preorder", dealDate: entry.date, dealAmountCents: I.cents(entry.expectedAmount, true),
       actualAmountCents: I.cents(entry.actualAmount, true), actualDate: Object.hasOwn(entry, "actualDate") ? entry.actualDate : entry.confirmedDate || "",
       dateSource: Object.hasOwn(entry, "actualDate") ? entry.dateSource : "preorder_confirmation", receiptReviewedAt: entry.receiptReviewedAt,
-      confirmedDate: entry.confirmedDate || "", refunds: entry.refunds || [], orderAmountCents: entry.orderAmountCents, saleStateChangedAt: entry.saleStateChangedAt };
+      confirmedDate: entry.confirmedDate || "", refunds: entry.refunds || [], orderAmountCents: entry.orderAmountCents, saleStateChangedAt: entry.saleStateChangedAt,
+      receipts: entry.receipts, receiptCleared: entry.receiptCleared, receiptPlanOpen: entry.receiptPlanOpen, receiptPlanUpdatedAt: entry.receiptPlanUpdatedAt };
   }
 
   function salesOf(record, { includePending = false } = {}) {
@@ -210,29 +230,67 @@
     return [...entries.values()];
   }
 
-  function setReceipt(record, id, input, { clear = false, today = I.today() } = {}) {
+  function salePaymentState(record) {
+    const buyer = I.pendingPreorderSale(record);
+    const sales = salesOf(record, { includePending: true });
+    const sale = sales.findLast(entry => !saleClosed(entry)) || sales.at(-1);
+    const received = sale?.actualAmountCents ?? null;
+    const expected = sale?.dealAmountCents ?? I.cents(record.soldPrice, true) ?? 0;
+    const open = !saleClosed(sale) && (Boolean(sale) || record.status === "已卖出");
+    const remaining = open && (received == null || buyer || sale?.receiptPlanOpen) ? Math.max(0, expected - (received ?? 0)) : 0;
+    const waitingForReceipt = open && (!buyer ? received == null || Boolean(sale?.receiptPlanOpen) && remaining > 0 : Boolean(buyer.buyerConfirmedDate) && (received == null || remaining > 0));
+    return { sale, buyer, received, remaining, waitingForReceipt };
+  }
+
+  const canClearReceipt = sale => !saleClosed(sale) && !(sale.source === "preorder" && sale.confirmedDate) && !activeRefunds(sale).length;
+
+  function storeReceipt(record, sale, fields) {
+    const id = sale.id;
+    if (sale.source === "preorder" && record.preorderSales?.some(item => item.id === id)) {
+      const { actualAmountCents, ...metadata } = fields;
+      return I.normalizeRecord({ ...record, preorderSales: record.preorderSales.map(entry => entry.id === id
+        ? { ...entry, ...metadata, actualAmount: actualAmountCents == null ? null : actualAmountCents / 100 } : entry) });
+    }
+    return { ...record, saleTransactions: record.saleTransactions.map(entry => entry.id === id ? { ...entry, ...fields } : entry) };
+  }
+
+  function setReceipt(record, id, input, { clear = false, add = false, receiptId, today = I.today() } = {}) {
     const sale = salesOf(record, { includePending: true }).find(entry => entry.id === id);
     if (!sale) throw new Error("该售出记录已变化，请重新打开");
-    if (clear && (saleClosed(sale) || sale.source === "preorder" || activeRefunds(sale).length)) throw new Error("请先核对已确认的预定售出或关联退款");
-    const actualAmountCents = clear ? null : I.moneyInput(input.amount, "实际到手金额", true);
-    const actualDate = clear ? "" : postedDate(input.date, sale.dealDate, today);
+    if (clear && !canClearReceipt(sale)) throw new Error("请先核对已确认的预定售出或关联退款");
+    if (add && saleClosed(sale)) throw new Error("这笔出售已结束，请先核对出售状态");
+    const amountCents = clear ? null : I.moneyInput(input.amount, "实际到手金额", !add);
+    const date = clear ? "" : postedDate(input.date, sale.dealDate, today);
+    const editedAt = revisedAt(sale.receiptReviewedAt);
+    let fields = { actualAmountCents: amountCents, actualDate: date, dateSource: date ? "actual" : "unknown", receiptCleared: clear };
+    if (sale.receipts || add || clear && sale.actualAmountCents != null) {
+      const entries = receiptEntries(sale);
+      const key = receiptId || initialReceiptId;
+      const current = entries.find(entry => entry.id === key);
+      if (add && current) throw new Error("这笔到账已登记，请刷新后核对");
+      if ((clear || !add && receiptId) && (!current || current.voided)) throw new Error("这笔到账已变化，请重新打开");
+      const entry = clear ? { ...current, voided: true, editedAt } : { id: key, amountCents, date, dateSource: fields.dateSource, editedAt };
+      fields = receiptFields(current ? entries.map(item => item === current ? entry : item) : [...entries, entry]);
+    }
+    if (input.partial === true || add || input.final === true || clear && sale.source !== "preorder") {
+      fields.receiptPlanOpen = input.final !== true && fields.actualAmountCents < (sale.dealAmountCents ?? 0);
+      fields.receiptPlanUpdatedAt = editedAt;
+    }
+    const nextSale = { ...sale, ...fields };
     const refunds = activeRefunds(sale);
     const refundSum = refunds.reduce((sum, refund) => sum + refund.amountCents, 0);
-    if (refundSum > refundLimit({ ...sale, actualAmountCents }) || refunds.some(refund => actualDate && refund.date < actualDate)
-      || sale.closed && refundSum < actualAmountCents) {
+    if (fields.actualAmountCents != null && !validCents(fields.actualAmountCents) || sale.orderAmountCents != null && fields.actualAmountCents > sale.orderAmountCents
+      || refundSum > refundLimit(nextSale) || refunds.some(refund => refund.date < refundEarliest(nextSale))
+      || sale.closed && refundSum < fields.actualAmountCents) {
       throw new Error("实收金额或日期与已登记的买家退款冲突");
     }
-    const fields = { actualDate, dateSource: actualDate ? "actual" : "unknown", receiptReviewedAt: revisedAt(sale.receiptReviewedAt) };
-    if (sale.source === "preorder" && record.preorderSales?.some(item => item.id === id)) {
-      return { ...record, preorderSales: record.preorderSales.map(entry => entry.id === id ? { ...entry, ...fields, actualAmount: actualAmountCents / 100 } : entry) };
-    }
-    return { ...record, saleTransactions: record.saleTransactions.map(entry => entry.id === id ? { ...entry, ...fields, actualAmountCents, receiptCleared: clear } : entry) };
+    return storeReceipt(record, sale, { ...fields, receiptReviewedAt: editedAt });
   }
 
   function recordBuyerRefund(record, id, input, today = I.today()) {
     const sale = salesOf(record).find(entry => entry.id === id);
     if (!sale || sale.actualAmountCents == null || saleClosed(sale)) throw new Error("请先确认这笔售出到账，或核对是否已关闭");
-    const date = postedDate(input.date, sale.actualDate || sale.dealDate, today);
+    const date = postedDate(input.date, refundEarliest(sale), today);
     if (!I.dateValue(date)) throw new Error("请填写买家退款的实际日期");
     const amountCents = I.moneyInput(input.amount, "退款金额");
     const refunds = activeRefunds(sale);
@@ -249,6 +307,8 @@
     if (closed && total < sale.actualAmountCents) throw new Error("结束出售前，请核对累计实际退款是否已覆盖实收");
     if (closed && refunds.some(refund => refund.date > date)) throw new Error("结束出售的日期不能早于已有退款日期");
     const returned = closed && input.returned === true && !awaitingItem;
+    const arrived = record.arrivalCompletedDate || record.arrivalCompletedAt?.slice(0, 10);
+    if (returned && arrived && date < arrived) throw new Error("实际收回日期不能早于藏品实际到货日期");
     // Closing a preorder without recorded delivery cannot create stock.
     const releaseCost = closed && (returned || awaitingItem);
     const reference = String(input.reference || "").trim();
@@ -279,7 +339,7 @@
     const refunds = sale.refunds.map(({ returned: _returned, releaseCost: _releaseCost, ...refund }) => refund);
     if (sale.source === "preorder" && sale.preorderLifecycle) {
       const current = sale.preorderLifecycle;
-      const preorder = { ...current, refunds, actualDate: sale.actualDate, actualAmount: sale.actualAmountCents / 100, orderAmountCents: sale.orderAmountCents,
+      const preorder = { ...current, refunds, receipts: sale.receipts, actualDate: sale.actualDate, actualAmount: sale.actualAmountCents / 100, orderAmountCents: sale.orderAmountCents,
         dateSource: sale.dateSource, receiptReviewedAt: sale.receiptReviewedAt, saleStateChangedAt: reopenedAt };
       return I.normalizeRecord({ ...record, status: current.status === "confirmed" ? "已卖出" : "预定中", preorderSales: [...(record.preorderSales || []), preorder],
         saleTransactions: (record.saleTransactions || []).filter(entry => entry.id !== sale.id) });
@@ -296,8 +356,10 @@
     const original = activeRefunds(sale).find(entry => entry.id === refundId);
     if (!original) throw new Error("这笔退款已变化，请重新打开");
     const removing = input.voided === true;
-    const date = removing ? original.date : postedDate(input.date, sale.actualDate || sale.dealDate, today);
+    const date = removing ? original.date : postedDate(input.date, refundEarliest(sale), today);
     if (!I.dateValue(date)) throw new Error("请填写买家退款的实际日期");
+    const arrived = record.arrivalCompletedDate || record.arrivalCompletedAt?.slice(0, 10);
+    if (!removing && original.returned && arrived && date < arrived) throw new Error("实际收回日期不能早于藏品实际到货日期");
     const amountCents = removing ? original.amountCents : I.moneyInput(input.amount, "实际退款扣款");
     const reference = removing ? original.reference || "" : String(input.reference ?? original.reference ?? "").trim();
     const others = activeRefunds(sale).filter(entry => entry.id !== refundId);
@@ -334,7 +396,9 @@
     if (sale?.id !== saleId || !sale.closed || sale.returned || record.status !== "已卖出" || record.preorderCancellation || I.isPreorder(record) && !record.arrivalCompletedDate && !record.arrivalCompletedAt) {
       throw new Error("请先核对原出售和实际到货资料");
     }
-    const date = postedDate(inputDate, sale.dealDate, today);
+    const arrived = record.arrivalCompletedDate || record.arrivalCompletedAt?.slice(0, 10);
+    if (arrived && I.dateValue(inputDate) && inputDate < arrived) throw new Error("实际收回日期不能早于藏品实际到货日期");
+    const date = postedDate(inputDate, laterDate(sale.dealDate, arrived), today);
     if (!I.dateValue(date)) throw new Error("请填写藏品实际收回日期");
     return { ...record, status: "已入库", sale: null, soldDate: "", soldPrice: null,
       saleTransactions: record.saleTransactions.map(entry => entry.id === saleId ? { ...entry, returned: true, stockReturnDate: date, saleStateChangedAt: revisedAt(sale.saleStateChangedAt) } : entry) };
@@ -393,24 +457,30 @@
         ? I.dateValue(I.paymentCompletionDate(record) || record.paymentCompletedDate) : sale.costConfirmedDate || "");
       const cost = saleCost(record, sale);
       const costCents = cost ?? I.netPaidCents(record);
-      const date = hasActual ? sale.actualDate || "" : sale.dealDate || "";
-      const profitDate = date && costDate && costDate.slice(0, date.length) > date ? costDate : date;
-      const historical = !hasActual && sale.source === "legacy_deal";
-      const defaultedReceipt = isDefaultReceipt(sale);
+      const historical = !hasActual && sale.source === "legacy_deal" && !sale.receiptCleared;
+      const entries = historical ? [{ id: initialReceiptId, amountCents: sale.dealAmountCents, date: sale.dealDate || "" }] : activeReceipts(sale).sort(receiptOrder);
+      const profitDay = date => date && costDate && costDate.slice(0, date.length) > date ? costDate : date;
+      const profitDate = profitDay(entries[0]?.date || "");
       const refunds = activeRefunds(sale);
       const belongsToFirstProfit = date => profitDate && (date < profitDate || profitDate.length < 10 && date.startsWith(profitDate));
       const refundProfit = refund => -refund.amountCents + (refund.returned || refund.releaseCost ? costCents : 0);
       const earlyRefundProfit = refunds.filter(refund => belongsToFirstProfit(refund.date)).reduce((sum, refund) => sum + refundProfit(refund), 0);
       const releaseDate = sale.stockReturnDate || sale.costReleaseDate;
       const earlyReturn = releaseDate && belongsToFirstProfit(releaseDate);
-      const profitCents = cost != null && (hasActual || historical) ? (sale.actualAmountCents ?? sale.dealAmountCents) - costCents + earlyRefundProfit + (earlyReturn ? costCents : 0) : null;
       const id = saleKey(record, sale.id);
-      const rows = !hasActual && !historical ? [] : [{ id, saleId: sale.id, date, profitDate, cents: sale.actualAmountCents ?? sale.dealAmountCents, costCents: cost,
-        actualAmountCents: sale.actualAmountCents, actualDate: sale.actualDate || "", needsReceiptReview: historical || hasActual && !date, defaultedReceipt,
-        profitCents, dealDate: sale.dealDate || "", dealAmountCents: sale.dealAmountCents, type: historical ? "historical-sale" : "sale",
-        label: historical ? "历史售出" : sale.actualAmountCents === 0 ? "售出结算" : "售出到账",
-        note: historical ? "按成交价估算，实收与账期可核对" : defaultedReceipt ? `按旧成交价及 ${date} 年默认补录`
-          : !date ? "实收已确认，到账日期待补" : cost == null ? "成本待核对" : sale.dateSource === "preorder_confirmation" ? "沿用旧版实际入账确认日期" : "" }];
+      const rows = entries.map((entry, index) => {
+        const { date, amountCents, dateSource } = entry;
+        const first = index === 0;
+        const defaultedReceipt = dateSource === "legacy_default";
+        const adjustment = first ? -costCents + earlyRefundProfit + (earlyReturn ? costCents : 0) : 0;
+        const rowId = entry.id === initialReceiptId ? id : `${id}:receipt:${encodeURIComponent(entry.id)}`;
+        return { id: rowId, saleId: sale.id, receiptId: entry.id, date, profitDate: profitDay(date), cents: amountCents, costCents: first ? cost : null,
+          actualAmountCents: historical ? null : amountCents, actualDate: historical ? "" : date, needsReceiptReview: historical || !date, defaultedReceipt,
+          profitCents: cost != null ? amountCents + adjustment : null, dealDate: sale.dealDate || "", dealAmountCents: sale.dealAmountCents,
+          type: historical ? "historical-sale" : "sale", label: historical ? "历史售出" : amountCents === 0 ? "售出结算" : "售出到账",
+          note: historical ? "按成交价估算，实收与账期可核对" : defaultedReceipt ? `按旧成交价及 ${date} 年默认补录`
+            : !date ? "实收已确认，到账日期待补" : cost == null ? "成本待核对" : dateSource === "preorder_confirmation" ? "沿用旧版实际入账确认日期" : "" };
+      });
       for (const refund of refunds) rows.push({ id: `${id}:refund:${encodeURIComponent(refund.id)}`, saleId: sale.id, refundId: refund.id, date: refund.date,
         profitDate: profitDate ? refund.date : "", profitIncluded: Boolean(profitDate && cost != null && belongsToFirstProfit(refund.date)),
         note: profitDate && cost != null && belongsToFirstProfit(refund.date) ? "盈亏并入售出首次确认账期" : "",
@@ -492,7 +562,18 @@
       const dealDate = sale.dealDate || sale.date;
       if (sale.actualDate && dealDate && sale.actualDate < dealDate.slice(0, sale.actualDate.length)) return false;
       if (sale.actualAmount != null && (!/^\d+(?:\.\d{1,2})?$/.test(String(sale.actualAmount)) || !validCents(I.cents(sale.actualAmount, true)))) return false;
-      if (sale.orderAmountCents != null && sale.orderAmountCents < (sale.actualAmountCents ?? I.cents(sale.actualAmount))) return false;
+      const funds = { ...sale, dealDate, actualAmountCents: sale.actualAmountCents ?? I.cents(sale.actualAmount, true) };
+      if (sale.receipts != null) {
+        if (!Array.isArray(sale.receipts) || sale.receipts.some(entry => typeof entry?.id !== "string" || !entry.id || !validCents(entry.amountCents)
+          || typeof entry.date !== "string" || !validDate(entry.date) || entry.date && dealDate && entry.date < dealDate.slice(0, entry.date.length)
+          || entry.voided != null && typeof entry.voided !== "boolean")) return false;
+        if (new Set(sale.receipts.map(entry => entry.id)).size !== sale.receipts.length) return false;
+        const calculated = receiptFields(sale.receipts);
+        if (!validCents(calculated.actualAmountCents ?? 0) || funds.actualAmountCents !== calculated.actualAmountCents
+          || (sale.actualDate || "") !== calculated.actualDate) return false;
+      }
+      if (sale.orderAmountCents != null && sale.orderAmountCents < funds.actualAmountCents) return false;
+      if (sale.stockReturnDate && sale.stockReturnDate < laterDate(dealDate, record.arrivalCompletedDate || record.arrivalCompletedAt?.slice(0, 10))) return false;
       if (sale.refunds != null) {
         if (!Array.isArray(sale.refunds) || sale.refunds.some(refund => !refund?.id || !validCents(refund.amountCents) || refund.amountCents <= 0 || !I.dateValue(refund.date) || !validDate(refund.date)
           || refund.reference != null && (typeof refund.reference !== "string" || refund.reference.length > 80))) return false;
@@ -510,8 +591,9 @@
         const active = activeRefunds(sale);
         const references = active.filter(refund => refund.reference).map(refund => refund.reference);
         if (new Set(references).size !== references.length) return false;
-        if (active.reduce((sum, refund) => sum + refund.amountCents, 0) > refundLimit({ ...sale, actualAmountCents: sale.actualAmountCents ?? I.cents(sale.actualAmount) })) return false;
-        if (sale.actualDate && active.some(refund => refund.date < sale.actualDate)) return false;
+        if (active.reduce((sum, refund) => sum + refund.amountCents, 0) > refundLimit(funds)) return false;
+        if (active.some(refund => refund.date < refundEarliest(funds)
+          || refund.returned && refund.date < (record.arrivalCompletedDate || record.arrivalCompletedAt?.slice(0, 10) || ""))) return false;
       }
     }
     if (!record.legacyPayment) return true;
@@ -551,8 +633,9 @@
     if (first.status !== second.status) return false;
     if (first.status === "cancelled") return first.cancelDate === second.cancelDate && (first.cancelNote || "") === (second.cancelNote || "");
     if (first.confirmedDate && second.confirmedDate && first.confirmedDate !== second.confirmedDate) return false;
-    if (hasValue(first, "actualAmount") && hasValue(second, "actualAmount") && I.cents(first.actualAmount) !== I.cents(second.actualAmount)) return false;
     if (hasValue(first, "orderAmountCents") && hasValue(second, "orderAmountCents") && first.orderAmountCents !== second.orderAmountCents) return false;
+    if (first.receipts || second.receipts) return true;
+    if (hasValue(first, "actualAmount") && hasValue(second, "actualAmount") && I.cents(first.actualAmount) !== I.cents(second.actualAmount)) return false;
     return sameKnownDate(first.actualDate, second.actualDate);
   }
 
@@ -649,15 +732,43 @@
     return [...refunds.values()];
   }
 
-  function mergeSaleFinancials(first, second, options) {
-    if (!first || !second) return first || second;
+  function mergeReceipts(first, second) {
+    if (first.receipts || second.receipts) {
+      const left = receiptEntries(first), right = receiptEntries(second);
+      const byId = new Map(left.map(entry => [entry.id, entry]));
+      const signature = entry => !entry.voided && JSON.stringify([entry.date, entry.amountCents]);
+      if (possibleDuplicates(left, right, signature).length) throw mergeConflict("同一笔售出有同日同金额的到账，请核对是否重复");
+      for (const entry of right) {
+        const prior = byId.get(entry.id);
+        if (!prior) {
+          byId.set(entry.id, entry);
+          continue;
+        }
+        const firstTime = Date.parse(prior.editedAt) || 0, secondTime = Date.parse(entry.editedAt) || 0;
+        if ((prior.amountCents !== entry.amountCents || !sameKnownDate(prior.date, entry.date) || Boolean(prior.voided) !== Boolean(entry.voided)) && firstTime === secondTime) {
+          throw mergeConflict("同一笔售出的到账明细有不同金额或日期，请核对");
+        }
+        if (secondTime > firstTime || secondTime === firstTime && entry.date.length > prior.date.length) byId.set(entry.id, entry);
+      }
+      const entries = [...byId.values()].sort(receiptOrder);
+      const reviewed = (Date.parse(second.receiptReviewedAt) || 0) > (Date.parse(first.receiptReviewedAt) || 0) ? second : first;
+      return { ...receiptFields(entries), receiptReviewedAt: reviewed.receiptReviewedAt };
+    }
     const both = first.actualAmountCents != null && second.actualAmountCents != null && !isDefaultReceipt(first) && !isDefaultReceipt(second);
     if (both && (first.actualAmountCents !== second.actualAmountCents || (first.dateSource !== "preorder_confirmation" && second.dateSource !== "preorder_confirmation"
       && !sameKnownDate(first.actualDate, second.actualDate)))) throw mergeConflict("同一笔售出的实收金额或到账日期不同，请核对");
-    if (first.orderAmountCents != null && second.orderAmountCents != null && first.orderAmountCents !== second.orderAmountCents) throw mergeConflict("同一笔售出的原订单总额不同，请核对");
     if (first.receiptCleared && second.actualAmountCents != null && !isDefaultReceipt(second)
       || second.receiptCleared && first.actualAmountCents != null && !isDefaultReceipt(first)) throw mergeConflict("同一笔售出有一份记录已撤回到账，请核对");
     const receipt = preferredReceipt(first, second);
+    return { actualAmountCents: receipt.actualAmountCents, actualDate: receipt.actualDate, dateSource: receipt.dateSource,
+      receiptReviewedAt: receipt.receiptReviewedAt, receiptCleared: receipt.receiptCleared };
+  }
+
+  function mergeSaleFinancials(first, second, options) {
+    if (!first || !second) return first || second;
+    if (first.orderAmountCents != null && second.orderAmountCents != null && first.orderAmountCents !== second.orderAmountCents) throw mergeConflict("同一笔售出的原订单总额不同，请核对");
+    const receipt = mergeReceipts(first, second);
+    const plan = (Date.parse(second.receiptPlanUpdatedAt) || 0) > (Date.parse(first.receiptPlanUpdatedAt) || 0) ? second : first;
     const firstState = Date.parse(first.saleStateChangedAt) || 0;
     const secondState = Date.parse(second.saleStateChangedAt) || 0;
     const status = firstState !== secondState ? firstState > secondState ? first : second
@@ -671,8 +782,7 @@
       costConfirmedDate: status.costConfirmedDate, unsettledCost: status.unsettledCost, closureRefundId: closureRefund?.id ?? status.closureRefundId,
       stockReturnDate: status.stockReturnDate, costReleaseDate: status.costReleaseDate, saleStateChangedAt: status.saleStateChangedAt,
       orderAmountCents: first.orderAmountCents ?? second.orderAmountCents,
-      actualAmountCents: receipt.actualAmountCents, actualDate: receipt.actualDate, dateSource: receipt.dateSource, receiptReviewedAt: receipt.receiptReviewedAt,
-      receiptCleared: receipt.receiptCleared,
+      ...receipt, receiptPlanOpen: plan.receiptPlanOpen, receiptPlanUpdatedAt: plan.receiptPlanUpdatedAt,
       ...(refunds.length ? { refunds } : {}) };
   }
 
@@ -708,30 +818,21 @@
       }
       target.saleTransactions = target.saleTransactions.filter(sale => sale === preferred || !active.includes(sale));
     }
-    for (const sale of target.preorderSales || []) {
-      const local = first.preorderSales?.find(entry => entry.id === sale.id);
-      const incoming = second.preorderSales?.find(entry => entry.id === sale.id);
-      if (local && incoming && (local.actualAmount != null && incoming.actualAmount != null && I.cents(local.actualAmount) !== I.cents(incoming.actualAmount)
-          || !sameKnownDate(local.actualDate, incoming.actualDate))) {
-        throw mergeConflict("同一笔预定售出的实收金额或到账日期不同，请核对");
-      }
-    }
     const formerSale = I.latestPreorderSale(target);
     if (target.preorderSales) target.preorderSales = target.preorderSales.filter(sale => !target.saleTransactions?.some(entry => entry.id === sale.id && saleClosed(entry))).map(sale => {
-      const combined = originals.get(sale.id);
-      if (combined) {
-        target.saleTransactions = target.saleTransactions.filter(entry => entry.id !== sale.id);
-        return { ...sale, actualDate: combined.actualDate, dateSource: combined.dateSource, receiptReviewedAt: combined.receiptReviewedAt,
-          actualAmount: combined.actualAmountCents == null ? undefined : combined.actualAmountCents / 100, refunds: combined.refunds,
-          orderAmountCents: combined.orderAmountCents, saleStateChangedAt: combined.saleStateChangedAt };
-      }
-      const other = second.preorderSales?.find(entry => entry.id === sale.id);
-      const same = first.preorderSales?.find(entry => entry.id === sale.id);
-      const funds = same && other ? preferredReceipt(preorderSale(same), preorderSale(other)) : null;
-      const orderAmountCents = same?.orderAmountCents ?? other?.orderAmountCents;
-      const refunds = mergeRefunds(sale.id, same?.refunds, other?.refunds, options);
-      return { ...sale, ...(funds?.actualAmountCents != null && funds.dateSource !== "preorder_confirmation" ? { actualDate: funds.actualDate, dateSource: funds.dateSource, receiptReviewedAt: funds.receiptReviewedAt, actualAmount: funds.actualAmountCents / 100 } : {}),
-        ...(orderAmountCents != null ? { orderAmountCents } : {}), ...(refunds.length ? { refunds } : {}) };
+      const stored = originals.get(sale.id);
+      if (stored) target.saleTransactions = target.saleTransactions.filter(entry => entry.id !== sale.id);
+      const local = rawSale(first, sale.id), incoming = rawSale(second, sale.id);
+      const funds = stored || (local && incoming ? mergeSaleFinancials(local, incoming, options) : null);
+      if (!funds) return sale;
+      return { ...sale, ...(funds.dateSource !== "preorder_confirmation" || funds.receipts ? {
+        actualDate: funds.actualDate, dateSource: funds.dateSource, receiptReviewedAt: funds.receiptReviewedAt,
+        actualAmount: funds.actualAmountCents == null ? null : funds.actualAmountCents / 100, receiptCleared: funds.receiptCleared,
+      } : {}), ...(funds.receipts ? { receipts: funds.receipts } : {}),
+      ...(funds.refunds?.length ? { refunds: funds.refunds } : {}),
+      ...(funds.orderAmountCents != null ? { orderAmountCents: funds.orderAmountCents } : {}),
+      ...(funds.saleStateChangedAt ? { saleStateChangedAt: funds.saleStateChangedAt } : {}),
+      ...(funds.receiptPlanUpdatedAt ? { receiptPlanOpen: funds.receiptPlanOpen, receiptPlanUpdatedAt: funds.receiptPlanUpdatedAt } : {}) };
     });
     const closedPreorder = formerSale && originals.get(formerSale.id);
     if (closedPreorder && saleClosed(closedPreorder) && !target.saleTransactions?.some(entry => !saleClosed(entry))) {
@@ -745,8 +846,8 @@
     return reconcileLegacyParts(target);
   }
 
-  scope.MiniCollectionLedger = { version, archiveVersion, dateValue, postedDate, migrateRecord, migrateSnapshot, backupHistory, syncSale, salesOf, isDefaultReceipt,
+  scope.MiniCollectionLedger = { version, archiveVersion, dateValue, postedDate, migrateRecord, migrateSnapshot, backupHistory, syncSale, salesOf, salePaymentState, saleRows, isDefaultReceipt,
     setReceipt, recordBuyerRefund, setLegacyPayments, paymentRows, recordRows, project, totals, forPeriod, netReceipt, validRecord, mergeSales,
     saleClosed, refundLimit, verifiedInitialPart, reconcileLegacyParts, possibleDuplicatePayments, compatiblePreorderResults, paymentAssociations,
-    rememberPaymentChoices, suppressMatchedPayments, mergePaymentAliases, buyerRefundReview, activeRefunds, saleCost, correctBuyerRefund, confirmStockReturn };
+    rememberPaymentChoices, suppressMatchedPayments, mergePaymentAliases, buyerRefundReview, activeRefunds, activeReceipts, canClearReceipt, saleCost, correctBuyerRefund, confirmStockReturn };
 })(typeof window !== "undefined" ? window : globalThis);

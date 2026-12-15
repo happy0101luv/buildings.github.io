@@ -8,6 +8,91 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("installment receipts preserve periods, buyer acknowledgement, edits and older backups", () => {
+  const today = "2026-12-15";
+  const base = I.prepareRecord({ id: "installments", name: "分次收款", category: "其他", status: "预定中", price: 100, paid: 100,
+    date: "2026-10-01", preorderChannel: "淘宝" }, null, today);
+  const sale = I.beginPreorderSale(base, { id: "buyer", date: "2026-11-20", platform: "闲鱼", expectedAmount: 1000 }, today);
+  const first = L.setReceipt(sale, "buyer", { amount: 800, date: "2026-11-30" }, { today });
+  const acknowledged = I.finishPreorderSale(first, { saleId: "buyer", date: "2026-12-03", waitForReceipt: true }, today);
+  assert.equal(acknowledged.preorderSales[0].buyerConfirmedDate, "2026-12-03");
+  assert.equal(L.salePaymentState(acknowledged).remaining, 20000);
+  const second = L.setReceipt(acknowledged, "buyer", { amount: 200, date: "2026-12-10" }, { add: true, receiptId: "tail", today });
+  const corrected = L.setReceipt(second, "buyer", { amount: 190, date: "2026-12-11" }, { receiptId: "tail", today });
+  const closed = I.finishPreorderSale(corrected, { saleId: "buyer", date: "2026-12-03", useRecordedReceipt: true }, today);
+  const merged = globalThis.MiniProgramData.mergeRecords([JSON.parse(JSON.stringify(closed))], [first]).records[0];
+  assert.ok(L.validRecord(merged));
+  assert.deepEqual(L.saleRows(merged).map(row => [row.date, row.cents, row.profitCents]), [
+    ["2026-11-30", 80000, 70000], ["2026-12-11", 19000, 19000],
+  ]);
+  assert.equal(L.salePaymentState(merged).remaining, 0);
+  assert.equal(L.salePaymentState(merged).received, 99000);
+  const removed = L.setReceipt(first, "buyer", {}, { clear: true, today });
+  const restored = globalThis.MiniProgramData.mergeRecords([removed], [first]).records[0];
+  assert.equal(L.salePaymentState(restored).received, null);
+  assert.equal(L.totals(L.recordRows(restored)).profit, 0);
+});
+
+test("sale date validation preserves partial precision and prevents impossible refunds and stock returns", () => {
+  const today = "2026-12-15";
+  const base = I.prepareRecord({ id: "date-precision", name: "日期精度", category: "其他", status: "预定中",
+    price: 500, paid: 500, date: "2026-10-01", preorderChannel: "淘宝" }, null, today);
+  let preorder = I.beginPreorderSale(base, { id: "buyer", date: "2026-11-20", platform: "闲鱼", expectedAmount: 600 }, today);
+  preorder = L.setReceipt(preorder, "buyer", { amount: 600, date: "2026" }, { today });
+  assert.throws(() => L.recordBuyerRefund(preorder, "buyer", { amount: 30, date: "2026-01-05" }, today), /核对实际到账或退款日期/);
+  const confirmed = I.finishPreorderSale(preorder, { saleId: "buyer", date: today, useRecordedReceipt: true }, today);
+  const corrected = I.correctPreorderSale(confirmed, { saleId: "buyer", date: today, amount: 610 }, today);
+  assert.equal(corrected.preorderSales[0].actualDate, "2026");
+  assert.equal(L.totals(L.recordRows(corrected), "2026").revenue, 61000);
+  const stock = I.completeArrival(base, "2026-12-10", today);
+  let ordinary = L.syncSale(I.updateSale(stock, { status: "sold", soldPrice: 600, soldDate: "2026-11-20" }, today), stock);
+  const saleId = L.salePaymentState(ordinary).sale.id;
+  ordinary = L.setReceipt(ordinary, saleId, { amount: 570, date: "2026-12-11" }, { today });
+  ordinary = L.recordBuyerRefund(ordinary, saleId, { amount: 600, date: "2026-12-12", closeSale: true }, today);
+  assert.throws(() => L.confirmStockReturn(ordinary, saleId, "2026-12-02", today), /早于藏品实际到货日期/);
+  const returned = L.confirmStockReturn(ordinary, saleId, "2026-12-13", today);
+  let resold = L.syncSale(I.updateSale(returned, { status: "sold", soldPrice: 650, soldDate: "2026-12-14" }, today), returned);
+  resold = L.setReceipt(resold, L.salePaymentState(resold).sale.id, { amount: 650, date: today }, { today });
+  const summary = globalThis.MiniProgramData.summarizeCollectionRecords([resold]);
+  assert.deepEqual([summary.soldRevenue, summary.soldCost, summary.realizedProfit], [620, 500, 120]);
+});
+
+test("collection totals follow receipts, pending balances and returned-sale losses in exact cents", () => {
+  const today = "2026-12-15";
+  const summarize = globalThis.MiniProgramData.summarizeCollectionRecords;
+  const prepare = (id, price, status, extra = {}) => I.prepareRecord({ id, name: id, category: "其他", status, date: "2026-12-01", price, paid: price, ...extra }, null, today);
+  const sell = (id, price, deal) => L.syncSale(prepare(id, price, "已卖出", { soldPrice: deal, soldDate: "2026-12-02" }), null);
+  const receive = (record, amount) => L.setReceipt(record, L.salePaymentState(record).sale.id, { amount, date: "2026-12-03" }, { today });
+
+  const deal = sell("awaiting-receipt", 100, 200);
+  const unpaid = summarize([deal]);
+  assert.deepEqual([unpaid.currentInvestment, unpaid.soldCount, unpaid.soldRevenue, unpaid.realizedProfit, unpaid.pendingReceiptCount, unpaid.pendingRevenueCents],
+    [100, 0, 0, 0, 1, 20000]);
+  const received = summarize([receive(deal, 190)]);
+  assert.deepEqual([received.soldRevenue, received.realizedProfit, received.soldCount, received.pendingRevenueCents], [190, 90, 1, 0]);
+  assert.equal(summarize([receive(deal, 0)]).soldCount, 1);
+
+  const preorder = prepare("partial-receipt", 100, "预定中", { preorderChannel: "淘宝" });
+  const pending = I.beginPreorderSale(preorder, { id: "buyer", date: "2026-12-02", platform: "闲鱼", expectedAmount: 1000 }, today);
+  const partial = receive(pending, 800);
+  const pendingSummary = summarize([partial]);
+  assert.deepEqual([pendingSummary.soldRevenue, pendingSummary.realizedProfit, pendingSummary.pendingSaleCount, pendingSummary.pendingRevenueCents],
+    [800, 700, 1, 20000]);
+  const completed = I.finishPreorderSale(partial, { saleId: "buyer", date: "2026-12-04", amount: 800 }, today);
+  assert.equal(summarize([completed]).pendingRevenueCents, 0);
+
+  const full = receive(sell("returned", 500, 600), 570);
+  const returned = L.recordBuyerRefund(full, L.salePaymentState(full).sale.id, { amount: 600, date: "2026-12-04", returned: true }, today);
+  const returnedSummary = summarize([returned]);
+  assert.equal(returned.status, "已入库");
+  assert.deepEqual([returnedSummary.currentInvestment, returnedSummary.realizedProfit, returnedSummary.netInvestment], [500, -30, 530]);
+
+  const balanced = summarize([receive(sell("lose-a-dime", 0.20, 0.10), 0.10), receive(sell("gain-a-dime", 0.20, 0.30), 0.30)]);
+  assert.equal(balanced.realizedProfit, 0);
+  const large = Array.from({ length: 200 }, (_, index) => ({ id: index, status: "已入库", paid: 9999999999.91 }));
+  assert.equal(summarize(large).netInvestment, 1999999999982);
+});
+
 test("confirmed history replaces the matching initial deposit, keeping the unrelated remainder and links", () => {
   const old = I.normalizeRecord({ id: "verified-deposit", name: "旧预定", category: "其他", status: "预定中", price: 500, paid: 150, date: "2026-01-10" });
   const reviewed = L.setLegacyPayments(old, [{ type: "deposit", amount: 100, date: "2026-02-05" }]);
@@ -515,9 +600,12 @@ test("explained overpayments survive editing, arrival, JSON imports and actual-c
   const arrived = I.completeArrival(edited, base, base);
   assert.equal(arrived.purchaseDate, original.purchaseDate);
   assert.equal(arrived.operationLogs.length, 1);
-  const sold = I.updateSale(arrived, { status: "sold", soldPrice: "650", soldDate: base }, base);
+  const sold = L.syncSale(I.updateSale(arrived, { status: "sold", soldPrice: "650", soldDate: base }, base), arrived);
   assert.equal(I.costCents(sold), 50000);
-  const summary = globalThis.MiniProgramData.summarizeCollectionRecords([sold]);
+  const summarize = globalThis.MiniProgramData.summarizeCollectionRecords;
+  assert.equal(summarize([sold]).realizedProfit, 0);
+  const received = L.setReceipt(sold, L.salesOf(sold)[0].id, { amount: 650, date: base }, { today: base });
+  const summary = summarize([received]);
   assert.equal(summary.soldCost, 500);
   assert.equal(summary.realizedProfit, 150);
   const unexplained = structuredClone(imported);

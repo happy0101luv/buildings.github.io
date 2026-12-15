@@ -480,42 +480,57 @@
     return normalizeRecord({ ...record, updatedAt: new Date().toISOString() });
   }
   function finishPreorderSale(source, input, currentDate = today()) {
-    const record = ensureLedger(source);
-    const sale = pendingPreorderSale(record);
+    let record = ensureLedger(source);
+    let sale = pendingPreorderSale(record);
     if (!sale || sale.id !== input.saleId) throw new Error("这笔出售已处理，请重新打开详情");
     const cancelled = input.cancel === true;
     const date = actionDate(input.date, sale.date, currentDate, cancelled ? "取消日期" : "买家确认日期");
+    const updatedAt = new Date(Math.max(Date.now(), (Date.parse(record.updatedAt) || 0) + 1)).toISOString();
+    if (!cancelled && input.waitForReceipt === true) {
+      record.preorderSales = [...record.preorderSales.slice(0, -1), { ...sale, buyerConfirmedDate: date }];
+      return normalizeRecord({ ...record, updatedAt });
+    }
     if (!cancelled) {
-      const problem = preorderBuyerConfirmationProblem(record, date);
+      const problem = preorderBuyerConfirmationProblem(record, sale.buyerConfirmedDate === date ? "" : date);
       if (problem) throw new Error(problem);
     }
-    if (!cancelled && input.waitForReceipt === true && sale.actualAmount == null) {
-      record.preorderSales = [...record.preorderSales.slice(0, -1), { ...sale, buyerConfirmedDate: date }];
-      return normalizeRecord({ ...record, updatedAt: new Date().toISOString() });
-    }
     if (cancelled && sale.actualAmount != null) throw new Error("这笔订单已收到款项，请登记实际退款");
-    const receiptDate = cancelled ? "" : input.actualDate ? actionDate(input.actualDate, sale.date, currentDate, "实际到账日期") : sale.actualDate || date;
+    if (!cancelled && sale.receipts && sale.actualAmount == null) {
+      record = scope.MiniCollectionLedger.setReceipt(record, sale.id, { amount: input.amount, date: input.actualDate || date }, { today: currentDate });
+      sale = pendingPreorderSale(record);
+    }
+    const alreadyRecorded = sale.actualAmount != null && (input.useRecordedReceipt || sale.receipts);
+    const receiptDate = cancelled ? "" : alreadyRecorded ? sale.actualDate || "" : receiptDateValue(input.actualDate || sale.actualDate || date, sale.date, currentDate);
     const finished = cancelled
       ? { ...sale, status: "cancelled", cancelDate: date, cancelNote: actionNote(input.note) }
-      : { ...sale, status: "confirmed", confirmedDate: date, actualDate: receiptDate, receiptReviewedAt: new Date().toISOString(), dateSource: "actual", actualAmount: moneyInput(input.amount, "实际入账金额", true) / 100, merchantPaymentChecked: true };
+      : { ...sale, status: "confirmed", confirmedDate: date, actualDate: receiptDate,
+        ...(alreadyRecorded ? {} : { receiptReviewedAt: new Date().toISOString(), dateSource: receiptDate ? "actual" : "unknown", actualAmount: moneyInput(input.amount, "实际入账金额", true) / 100, receiptCleared: false }),
+        merchantPaymentChecked: true };
     record.preorderSales = [...record.preorderSales.slice(0, -1), finished];
-    return normalizeRecord({ ...record, updatedAt: new Date().toISOString() });
+    return normalizeRecord({ ...record, updatedAt });
   }
+  function receiptDateValue(input, dealDate, currentDate) {
+    return scope.MiniCollectionLedger ? scope.MiniCollectionLedger.postedDate(input, dealDate, currentDate)
+      : input ? actionDate(input, dealDate, currentDate, "实际到账日期") : "";
+  }
+
   function correctPreorderSale(source, input, currentDate = today()) {
     const record = normalizeRecord(source);
     const sale = latestPreorderSale(record);
     if (sale?.status !== "confirmed" || sale.id !== input.saleId) throw new Error("这笔出售已变更，请重新打开详情");
     const confirmedDate = actionDate(input.date, sale.date, currentDate, "买家确认日期");
-    const problem = preorderBuyerPaymentProblem(record, confirmedDate);
+    const problem = preorderBuyerPaymentProblem(record, sale.buyerConfirmedDate === confirmedDate ? "" : confirmedDate);
     if (problem) throw new Error(problem);
-    const actualAmount = moneyInput(input.amount, "实际入账金额", true) / 100;
-    const actualDate = actionDate(input.actualDate || sale.actualDate || confirmedDate, sale.date, currentDate, "实际到账日期");
-    if (confirmedDate === sale.confirmedDate && actualAmount === sale.actualAmount && actualDate === (sale.actualDate || sale.confirmedDate)) throw new Error("入账资料没有变化");
+    const previousDate = Object.hasOwn(sale, "actualDate") ? sale.actualDate || "" : sale.confirmedDate;
+    const actualAmount = sale.receipts ? sale.actualAmount : moneyInput(input.amount, "实际入账金额", true) / 100;
+    const actualDate = sale.receipts ? previousDate : receiptDateValue(input.actualDate ?? previousDate, sale.date, currentDate);
+    if (confirmedDate === sale.confirmedDate && actualAmount === sale.actualAmount && actualDate === previousDate) throw new Error("入账资料没有变化");
     const refundCap = Math.max(cents(actualAmount), sale.orderAmountCents || 0);
     const refunds = (sale.refunds || []).filter(refund => !refund.voided);
     if (refunds.reduce((sum, refund) => sum + refund.amountCents, 0) > refundCap
-      || refunds.some(refund => refund.date < actualDate)) throw new Error("实收金额或日期与已登记的买家退款冲突");
-    record.preorderSales = [...record.preorderSales.slice(0, -1), { ...sale, confirmedDate, actualAmount, actualDate, receiptReviewedAt: new Date().toISOString(), dateSource: "actual", merchantPaymentChecked: true }];
+      || refunds.some(refund => refund.date < sale.date || actualDate && refund.date < actualDate)) throw new Error("实收金额或日期与已登记的买家退款冲突");
+    const fields = sale.receipts ? {} : { actualAmount, actualDate, receiptReviewedAt: new Date().toISOString(), dateSource: actualDate ? "actual" : "unknown" };
+    record.preorderSales = [...record.preorderSales.slice(0, -1), { ...sale, confirmedDate, ...fields, merchantPaymentChecked: true }];
     return normalizeRecord({ ...record, updatedAt: new Date().toISOString() });
   }
   function cancelPreorder(source, input, currentDate = today()) {
@@ -809,7 +824,7 @@
           else if (sale.status === "confirmed") {
             actionDate(sale.confirmedDate, sale.date, currentDate, "确认日期");
             moneyInput(sale.actualAmount, "实际入账金额", true);
-            if (sale.merchantPaymentChecked === true && preorderBuyerPaymentProblem(record, sale.confirmedDate)) return false;
+            if (sale.merchantPaymentChecked === true && preorderBuyerPaymentProblem(record, sale.buyerConfirmedDate === sale.confirmedDate ? "" : sale.confirmedDate)) return false;
           } else if (sale.status !== "pending") return false;
         }
       }
