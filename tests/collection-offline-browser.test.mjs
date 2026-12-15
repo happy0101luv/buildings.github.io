@@ -244,6 +244,7 @@ test("background updates leave the running page readable and only publish a comp
 });
 
 test("profile shows the running release and restarts only after its replacement is cached", async t => {
+  t.after(() => { brokenDeployment = false; });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
   t.after(() => context.close());
   const page = await context.newPage();
@@ -273,7 +274,7 @@ test("profile shows the running release and restarts only after its replacement 
   await expect(progress).toHaveAttribute("data-stage", "failed");
   await expect(progress.locator("details")).toHaveAttribute("open", "");
   await expect(progress.locator("li[data-state=failed]")).toContainText("下载失败（HTTP 503）");
-  await expect(progress.locator("#appUpdateStatus")).toContainText("准备到 2 / 16 项时中断");
+  await expect(progress.locator("#appUpdateStatus")).toContainText("准备到 2 / 17 项时中断");
   await expect(progress.locator("li[data-state=discarded]")).toHaveCount(2);
   await expect(progress.locator("li[data-state=ready]")).toHaveCount(0);
   await expect(progress.locator("progress")).toBeHidden();
@@ -285,9 +286,9 @@ test("profile shows the running release and restarts only after its replacement 
   delayedStylesheet = new Promise(resolve => { releaseStylesheet = resolve; });
   t.after(() => { releaseStylesheet(); delayedStylesheet = undefined; });
   await refresh.click();
-  await expect(progress.locator("progress")).toHaveAttribute("max", "16");
+  await expect(progress.locator("progress")).toHaveAttribute("max", "17");
   await expect(progress.locator("progress")).toHaveAttribute("value", "2");
-  await expect(progress.locator("#appUpdatePercent")).toHaveText("12%");
+  await expect(progress.locator("#appUpdatePercent")).toHaveText("11%");
   await expect(progress.locator("li[data-state=downloading]")).toContainText("页面样式");
   await expect(version).toHaveText("当前版本 v1.0.0");
   releaseStylesheet();

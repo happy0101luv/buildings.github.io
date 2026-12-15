@@ -32,6 +32,9 @@
       状态: text(record.status), 预定阶段: ({ payment: '待补款', arrival: '待到货' })[I().stage(record)] || '',
       预定渠道: text(record.preorderChannel), 预定店铺: text(record.preorderShop),
       提前出售记录: record.preorderSales || null, 商家取消预定: record.preorderCancellation || null,
+      ...(record.saleTransactions?.length ? { 售出到账记录: record.saleTransactions } : {}),
+      ...(record.legacyPayment?.parts != null ? { 历史付款核对: record.legacyPayment.parts } : {}),
+      ...(record.archived ? { 已归档: true } : {}),
       购买日期: text(record.purchaseDate || (!(record.arrivalCompletedAt || record.arrivalCompletedDate) ? record.date : '')), 预计补款: I().schedule(record, 'payment').label, 预计到货: I().schedule(record, 'arrival').label,
       实际到货日期: text(record.arrivalCompletedDate), 备注: text(record.note), 封面: image(record.imageUrl || record.catalogCoverImage),
       ...(record.coverRemoved === true ? { 已移除封面: true } : {}),
@@ -41,7 +44,7 @@
       成交价: record.status === '已卖出' ? Number(record.soldPrice || 0) : null, 售出日期: record.status === '已卖出' ? text(record.soldDate || sale.soldDate) : '',
     };
   }
-  const life = record => record ? { 名称: text(record.name), 分类: text(record.category), 支出金额: Number(record.amount || 0), 支出日期: text(record.date), 备注: text(record.note), 图片: image(record.imageUrl) } : null;
+  const life = record => record ? { 名称: text(record.name), 分类: text(record.category), 支出金额: Number(record.amount || 0), 支出日期: text(record.date), 备注: text(record.note), 图片: image(record.imageUrl), ...(record.collectionPaymentRef != null ? { 关联收藏付款: record.collectionPaymentRef } : {}) } : null;
   const month = record => record ? { 工资收入: record.salary ?? null, 实际储蓄: record.actual ?? null, 备注: text(record.note), 已确认: Boolean(record.confirmed) } : null;
   const categories = rows => (rows || []).map(row => ({ 名称: row.name, 隐藏: Boolean(row.hidden) }));
   function changes(before, after) {
@@ -50,6 +53,18 @@
   function describe(change) {
     const format = value => value == null ? '未填写' : typeof value === 'boolean' ? (value ? '是' : '否') : typeof value === 'object' ? stable(value) : text(value);
     return `${change.field}：${format(change.before)} → ${format(change.after)}`;
+  }
+  function buyerRefundChange(before, after) {
+    const entries = record => [...(record.saleTransactions || []), ...(record.preorderSales || [])]
+      .flatMap(sale => (sale.refunds || []).map(refund => [JSON.stringify([sale.id, refund.id]), refund]));
+    const prior = new Map(entries(before));
+    const amount = refund => refund && !refund.voided ? refund.amountCents : 0;
+    for (const [id, refund] of entries(after)) {
+      const previous = prior.get(id);
+      if (amount(previous) === amount(refund) && previous?.date === refund.date && previous?.reference === refund.reference) continue;
+      const title = refund.voided ? '撤回误记买家退款' : previous ? '更正买家退款' : '登记买家退款';
+      return { title, money: amount(previous) - amount(refund) || null, businessDate: refund.date, note: refund.reference || '' };
+    }
   }
   function derive(before, after, meta = {}) {
     const at = meta.occurredAt || new Date().toISOString(); const actionId = meta.actionId || uuid(); const result = [];
@@ -62,6 +77,10 @@
         let type = !a ? 'create' : !b ? 'delete' : 'edit'; let title = `${types[type]}${module === 'collection' ? (b?.status === '预定中' ? '预定收藏' : '收藏') : '生活支出'}`;
         let money = null; let businessDate = b?.purchaseDate || b?.date || a?.purchaseDate || a?.date || ''; let note = b?.note || a?.note || '';
         const newPayments = (b?.payments || []).filter(entry => !(a?.payments || []).some(previous => previous.id === entry.id));
+        const previousRefunds = new Map((a?.payments || []).filter(entry => entry.type === 'refund').map(entry => [entry.id, entry]));
+        const editedRefund = (b?.payments || []).find(entry => entry.type === 'refund' && previousRefunds.has(entry.id)
+          && !equal(previousRefunds.get(entry.id), entry));
+        const buyerRefund = module === 'collection' && a && b && !meta.mode ? buyerRefundChange(a, b) : null;
         const currentSale = I().latestPreorderSale(b);
         const previousSale = I().latestPreorderSale(a);
         if (a && b && newPayments.length && !meta.correctPurchasePrice && meta.mode !== 'import' && meta.mode !== 'restore') {
@@ -70,6 +89,12 @@
             : newPayments.every(entry => entry.type === 'balance') ? '预定补款' : '记录付款';
           money = newPayments.reduce((sum, entry) => sum + (entry.type === 'refund' ? 1 : -1) * cents(entry.amount), 0);
           businessDate = newPayments.at(-1).date; note = newPayments.map(entry => entry.explanation).filter(Boolean).join('；');
+        } else if (editedRefund && !meta.mode) {
+          type = 'payment'; title = '更正商家退款'; businessDate = editedRefund.date; note = editedRefund.explanation || '';
+          money = cents(editedRefund.amount) - cents(previousRefunds.get(editedRefund.id).amount) || null;
+        } else if (buyerRefund) {
+          type = 'sale';
+          ({ title, money, businessDate, note } = buyerRefund);
         } else if (a && b?.preorderCancellation && !a.preorderCancellation) {
           title = '取消商家预定'; businessDate = b.preorderCancellation.date; note = b.preorderCancellation.note;
         } else if (a && currentSale && (currentSale.status !== previousSale?.status || currentSale.id !== previousSale?.id)) {
@@ -81,6 +106,10 @@
           } else {
             title = '登记提前售出'; businessDate = currentSale.date;
           }
+        } else if (a && currentSale?.status === 'confirmed' && (currentSale.actualAmount !== previousSale.actualAmount
+          || currentSale.confirmedDate !== previousSale.confirmedDate || currentSale.actualDate !== previousSale.actualDate)) {
+          type = 'sale'; title = '更正实际入账'; businessDate = currentSale.actualDate || currentSale.confirmedDate;
+          money = cents(currentSale.actualAmount) - cents(previousSale.actualAmount) || null;
         } else if (a && b && b.arrivalCompletedDate && b.arrivalCompletedDate !== a.arrivalCompletedDate) { type = 'arrival'; title = '确认到货'; businessDate = b.arrivalCompletedDate; }
         else if (a && b && a.status !== '已卖出' && b.status === '已卖出') { type = 'sale'; title = '登记售出'; money = cents(b.soldPrice); businessDate = b.soldDate || b.sale?.soldDate || businessDate; }
         else if (a?.status === '已卖出' && b && b.status !== '已卖出') title = '撤销售出登记';
@@ -308,7 +337,7 @@
       if (!this.db) throw Error('数据存储尚未就绪，请刷新重试');
       if (this.busy) throw Error('正在保存上一项修改，请稍后重试'); this.busy = true;
       try {
-        const prepared = await prepare(derive(this.snapshot, next, meta)); const incoming = validateEvents(meta.importedEvents || []); const importedAssets = meta.importedAssets || [];
+        const prepared = await prepare(meta.mode === 'migration' ? [] : derive(this.snapshot, next, meta)); const incoming = validateEvents(meta.importedEvents || []); const importedAssets = meta.importedAssets || [];
         const snapshotChanged = prepared.events.length > 0 || !equal(this.snapshot, next);
         if (!Array.isArray(importedAssets)) throw Error('日志图片备份格式无效');
         for (const asset of importedAssets) await validateAsset(asset);
@@ -331,7 +360,7 @@
               let remaining = all.size; const write = () => {
                 try {
                   if (snapshotChanged) { mirrored = true; mirror(); }
-                  if (prepared.events.length) {
+                  if (prepared.events.length || meta.mode === 'migration' && snapshotChanged && request.result.snapshot.records.length) {
                     const id = `backup:${this.revision}`;
                     const previous = request.result.backups || [];
                     const backup = { id, createdAt: new Date().toISOString() };

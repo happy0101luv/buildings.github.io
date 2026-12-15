@@ -3,8 +3,246 @@ import test from "node:test";
 await import("../mini program/investment-data.js");
 await import("../mini program/investment-fixtures.js");
 await import("../mini program/data-utils.js");
+await import("../mini program/collection-ledger.js");
 const I = globalThis.MiniInvestment;
+const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
+
+test("confirmed history replaces the matching initial deposit, keeping the unrelated remainder and links", () => {
+  const old = I.normalizeRecord({ id: "verified-deposit", name: "旧预定", category: "其他", status: "预定中", price: 500, paid: 150, date: "2026-01-10" });
+  const reviewed = L.setLegacyPayments(old, [{ type: "deposit", amount: 100, date: "2026-02-05" }]);
+  const initial = { id: "initial-verified-deposit", type: "deposit", amount: 100, date: "2026-02-05", actualDateRecorded: true };
+  const detail = { ...old, paymentLedgerVersion: 1, legacyPaid: 50, paid: 150, payments: [initial] };
+  const merged = globalThis.MiniProgramData.mergeRecords([reviewed], [detail]).records[0];
+  assert.equal(I.paidCents(merged), 15000);
+  assert.deepEqual(merged.legacyPayment.parts, []);
+  assert.equal(merged.payments.length, 1);
+  const originalId = L.paymentRows(reviewed).find(row => row.label === "历史购入").id;
+  const manual = { id: "old-link", category: "收藏", amount: 150, date: old.date, collectionPaymentRef: originalId };
+  assert.equal(L.project([merged], [manual]).some(row => row.id === manual.id), false);
+  assert.equal(I.paidCents(globalThis.MiniProgramData.mergeRecords([merged], [reviewed]).records[0]), 15000);
+});
+
+test("reviewed historical payments keep their precision in the investment calendar and monthly totals", () => {
+  const old = I.normalizeRecord({ id: "calendar-history", name: "旧付款", category: "其他", status: "已入库", price: 500, paid: 500, date: "2025-12-20" });
+  const record = L.setLegacyPayments(old, [{ type: "purchase", amount: 300, date: "2026-03-10" }, { type: "balance", amount: 200, date: "2026-03" }]);
+  assert.equal(L.totals(L.recordRows(record), "2026-03").payment, 50000);
+  assert.equal(I.monthSummary([record], "2026-03").paidCents, 50000);
+  assert.deepEqual(I.monthEvents([record], "2026-03").map(row => [row.date, row.cents]), [["2026-03", 20000], ["2026-03-10", 30000]]);
+  assert.equal(I.monthEvents([record], "2025-12").length, 0);
+});
+
+test("the month of realized profit stays unknown when the receipt year contains the cost date", () => {
+  const today = "2026-12-03";
+  let record = I.prepareRecord({ id: "precision", name: "预定", category: "其他", status: "预定中", price: 300, paid: 100,
+    date: "2025-12-20", preorderChannel: "淘宝" }, null, today);
+  record = I.beginPreorderSale(record, { id: "precision-sale", date: "2026-01-05", platform: "闲鱼", expectedAmount: 400 }, today);
+  record = L.setReceipt(record, "precision-sale", { amount: 400, date: "2026" }, { today });
+  record = I.recordPayment(record, { id: "tail", amount: 200, date: "2026-03-12" }, today, { settle: true });
+  assert.equal(L.totals(L.recordRows(record), "2026").profit, 10000);
+  assert.equal(L.totals(L.recordRows(record), "2026-03").profit, 0);
+  const dated = L.setReceipt(record, "precision-sale", { amount: 400, date: "2026-02" }, { today });
+  assert.equal(L.totals(L.recordRows(dated), "2026-03").profit, 10000);
+});
+
+test("an undelivered merchant cancellation can refund and close the buyer order without adding stock", () => {
+  const today = "2026-12-03";
+  let record = I.prepareRecord({ id: "cancelled", name: "取消", category: "其他", status: "预定中", price: 300, paid: 100,
+    date: "2026-01-01", preorderChannel: "淘宝" }, null, today);
+  record = I.beginPreorderSale(record, { id: "cancelled-sale", date: "2026-01-05", platform: "闲鱼", expectedAmount: 400 }, today);
+  record = L.setReceipt(record, "cancelled-sale", { amount: 400, date: "2026-01-05" }, { today });
+  record = I.cancelPreorder(record, { id: "merchant-refund", date: "2026-01-06", refundStatus: "received", refundDate: "2026-01-06", amount: 100 }, today);
+  record = L.recordBuyerRefund(record, "cancelled-sale", { amount: 400, date: "2026-01-07" }, today);
+  assert.equal(record.status, "预定中");
+  assert.equal(record.arrivalCompletedDate, undefined);
+  assert.equal(I.pendingPreorderSale(record), null);
+  assert.equal(I.activePreorders([record]).length, 0);
+  assert.equal(L.salesOf(record)[0].closed, true);
+  assert.equal(L.totals(L.recordRows(record)).cashOut, 0);
+  assert.equal(L.validRecord(record), true);
+});
+
+test("a full buyer refund can exceed net proceeds when the platform kept fees", () => {
+  let record = I.prepareRecord({ id: "refund-fee", name: "手续费", category: "其他", status: "已卖出", price: 500, paid: 500,
+    soldPrice: 600, soldDate: "2026-06-12", date: "2026-01-10" }, null, "2026-12-03");
+  record = L.syncSale(record, null);
+  const id = L.salesOf(record)[0].id;
+  record = L.setReceipt(record, id, { amount: 570, date: "" });
+  record = L.recordBuyerRefund(record, id, { amount: 600, date: "2026-06-20", closeSale: true, returned: true });
+  const totals = L.totals(L.recordRows(record));
+  assert.equal(record.status, "已入库");
+  assert.equal(totals.buyerRefund, 60000);
+  assert.equal(totals.profit, -3000);
+  assert.equal(totals.cashOut, 53000);
+  assert.equal(L.validRecord(record), true);
+  assert.equal(L.recordRows(record).find(row => row.type === "sale").needsReceiptReview, true);
+  record = L.setReceipt(record, id, { amount: 570, date: "2026-06-12" });
+  assert.equal(L.recordRows(record).find(row => row.type === "sale").needsReceiptReview, false);
+  assert.equal(L.totals(L.recordRows(record), "2026-06").profit, -3000);
+});
+
+test("the life ledger assigns early buyer cash and later realized profit to different periods", () => {
+  const date = "2026-12-03";
+  let record = I.prepareRecord({ id: "cross-year", name: "模型", category: "其他", status: "预定中", price: 3000,
+    paid: 500, date: "2025-12-20", preorderChannel: "淘宝" }, null, date);
+  record = I.beginPreorderSale(record, { id: "resale", date: "2026-01-12", platform: "闲鱼", expectedAmount: 4000 }, date);
+  record = L.setReceipt(record, "resale", { amount: "4000", date: "2026-01-12" }, { today: date });
+  let rows = L.recordRows(record);
+  assert.equal(L.totals(rows, "2026-01").revenue, 400000);
+  assert.equal(L.totals(rows, "2026-01").profit, 0);
+  record = I.recordPayment(record, { id: "tail", date: "2026-03-12", amount: 2500 }, date, { settle: true });
+  const other = I.prepareRecord({ id: "other", name: "其他收藏", category: "其他", status: "已入库", price: 7500, paid: 7500, date: "2026-04-10" }, null, date);
+  rows = L.project([record, other], []);
+  assert.equal(L.totals(rows, "2025").paidNet, 50000);
+  assert.equal(L.totals(rows, "2026-01").profit, 0);
+  assert.equal(L.totals(rows, "2026-03").profit, 100000);
+  assert.equal(L.totals(rows, "2026").net, 900000);
+  assert.equal(L.totals(rows, "2026").cashOut, 600000);
+  assert.equal(rows.filter(row => row.type === "sale").length, 1);
+  record = I.finishPreorderSale(record, { saleId: "resale", amount: 4000, date: "2026-06-18" }, date);
+  assert.equal(L.recordRows(record).find(row => row.type === "sale").date, "2026-01-12");
+  assert.equal(L.validRecord(record), true);
+});
+
+test("a refund before cost settlement travels with the first recognized profit but keeps its cash date", () => {
+  const today = "2026-12-03";
+  let record = I.prepareRecord({ id: "cross-year-refund", name: "预定件", category: "其他", status: "预定中", price: 500,
+    paid: 100, date: "2025-11-20", preorderChannel: "淘宝" }, null, today);
+  record = I.beginPreorderSale(record, { id: "order", date: "2025-12-13", platform: "闲鱼", expectedAmount: 600 }, today);
+  record = L.setReceipt(record, "order", { amount: 600, date: "2025-12-16" }, { today });
+  record = L.recordBuyerRefund(record, "order", { id: "early-refund", amount: 30, date: "2025-12-18" }, today);
+  assert.equal(L.saleCost(record), null);
+  assert.equal(L.recordRows(record).find(row => row.type === "sale").costCents, null);
+  record = I.recordPayment(record, { id: "balance", amount: 400, date: "2026-01-01" }, today, { settle: true });
+  const rows = L.recordRows(record);
+  assert.equal(L.totals(rows, "2025").profit, 0);
+  assert.equal(L.totals(rows, "2025").buyerRefund, 3000);
+  assert.equal(L.totals(rows, "2026").profit, 7000);
+});
+
+test("closing a buyer preorder before merchant payment records the platform fee in the closing period", () => {
+  const today = "2026-12-03";
+  let record = I.prepareRecord({ id: "closed-before-payment", name: "未到货预定件", category: "其他", status: "预定中",
+    price: 500, paid: 100, date: "2025-11-20", preorderChannel: "淘宝" }, null, today);
+  record = I.beginPreorderSale(record, { id: "order", date: "2025-12-13", platform: "闲鱼", expectedAmount: 600 }, today);
+  record = L.setReceipt(record, "order", { amount: 570, date: "2025-12-16" }, { today });
+  record = L.recordBuyerRefund(record, "order", { id: "full-refund", amount: 600, orderAmount: 600, date: "2026-01-01", closeSale: true }, today);
+  assert.equal(record.status, "预定中");
+  assert.equal(L.totals(L.recordRows(record), "2025").revenue, 57000);
+  assert.equal(L.totals(L.recordRows(record), "2025").profit, 0);
+  assert.equal(L.totals(L.recordRows(record), "2026").buyerRefund, 60000);
+  assert.equal(L.totals(L.recordRows(record), "2026").profit, -3000);
+  record = I.recordPayment(record, { id: "balance", amount: 400, date: "2026-02-01" }, today, { settle: true });
+  assert.equal(L.totals(L.recordRows(record), "2026").profit, -3000);
+  assert.equal(L.totals(L.recordRows(record), "2026").payment, 40000);
+});
+
+test("an undated receipt correction survives the old archived date in either import order", () => {
+  const today = "2026-12-03";
+  let record = I.prepareRecord({ id: "receipt-date", name: "普通藏品", category: "其他", status: "已卖出",
+    price: 500, paid: 500, date: "2025-01-01", soldPrice: 600, soldDate: "2025-11-01" }, null, today);
+  record = L.syncSale(record, null);
+  const id = L.salesOf(record)[0].id;
+  const older = L.setReceipt(record, id, { amount: 600, date: "2025-11-10" }, { today });
+  const corrected = L.setReceipt(older, id, { amount: 600, date: "" }, { today });
+  for (const [first, second] of [[older, corrected], [corrected, older]]) {
+    const merged = globalThis.MiniProgramData.mergeRecords([first], [second]).records[0];
+    assert.equal(L.salesOf(merged)[0].actualDate, "");
+    assert.equal(L.totals(L.recordRows(merged), "2025").revenue, 0);
+    assert.equal(L.totals(L.recordRows(merged)).revenue, 60000);
+  }
+});
+
+test("closed preorder refunds merge independent installments from the open snapshot", () => {
+  const today = "2026-12-03";
+  let record = I.prepareRecord({ id: "preorder-closure", name: "已入库预定件", category: "其他", status: "预定中",
+    price: 500, paid: 500, date: "2026-01-01", preorderChannel: "淘宝" }, null, today);
+  record = I.beginPreorderSale(record, { id: "resale", date: "2026-03-01", platform: "闲鱼", expectedAmount: 600 }, today);
+  record = I.finishPreorderSale(record, { saleId: "resale", date: "2026-03-02", actualDate: "2026-03-02", amount: 570 }, today);
+  record = { ...record, arrivalCompletedDate: "2026-02-20" };
+  const closed = L.recordBuyerRefund(record, "resale", { id: "closure", date: "2026-03-12", amount: 570, orderAmount: 600, returned: true }, today);
+  const stillOpen = L.recordBuyerRefund(record, "resale", { id: "separate", date: "2026-03-09", amount: 30 }, today);
+  for (const [first, second] of [[closed, stillOpen], [stillOpen, closed]]) {
+    const merged = globalThis.MiniProgramData.mergeRecords([first], [second]).records[0];
+    assert.equal(L.salesOf(merged).length, 1);
+    assert.equal(merged.status, "已入库");
+    assert.deepEqual([L.totals(L.recordRows(merged)).buyerRefund, L.totals(L.recordRows(merged)).profit], [60000, -3000]);
+    assert.equal(L.validRecord(merged), true);
+  }
+});
+
+test("reviewing duplicate installments cannot keep a full return with only a partial refund", () => {
+  const today = "2026-12-03";
+  let record = I.prepareRecord({ id: "partial-closure", name: "退款合并藏品", category: "其他", status: "已卖出",
+    price: 500, paid: 500, date: "2026-02-01", soldPrice: 600, soldDate: "2026-03-01" }, null, today);
+  record = L.syncSale(record, null);
+  const id = L.salesOf(record)[0].id;
+  record = L.setReceipt(record, id, { amount: 600, date: "2026-03-01" }, { today });
+  const add = (order, idOfRefund, close = false) => L.recordBuyerRefund(order, id, { id: idOfRefund, amount: 300, date: "2026-03-03", returned: close }, today);
+  const local = add(add(record, "local-a"), "local-b", true);
+  const incoming = add(record, "incoming");
+  const [group] = L.buyerRefundReview(local, incoming);
+  assert.throws(() => L.mergeSales({ ...local }, local, incoming, { refundChoices: new Map([[group.key, "incoming"]]) }), /未覆盖实收/);
+  const merged = L.mergeSales({ ...local }, local, incoming, { refundChoices: new Map([[group.key, "local"]]) });
+  assert.equal(L.totals(L.recordRows(merged)).buyerRefund, 60000);
+  assert.equal(merged.status, "已入库");
+});
+
+test("opposite cross-device duplicate decisions retain one payment and its historical link", () => {
+  const today = "2026-12-03";
+  const record = I.prepareRecord({ id: "opposite-payments", name: "两端核对付款", category: "其他", status: "预定中",
+    price: 500, paid: 100, date: "2026-02-01", preorderChannel: "淘宝" }, null, today);
+  const first = I.recordPayment(record, { id: "a", amount: 100, date: "2026-03-01" }, today);
+  const second = I.recordPayment(record, { id: "b", amount: 100, date: "2026-03-01" }, today);
+  second.payments[1] = { ...second.payments[1], legacyAliases: ["old-link"] };
+  const left = { ...first, payments: L.rememberPaymentChoices(first.payments, first.payments, second.payments) };
+  const right = { ...second, payments: L.rememberPaymentChoices(second.payments, second.payments, first.payments) };
+  const manual = { id: "old-expense", category: "收藏", amount: 100, date: "2026-03-01", collectionPaymentRef: "collection:opposite-payments:payment:old-link" };
+  for (const [local, incoming] of [[left, right], [right, left]]) {
+    const result = globalThis.MiniProgramData.mergeRecords([local], [incoming]).records[0];
+    assert.deepEqual(result.payments.map(payment => payment.id), [record.payments[0].id, "a"]);
+    assert.equal(L.totals(L.project([result], [manual])).payment, 20000);
+    assert.equal(L.validRecord(result), true);
+  }
+});
+
+test("opposite cross-device duplicate decisions retain one buyer refund", () => {
+  const today = "2026-12-03";
+  let record = I.prepareRecord({ id: "opposite-refunds", name: "两端核对退款", category: "其他", status: "已卖出",
+    price: 500, paid: 500, date: "2026-02-01", soldPrice: 600, soldDate: "2026-03-01" }, null, today);
+  record = L.syncSale(record, null);
+  const id = L.salesOf(record)[0].id;
+  record = L.setReceipt(record, id, { amount: 600, date: "2026-03-01" }, { today });
+  const refund = idOfRefund => L.recordBuyerRefund(record, id, { id: idOfRefund, amount: 50, date: "2026-03-03" }, today);
+  const local = refund("a"), incoming = refund("b");
+  const [group] = L.buyerRefundReview(local, incoming);
+  const choose = side => L.mergeSales({ ...local }, local, incoming, { refundChoices: new Map([[group.key, side]]) });
+  const first = choose("local"), second = choose("incoming");
+  for (const [left, right] of [[first, second], [second, first]]) {
+    const merged = L.mergeSales({ ...left }, left, right);
+    assert.deepEqual(L.activeRefunds(L.salesOf(merged)[0]).map(refund => refund.id), ["a"]);
+    assert.equal(L.totals(L.recordRows(merged)).buyerRefund, 5000);
+  }
+});
+
+test("historical payment parts, partial-precision receipts, and buyer returns keep one cost", () => {
+  let record = L.migrateRecord({ id: "historical", name: "历史件", status: "已卖出", price: 300, paid: 300, soldPrice: 400, date: "2025-12-20" });
+  const saleId = L.salesOf(record)[0].id;
+  assert.equal(L.totals(L.recordRows(record)).profit, 0);
+  record = L.setLegacyPayments(record, [{ type: "deposit", amount: 100, date: "2025-12" }, { type: "balance", amount: 200, date: "2026-01" }]);
+  const originalRef = L.paymentRows(L.migrateRecord({ ...record, legacyPayment: null }))[0].id;
+  const duplicate = { id: "manual", category: "收藏", amount: 300, date: "2025-12-20", collectionPaymentRef: originalRef };
+  record = L.setReceipt(record, saleId, { amount: 400, date: "2026-04" });
+  assert.equal(L.totals(L.project([record], [duplicate])).payment, 30000);
+  assert.equal(L.totals(L.recordRows(record), "2026-04").profit, 10000);
+  record = L.recordBuyerRefund(record, saleId, { id: "refund-1", amount: 25, date: "2026-05-01" });
+  record = L.recordBuyerRefund(record, saleId, { id: "refund-2", amount: 375, date: "2026-06-01", returned: true });
+  assert.equal(record.status, "已入库");
+  assert.equal(L.totals(L.recordRows(record)).profit, 0);
+  assert.equal(L.totals(L.recordRows(record)).cashOut, 30000);
+  assert.equal(L.validRecord(record), true);
+  assert.equal(L.migrateRecord(record), record);
+});
 const base = "2026-12-03";
 const fixture = () => F.create(base).records.map(I.normalizeRecord);
 const row = (code) => fixture().find((record) => record.testData.code === code);
@@ -181,6 +419,23 @@ test("settling a preorder after arrival retires the full balance and preserves a
   const other = I.recordPayment(arrived, { ...payment, id: "another-settlement" }, base, { settle: true });
   assert.throws(() => I.mergeRecordDetails(settled, other), /两笔结清记录/);
 });
+test("two devices merge distinct refund installments and hold duplicate or excessive amounts", () => {
+  const base = I.prepareRecord({
+    id: "split-refund", name: "分次退款", category: "其他", status: "预定中", date: "2026-11-25", price: 1000, paid: 100,
+  }, null, "2026-12-03");
+  const cancelled = I.cancelPreorder(base, { date: "2026-11-28", refundStatus: "pending" }, "2026-12-03");
+  const refund = (id, amount, date) => I.recordPreorderRefund(cancelled, { id, amount, date }, "2026-12-03");
+  const first = refund("first", 30, "2026-11-30");
+  const second = refund("second", 40, "2026-12-03");
+  const merged = I.mergeRecordDetails(first, second);
+  assert.equal(I.refundCents(merged), 7000);
+  assert.equal(I.validImportedRecord(merged, "2026-12-03"), true);
+  assert.equal(I.refundCents(I.mergeRecordDetails(merged, first)), 7000);
+  assert.throws(() => I.mergeRecordDetails(first, refund("copy", 30, "2026-11-30")), /同日同金额/);
+  assert.throws(() => I.mergeRecordDetails(first, refund("too-much", 71, "2026-12-03")), /累计退款超过累计实付/);
+  assert.throws(() => I.recordPreorderRefund(first, { id: "too-much", amount: 71, date: "2026-12-03" }, "2026-12-03"), /累计退款金额不能超过/);
+});
+
 test("invalid amounts and dates reject without mutating the record", () => {
   const record = row("P02");
   const snapshot = structuredClone(record);

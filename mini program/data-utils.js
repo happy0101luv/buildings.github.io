@@ -32,7 +32,7 @@
     status: ["状态", "成交价", "售出日期", "待卖状态", "挂价", "计划上架日期", "实际上架日期", "商品链接", "售卖备注"],
   };
   const lifeLogFields = {
-    name: "名称", category: "分类", amount: "支出金额", date: "支出日期", note: "备注", imageUrl: "图片",
+    name: "名称", category: "分类", amount: "支出金额", date: "支出日期", note: "备注", imageUrl: "图片", collectionPaymentRef: "关联收藏付款",
   };
   const lifeDetailFields = Object.keys(lifeLogFields);
   const lifeFieldValue = (record, field) => globalScope.MiniOperation.life(record)[lifeLogFields[field]];
@@ -271,6 +271,7 @@
         const secondaryTime = recordFieldTime(secondary, field);
         const fromSecondary = editTime(secondaryTime) > editTime(primaryTime);
         const source = fromSecondary ? secondary : primary;
+        if (field === "collectionPaymentRef" && !Object.hasOwn(source, field)) continue;
         if (type === "collection" && Object.hasOwn(collectionPlanTypes, field)) {
           copyCollectionPlan(merged, field, source);
         } else {
@@ -292,11 +293,12 @@
 
   function fillMissingFields(primary, secondary, type) {
     const merged = mergeRecordFields(primary, secondary, type);
-    return type === "collection" && globalScope.MiniInvestment
-      ? globalScope.MiniInvestment.mergeRecordDetails(merged, secondary, primary) : merged;
+    if (type !== "collection" || !globalScope.MiniInvestment) return merged;
+    const details = globalScope.MiniInvestment.mergeRecordDetails(merged, secondary, primary);
+    return globalScope.MiniCollectionLedger ? globalScope.MiniCollectionLedger.mergeSales(details, primary, secondary) : details;
   }
 
-  function mergeRecords(existingRecords, incomingRecords, type = "collection", allowLegacyDedup = true, { onRecord, onConflict } = {}) {
+  function mergeRecords(existingRecords, incomingRecords, type = "collection", allowLegacyDedup = true, { onRecord, onConflict, validateMerged } = {}) {
     const merged = (existingRecords || []).map((record) => ({ ...record }));
     const idIndex = new Map(merged.map((record, index) => [String(record.id), index]));
     const legacyRecord = (record) => allowLegacyDedup && type === "collection" && record.paymentLedgerVersion !== 1 && !Array.isArray(record.payments);
@@ -326,11 +328,13 @@
       const current = merged[index];
       const sameCollection = type === "collection";
       try {
-        if (existingIndex != null && updatedTime(next) > updatedTime(current)) {
-          merged[index] = fillMissingFields(next, current, type);
+        const incomingIsNewer = existingIndex != null && updatedTime(next) > updatedTime(current);
+        const result = incomingIsNewer ? fillMissingFields(next, current, type) : fillMissingFields(current, next, type);
+        validateMerged?.(result);
+        merged[index] = result;
+        if (incomingIsNewer) {
           summary.updated += 1;
         } else {
-          merged[index] = fillMissingFields(current, next, type);
           if (sameCollection && merged[index].fieldUpdatedAt
             && (collectionDetailFields.some(field => collectionFieldChanged(merged[index], current, field))
               || globalScope.MiniInvestment?.totalCents(merged[index]) !== globalScope.MiniInvestment?.totalCents(current))) summary.updated += 1;
@@ -488,14 +492,18 @@
       result.totalPaid += paid;
       result.totalDue += due;
       if (record?.status === "已卖出") {
-        const cost = globalScope.MiniInvestment ? globalScope.MiniInvestment.costCents(record) / 100 : Number(record?.price ?? record?.totalPrice ?? paid);
-        const revenue = Number(record?.soldPrice ?? 0);
+        const ledger = globalScope.MiniCollectionLedger;
+        const actualCost = ledger ? ledger.saleCost(record) : undefined;
+        const cost = actualCost != null ? actualCost / 100 : globalScope.MiniInvestment ? globalScope.MiniInvestment.costCents(record) / 100 : Number(record?.price ?? record?.totalPrice ?? paid);
+        const settled = ledger?.salesOf(record).findLast(sale => !sale.returned && sale.actualAmountCents != null);
+        const revenue = settled ? ledger.netReceipt(settled) / 100 : Number(record?.soldPrice ?? 0);
         const safeCost = Number.isFinite(cost) ? cost : paid;
         const safeRevenue = Number.isFinite(revenue) ? revenue : 0;
         result.soldCount += itemQuantity;
         result.soldCost += safeCost;
         result.soldRevenue += safeRevenue;
-        result.realizedProfit += safeRevenue - safeCost;
+        if (actualCost === null || globalScope.MiniInvestment?.preorderSaleNeedsPaymentReview(record)) result.pendingCostReviewCount += 1;
+        else result.realizedProfit += safeRevenue - safeCost;
       } else {
         result.currentInvestment += investment;
       }
@@ -513,6 +521,7 @@
       realizedProfit: 0,
       pendingRevenueCents: 0,
       pendingSaleCount: 0,
+      pendingCostReviewCount: 0,
       paymentPendingCount: 0,
       arrivalPendingCount: 0,
     });

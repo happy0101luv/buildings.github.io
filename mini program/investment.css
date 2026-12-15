@@ -140,6 +140,8 @@
 .inv-modal-body p.inv-modal-product { font-size: 14px; color: var(--ink); font-weight: 650; overflow-wrap: anywhere; }
 .inv-modal label { display: block; min-width: 0; font-size: 12px; color: #675e50; margin-bottom: 14px; line-height: 1.6; }
 .inv-modal input, .inv-modal select, .inv-modal textarea { display: block; width: 100%; min-width: 0; border: 1px solid #d9d2c6; border-radius: 7px; background: #fff; color: var(--ink); font-size: 14px; padding: 10px 9px; margin-top: 6px; }
+.inv-modal .inv-refund-followup { display: flex; align-items: center; gap: 8px; }
+.inv-modal .inv-refund-followup input { width: 16px; height: 16px; margin: 0; padding: 0; }
 .inv-modal textarea { min-height: 80px; resize: vertical; }
 .inv-modal-two { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .inv-form-error { margin: 0 17px; color: #bd292c; font-size: 12px; line-height: 1.7; }

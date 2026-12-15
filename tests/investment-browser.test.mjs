@@ -6,6 +6,8 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 await import("../mini program/investment-data.js");
+await import("../mini program/data-utils.js");
+await import("../mini program/operation-store.js");
 await import("../mini program/investment-fixtures.js");
 const { chromium, expect } = await import("@playwright/test").catch(() => createRequire(new URL("../../../auto/package.json", import.meta.url))("@playwright/test"));
 const root = resolve(fileURLToPath(new URL("../", import.meta.url)));
@@ -168,6 +170,635 @@ async function saveImportConflict(page) {
   await page.getByRole("button", { name: "保存并合并" }).click();
   await expect(page.locator("#importPage h2")).toHaveText("导入完成");
 }
+
+const auditInvestment = globalThis.MiniInvestment;
+
+test("collection ledger upgrades a V3 sale, verifies it, and round-trips the same sale and timeline", async t => {
+  const sold = { id: "legacy-sold-example", name: "历史藏品", category: "其他", series: "旧档", status: "已卖出", quantity: 1, price: 520, paid: 520, soldPrice: 514, date: "2026-02-10" };
+  const other = { ...sold, id: "legacy-buy-example", name: "普通收藏", status: "已入库", price: 9480, paid: 9480, soldPrice: null };
+  const original = { version: 3, records: [sold, other], lifeRecords: [{ id: "manual-only", name: "餐费", category: "食", amount: 20, date: "2026-11-01" }] };
+  const page = await pageFor(t, { [key]: JSON.stringify(original.records), [lifeKey]: JSON.stringify(original.lifeRecords) }, 390, false);
+  const life = page => page.locator('#tabbar [data-route="life"]');
+  await life(page).click();
+  await page.locator('[data-life-category="收藏"]').click();
+  await expect(page.locator(".life-investment .big-money")).toHaveText("¥10,000");
+  await expect(page.locator("#ledgerHistory summary")).toContainText("-¥6");
+  await page.locator("#ledgerHistory summary").click();
+  await page.locator("[data-ledger-review]").check();
+  await page.locator("#ledgerHistoryBatch").click();
+  const dialog = page.locator("dialog.inv-modal");
+  await dialog.locator('[name="amount-0"]').fill("514");
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator("#ledgerHistory summary")).toContainText("到账日期待核对");
+  await page.locator("[data-ledger-review]").check();
+  await page.locator("#ledgerHistoryBatch").click();
+  await expect(dialog.locator('[name="amount-0"]')).toHaveValue("514");
+  await dialog.locator('[name="date-0"]').fill("2026-10-01");
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await expect(page.locator(".life-investment .big-money")).toHaveText("¥10,006");
+  const saleCard = page.locator("#lifeExpenseResults .expense-card").filter({ hasText: "售出到账" });
+  await expect(saleCard).toContainText("亏损 ¥6");
+  await saleCard.click();
+  await expect(page.locator(".ledger-focused")).toContainText("售出到账");
+  await expect(page.locator("#collectionTimeline")).toContainText("历史购入");
+  await page.locator("#headerBack").click();
+  await expect(page.locator(".life-card-title")).toContainText("收藏净投入");
+  const backup = await downloadBackup(page);
+  const parsed = JSON.parse(backup);
+  assert.equal(parsed.version, 6);
+  assert.equal(parsed.collectionLedgerVersion, 1);
+  assert.equal(parsed.lifeRecords.length, 1);
+  const archivedSale = parsed.records.find(r => r.id === sold.id).saleTransactions[0];
+  assert.equal(archivedSale.actualAmountCents, 51400);
+  assert.equal(archivedSale.actualDate, "2026-10-01");
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, backup);
+  await importArchiveFile(copy, backup);
+  await importArchiveFile(copy, original);
+  await life(copy).click();
+  await copy.locator('[data-life-category="收藏"]').click();
+  await expect(copy.locator(".life-investment .big-money")).toHaveText("¥10,006");
+  await expect(copy.locator("#lifeExpenseResults .expense-card").filter({ hasText: "售出到账" })).toHaveCount(1);
+  await expect(copy.locator("#ledgerHistory")).toHaveCount(0);
+});
+
+test("collection ledger reviews same-day payments before merging and preserves both when verified", async t => {
+  const base = auditInvestment.prepareRecord({ id: "duplicate-balance", name: "双端补款", category: "其他", status: "预定中", price: 500, paid: 100,
+    date: "2026-02-01", preorderChannel: "淘宝" }, null, baseDate);
+  const pay = id => auditInvestment.recordPayment(base, { id, amount: 100, date: "2026-03-01" }, baseDate);
+  const page = await pageFor(t, { [key]: JSON.stringify([pay("mobile")]) }, 390, false);
+  await beginImport(page, { version: 6, records: [pay("tablet")] });
+  await expect(page.locator("#importPage h2")).toHaveText("有待处理的冲突");
+  assert.equal(await page.evaluate(() => MiniInvestment.paidCents(state.records[0])), 20000);
+  await openConflictEditor(page, "双端补款");
+  const check = page.locator("#importPage tr").filter({ hasText: "同日同金额付款重复" }).getByRole("checkbox", { name: "保留" });
+  await expect(check).not.toBeChecked();
+  await expect(page.locator("[data-import-preview]")).toContainText("¥200");
+  await check.check();
+  await expect(page.locator("[data-import-preview]")).toContainText("¥300");
+  await saveImportConflict(page);
+  assert.equal(await page.evaluate(() => MiniInvestment.paidCents(state.records[0])), 30000);
+});
+
+test("collection ledger conflict editor does not count a reviewed legacy deposit twice", async t => {
+  const old = { id: "split-overlap", name: "重复定金核对", category: "其他", status: "预定中", price: 500, paid: 100,
+    date: "2026-02-05", preorderChannel: "淘宝", note: "本机资料" };
+  const detail = auditInvestment.prepareRecord({ ...old, note: "备份资料" }, null, baseDate);
+  const page = await pageFor(t, { [key]: JSON.stringify([{ ...old, legacyPayment: { id: "legacy-paid:split-overlap", parts: [
+    { id: "historical-deposit", type: "deposit", date: "2026-02-05", amountCents: 10000 },
+  ] } }]) }, 390, false);
+  await beginImport(page, { version: 6, records: [detail] });
+  await openConflictEditor(page, old.name);
+  await expect(page.locator("[data-import-preview]")).toContainText("¥100");
+  await saveImportConflict(page);
+  assert.deepEqual(await page.evaluate(() => [MiniInvestment.paidCents(state.records[0]), allLifeExpenses().filter(row => row.type === "payment").length]), [10000, 1]);
+});
+
+test("collection ledger reviews overlapping buyer refunds before counting both", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const backup = await page.evaluate(async () => {
+    const base = MiniInvestment.prepareRecord({ id: "duplicate-buyer-refund", name: "双端退款", category: "其他", status: "已卖出", price: 500, paid: 500,
+      date: "2026-02-01", soldPrice: 600, soldDate: "2026-03-01" });
+    const order = collectionLedger.syncSale(base, null);
+    const id = collectionLedger.salesOf(order)[0].id;
+    const paid = collectionLedger.setReceipt(order, id, { amount: 600, date: "2026-03-01" });
+    const refund = ref => collectionLedger.recordBuyerRefund(paid, id, { id: ref, amount: 50, date: "2026-03-08" });
+    await persistBusiness({ ...businessSnapshot(), records: [refund("local")] }, "设置合成数据", { mode: "fixture" });
+    return { version: 6, records: [refund("backup")] };
+  });
+  await beginImport(page, backup);
+  await openConflictEditor(page, "双端退款");
+  const readRefunds = () => page.evaluate(() => collectionLedger.totals(allLifeExpenses()).buyerRefund);
+  assert.equal(await readRefunds(), 5000);
+  await page.getByLabel("售出到账与退款来源").selectOption("both");
+  await saveImportConflict(page);
+  assert.equal(await readRefunds(), 10000);
+});
+
+test("collection ledger keeps one duplicate buyer refund and preserves independent installments on repeat import", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const backup = await page.evaluate(async () => {
+    const base = MiniInvestment.prepareRecord({ id: "refund-installments", name: "退款分次核对", category: "其他", status: "已卖出",
+      price: 500, paid: 500, date: "2026-02-01", soldPrice: 600, soldDate: "2026-03-01" });
+    const order = collectionLedger.syncSale(base, null);
+    const id = collectionLedger.salesOf(order)[0].id;
+    const paid = collectionLedger.setReceipt(order, id, { amount: 600, date: "2026-03-01" });
+    const refund = (record, idOfRefund, amount, date) => collectionLedger.recordBuyerRefund(record, id, { id: idOfRefund, amount, date });
+    const local = refund(refund(paid, "local-50", 50, "2026-03-08"), "local-20", 20, "2026-03-09");
+    const incoming = refund(refund(paid, "incoming-50", 50, "2026-03-08"), "incoming-80", 80, "2026-03-10");
+    await persistBusiness({ ...businessSnapshot(), records: [local] }, "设置合成数据", { mode: "fixture" });
+    return { version: 6, records: [incoming] };
+  });
+  await beginImport(page, backup);
+  await openConflictEditor(page, "退款分次核对");
+  await page.getByLabel("售出到账与退款来源").selectOption("both");
+  await page.getByLabel("核对退款 2026-03-08").selectOption("local");
+  await saveImportConflict(page);
+  const refundTotal = page => page.evaluate(() => collectionLedger.totals(allLifeExpenses()).buyerRefund);
+  assert.equal(await refundTotal(page), 15000);
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, await downloadBackup(page));
+  await importArchiveFile(copy, backup);
+  assert.equal(await refundTotal(copy), 15000);
+});
+
+test("collection ledger remembers the checked payment and its manual expense when the backup ID is chosen", async t => {
+  const base = auditInvestment.prepareRecord({ id: "payment-link-swap", name: "付款编号待合并", category: "其他", status: "预定中",
+    price: 500, paid: 100, date: "2026-02-01", preorderChannel: "淘宝" }, null, baseDate);
+  const pay = id => auditInvestment.recordPayment(base, { id, amount: 100, date: "2026-03-01" }, baseDate, { settle: id === "tablet" });
+  const expense = { id: "linked-payment", name: "补款手工账", category: "收藏", amount: 100, date: "2026-03-01",
+    collectionPaymentRef: "collection:payment-link-swap:payment:mobile" };
+  const page = await pageFor(t, { [key]: JSON.stringify([pay("mobile")]), [lifeKey]: JSON.stringify([expense]) }, 390, false);
+  const backup = { version: 6, records: [pay("tablet")] };
+  const total = page => page.evaluate(() => collectionLedger.totals(allLifeExpenses()).payment);
+  assert.equal(await total(page), 20000);
+  await beginImport(page, backup);
+  await openConflictEditor(page, base.name);
+  const local = page.locator("#importPage tr").filter({ hasText: "补款" }).filter({ has: page.locator('[data-import-payment][data-source="local"]') });
+  const incoming = page.locator("#importPage tr").filter({ hasText: "同日同金额付款重复" });
+  await local.getByRole("checkbox", { name: "保留" }).uncheck();
+  await incoming.getByRole("checkbox", { name: "保留" }).check();
+  await saveImportConflict(page);
+  assert.equal(await total(page), 20000);
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, await downloadBackup(page));
+  await importArchiveFile(copy, { version: 6, records: [pay("mobile")] });
+  assert.equal(await total(copy), 20000);
+  assert.deepEqual((await stored(copy))[0].payments.map(payment => payment.id), [base.payments[0].id, "tablet"]);
+  assert.equal((await stored(copy))[0].payments[1].settlesOrder, true);
+});
+
+test("collection ledger restores ordinary full refunds, records physical return and reopens a mistaken refund", async t => {
+  const page = await pageFor(t, null, 390, false);
+  const id = await page.evaluate(async () => {
+    const base = MiniInvestment.prepareRecord({ id: "ordinary-refund-restore", name: "普通收藏整单退款", category: "其他", status: "已卖出",
+      price: 500, paid: 500, date: "2026-02-01", soldPrice: 600, soldDate: "2026-03-01" });
+    const order = collectionLedger.syncSale(base, null);
+    const record = collectionLedger.setReceipt(order, collectionLedger.salesOf(order)[0].id, { amount: 600, date: "2026-03-01" });
+    await persistBusiness({ ...businessSnapshot(), records: [record] }, "设置合成数据", { mode: "fixture" });
+    navigate("record-detail", { id: record.id });
+    return record.id;
+  });
+  const timeline = page => page.locator("#collectionTimeline");
+  const dialog = page => page.locator("dialog.inv-modal");
+  const submit = page => dialog(page).getByRole("button", { name: "确认保存" }).click();
+  await timeline(page).getByRole("button", { name: "登记买家退款" }).click();
+  await dialog(page).locator('[name="amount"]').fill("600");
+  await dialog(page).locator('[name="date"]').fill("2026-04-01");
+  await dialog(page).locator('[name="closeSale"]').check();
+  await submit(page);
+  await expect(dialog(page)).toHaveCount(0);
+  assert.equal((await stored(page))[0].status, "已卖出");
+  await timeline(page).getByRole("button", { name: "确认已收回藏品" }).click();
+  await dialog(page).locator('[name="date"]').fill("2026-04-06");
+  await submit(page);
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(timeline(page)).toContainText("藏品已收回");
+  const archive = await downloadBackup(page);
+  const archived = JSON.parse(archive).records[0];
+  assert.equal(archived.status, "已入库");
+  assert.equal(archived.preorderSales, undefined);
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, archive);
+  const totals = page => page.evaluate(() => {
+    const { profit, buyerRefund, payment } = collectionLedger.totals(allLifeExpenses());
+    return { profit, buyerRefund, payment };
+  });
+  assert.deepEqual(await totals(copy), { profit: 0, buyerRefund: 60000, payment: 50000 });
+  const open = () => copy.evaluate(id => navigate("record-detail", { id }), id);
+  await open();
+  await timeline(copy).getByRole("button", { name: "更正买家退款" }).click();
+  await dialog(copy).locator('[name="amount"]').fill("60");
+  await submit(copy);
+  await expect(dialog(copy).getByRole("alert")).toContainText("恢复出售状态");
+  await dialog(copy).locator('[name="reopen"]').check();
+  await submit(copy);
+  await expect(dialog(copy)).toHaveCount(0);
+  assert.equal((await stored(copy))[0].status, "已卖出");
+  await timeline(copy).getByRole("button", { name: "撤回误记退款" }).click();
+  await submit(copy);
+  await expect(dialog(copy)).toHaveCount(0);
+  await importArchiveFile(copy, archive);
+  assert.deepEqual(await totals(copy), { profit: 10000, buyerRefund: 0, payment: 50000 });
+  await open();
+  await timeline(copy).getByRole("button", { name: "撤回误记到账" }).click();
+  await submit(copy);
+  await expect(dialog(copy)).toHaveCount(0);
+  assert.deepEqual(await totals(copy), { profit: 0, buyerRefund: 0, payment: 50000 });
+});
+
+test("collection ledger fills the missing V5 receipt facts without replacing the V6 date", async t => {
+  let base = auditInvestment.prepareRecord({ id: "v5-v6-sale", name: "同一笔旧售出", category: "其他", status: "预定中", price: 100, paid: 100,
+    date: "2026-02-01", preorderChannel: "淘宝" }, null, baseDate);
+  base = auditInvestment.beginPreorderSale(base, { id: "buyer", date: "2026-03-01", platform: "闲鱼", expectedAmount: 125 }, baseDate);
+  const record = auditInvestment.finishPreorderSale(base, { saleId: "buyer", date: "2026-03-02", actualDate: "2026-03-05", amount: 125 }, baseDate);
+  const old = structuredClone(record);
+  delete old.preorderSales[0].actualDate;
+  delete old.preorderSales[0].dateSource;
+  const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
+  await importArchiveFile(page, { version: 5, records: [old] });
+  assert.equal((await stored(page))[0].preorderSales[0].actualDate, "2026-03-05");
+});
+
+test("collection ledger rechecks a linked manual expense after changing its amount", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.evaluate(async () => {
+    const record = MiniInvestment.prepareRecord({ id: "linked-cash", name: "已关联藏品", category: "其他", status: "已入库", price: 100, paid: 100, date: "2026-02-01" });
+    const expense = { id: "manual-cash", name: "手工账", category: "收藏", amount: 100, date: "2026-02-01", collectionPaymentRef: collectionLedger.paymentRows(record)[0].id };
+    await persistBusiness({ ...businessSnapshot(), records: [record], lifeRecords: [expense] }, "设置合成数据", { mode: "fixture" });
+    navigate("life-add", { editingId: expense.id });
+  });
+  await page.locator('#lifeExpenseForm [name="amount"]').fill("120");
+  await page.locator("#formSaveButton").click();
+  await expect(page.locator("#toast")).toContainText("金额与关联付款不同");
+  assert.equal(await page.evaluate(() => state.lifeRecords[0].amount), 100);
+  await expect(page.locator("#editLinkedCollectionPayment")).toBeVisible();
+  await page.locator('#lifeExpenseForm [name="collectionPaymentRef"]').selectOption("");
+  await page.locator("#formSaveButton").click();
+  await expect(page.locator("#pageTitle")).toHaveText("生活记账");
+  assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).payment), 22000);
+});
+
+test("collection ledger round-trips the supplied V3 sample in an isolated browser", { skip: !process.env.WANWU_LEDGER_TEST_BACKUP }, async t => {
+  const buffer = await readFile(process.env.WANWU_LEDGER_TEST_BACKUP);
+  const source = JSON.parse(buffer);
+  assert.equal(source.version, 3);
+  const year = baseDate.slice(0, 4);
+  const cents = value => Math.round(Number(value || 0) * 100);
+  const asMoney = value => `¥${(Math.abs(value) / 100).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+  const payments = source.records.map(record => ({
+    date: record.purchaseDate || record.date,
+    amount: record.paid ?? (record.status === "预定中" ? 0 : record.price ?? record.totalPrice),
+  })).concat(source.lifeRecords.filter(record => record.category === "收藏"));
+  const historical = source.records.filter(record => record.status === "已卖出" && record.soldPrice != null);
+  const expected = {
+    paid: payments.reduce((sum, payment) => sum + cents(payment.amount), 0),
+    paidInYear: payments.filter(payment => payment.date?.startsWith(year)).reduce((sum, payment) => sum + cents(payment.amount), 0),
+    history: historical.length,
+    historicalProfit: historical.reduce((sum, sale) => sum + cents(sale.soldPrice) - cents(sale.paid ?? sale.price ?? sale.totalPrice), 0),
+    life: source.lifeRecords.length,
+  };
+  const page = await pageFor(t, null, 390, false);
+  await importArchiveFile(page, buffer);
+  const totals = page => page.evaluate(year => {
+    const rows = allLifeExpenses();
+    const history = rows.filter(row => row.type === "historical-sale");
+    return { paid: collectionLedger.totals(rows).payment, paidInYear: collectionLedger.totals(rows, year).payment,
+      history: history.length, historicalProfit: history.reduce((sum, row) => sum + row.profitCents, 0), life: state.lifeRecords.length };
+  }, year);
+  assert.deepEqual(await totals(page), expected);
+  await page.locator('#tabbar [data-route="life"]').click();
+  await page.locator('#lifeYearSelect').selectOption(year);
+  await page.locator('[data-life-category="收藏"]').click();
+  await expect(page.locator(".life-investment .big-money")).toHaveText(asMoney(expected.paidInYear));
+  const sign = expected.historicalProfit < 0 ? "-" : expected.historicalProfit > 0 ? "+" : "";
+  await expect(page.locator("#ledgerHistory summary")).toContainText(sign + asMoney(expected.historicalProfit));
+  const backup = await downloadBackup(page);
+  assert.equal(JSON.parse(backup).backups.length, Math.min(10, new Set(source.backups.map(entry => entry.payload)).size));
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, backup);
+  await importArchiveFile(copy, backup);
+  assert.deepEqual(await totals(copy), expected);
+});
+
+const auditPreorder = (id, price = 1000, paid = 100, date = "2026-12-01") => auditInvestment.prepareRecord({
+  id, name: id, series: "测试样品", category: "其他", status: "预定中", price, paid, date, preorderChannel: "淘宝",
+  createdAt: "2026-12-01T01:00:00Z", updatedAt: "2026-12-01T01:00:00Z",
+}, null, baseDate);
+const auditEdit = (next, previous, hour) => globalThis.MiniProgramData.trackCollectionEdit({
+  ...next, updatedAt: `2026-12-03T0${hour}:00:00Z`,
+}, previous);
+const auditArchive = (...records) => ({ records, operationLogs: [] });
+
+test("merchant cancellation conflicts offer a complete cancellation and refund choice", async t => {
+  const base = auditPreorder("核对商家取消", 1000, 100, "2026-11-25");
+  const local = auditEdit(auditInvestment.cancelPreorder(base, { date: baseDate, refundStatus: "pending" }, baseDate), base, 3);
+  const source = auditEdit(auditInvestment.cancelPreorder(base, {
+    date: "2026-11-28", refundDate: "2026-12-02", refundStatus: "received", id: "refund-source", amount: 30,
+  }, baseDate), base, 2);
+  const page = await pageFor(t, { [key]: JSON.stringify([local]) }, 390, false);
+  await beginImport(page, auditArchive(source));
+  await openConflictEditor(page, base.name);
+  await expect(page.locator("#importConflictForm")).toContainText("退款记录 2026-12-02 · ¥30");
+  await page.getByRole("combobox", { name: "商家取消与退款资料来源" }).selectOption("incoming");
+  await saveImportConflict(page);
+  const [record] = await stored(page);
+  assert.deepEqual([record.preorderCancellation.date, auditInvestment.refundCents(record)], ["2026-11-28", 3000]);
+});
+
+test("refund corrections keep the payment ID, move the cash to its actual month and preserve journal history", async t => {
+  const base = auditPreorder("更正错记退款", 1000, 100, "2026-11-20");
+  const source = auditInvestment.cancelPreorder(base, {
+    date: "2026-11-25", refundDate: "2026-11-30", refundStatus: "received", id: "edit-refund", amount: 80,
+  }, baseDate);
+  const page = await pageFor(t, { [key]: JSON.stringify([source]) }, 390, false);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.getByRole("button", { name: "编辑 更正错记退款", exact: true }).click();
+  await page.getByRole("button", { name: /更正退款.*80/ }).click();
+  const dialog = page.locator("dialog.inv-modal");
+  await expect(dialog.locator('[name="amount"]')).toHaveValue("80");
+  await dialog.locator('[name="amount"]').fill("8");
+  await dialog.locator('[name="date"]').fill("2026-12-02");
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await expect(dialog).toHaveCount(0);
+  const backup = await downloadBackup(page);
+  const archived = JSON.parse(backup.toString());
+  const edited = archived.records[0].payments.find(payment => payment.id === "edit-refund");
+  assert.deepEqual([edited.amount, edited.date], [8, "2026-12-02"]);
+  assert.equal(auditInvestment.paidInPeriodCents(archived.records, "2026-11"), 10000);
+  assert.equal(auditInvestment.paidInPeriodCents(archived.records, "2026-12"), -800);
+  const log = archived.operationLogs.find(event => event.title === "更正商家退款");
+  assert.deepEqual([log.amountCents, log.businessDate], [-7200, "2026-12-02"]);
+  const copy = await pageFor(t, { [key]: JSON.stringify([source]) }, 390, false);
+  await beginImport(copy, backup);
+  await openConflictEditor(copy, base.name);
+  await copy.locator("#importConflictForm tr").filter({ hasText: "商家退款" }).getByRole("button", { name: "用备份" }).click();
+  await saveImportConflict(copy);
+  assert.equal(auditInvestment.refundCents((await stored(copy))[0]), 800);
+  assert.equal(await copy.evaluate(async id => (await operationStore.archive()).operationLogs.some(event => event.id === id), log.id), true);
+});
+
+test("dashboard task count includes pending buyers and refunds alongside merchant payments", async t => {
+  const sale = auditInvestment.beginPreorderSale(auditPreorder("买家待确认"), {
+    id: "buyer", platform: "闲鱼", date: "2026-12-02", expectedAmount: 1200,
+  }, baseDate);
+  const refund = auditInvestment.cancelPreorder(auditPreorder("等待下一笔退款"), {
+    date: "2026-12-02", refundStatus: "received", amount: 30, id: "partial", awaitingMoreRefund: true,
+  }, baseDate);
+  const page = await pageFor(t, { [key]: JSON.stringify([sale, refund]) }, 390, false);
+  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await expect(page.locator(".annual-meta")).toContainText("当前 3 项待办");
+  await expect(page.locator(".inv-recent .inv-panel-head p")).toHaveText("1 待补款 · 0 待到货 · 1 待买家确认 · 1 待退款");
+});
+
+test("historic income remains available while an unsettled receipt is excluded from realized profit", async t => {
+  const historical = auditInvestment.normalizeRecord({ ...auditPreorder("旧版先入账"),
+    preorderSales: [{ id: "legacy-sale", status: "confirmed", platform: "闲鱼", date: "2026-12-01",
+      confirmedDate: "2026-12-02", expectedAmount: 1200, actualAmount: 1200 }],
+  });
+  const page = await pageFor(t, { [key]: JSON.stringify([historical]) }, 390, false);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.locator('[data-status="已卖出"]').click();
+  await expect(page.locator(".collection-investment-split")).toContainText("售出金额¥1,200");
+  await expect(page.locator(".collection-investment-split")).toContainText("售出盈亏¥0");
+  await page.getByRole("button", { name: "编辑 旧版先入账", exact: true }).click();
+  await expect(page.locator(".inv-detail")).toContainText("售出盈亏商家付款待核对");
+  await expect(page.getByRole("button", { name: "登记补款", exact: true })).toBeVisible();
+});
+
+test("follow-up audit: an earlier payment updates the order-level settlement difference without changing its history", async t => {
+  const base = auditPreorder("整单结算差额");
+  const settled = auditEdit(auditInvestment.recordPayment(base, {
+    id: "settlement", amount: 850, date: baseDate,
+  }, baseDate, { settle: true }), base, 2);
+  const earlier = auditEdit(auditInvestment.recordPayment(base, { id: "earlier", amount: 40, date: "2026-12-02" }, baseDate), base, 3);
+  const page = await pageFor(t, { [key]: JSON.stringify([settled]) }, 390, false);
+  await beginImport(page, auditArchive(earlier));
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.getByRole("button", { name: "编辑 整单结算差额", exact: true }).click();
+  await expect(page.locator(".inv-facts dt").getByText("整单结算差额", { exact: true }).locator("..")).toHaveText("整单结算差额-¥10");
+  await expect(page.locator(".inv-payment-block").filter({ hasText: "已结清" })).toContainText("登记时结算差额 -¥50");
+  const [row] = await stored(page);
+  assert.equal(row.paid, 990);
+  assert.equal(auditInvestment.settlementEntry(row).expectedDueAmount, 900);
+});
+
+test("follow-up audit: confirmed buyer income leaves merchant arrival and cancellation available", async t => {
+  const rows = ["补记商家到货", "补记商家取消"].map(id => {
+    const base = auditPreorder(id);
+    const pending = auditInvestment.beginPreorderSale(base, {
+      id: `${id}-buyer`, platform: "闲鱼", date: "2026-12-01", expectedAmount: 1300,
+    }, baseDate);
+    const paid = auditInvestment.recordPayment(pending, { id: `${id}-settlement`, amount: 900, date: "2026-12-02" }, baseDate, { settle: true });
+    return auditInvestment.finishPreorderSale(paid, {
+      saleId: `${id}-buyer`, date: baseDate, amount: 1200,
+    }, baseDate);
+  });
+  const page = await pageFor(t, { [key]: JSON.stringify(rows) }, 390, false);
+  const tab = name => page.locator(`#tabbar [data-route="${name}"]`);
+  await tab("investment").click();
+  await expect(page.locator(".inv-note").filter({ hasText: "商家待到货" })).toHaveCount(2);
+  await tab("collection").click();
+  await page.getByRole("button", { name: "编辑 补记商家到货", exact: true }).click();
+  await page.getByRole("button", { name: "确认商家到货", exact: true }).click();
+  await page.locator("dialog.inv-modal").getByRole("button", { name: "确认保存" }).click();
+  await expect(page.locator("dialog.inv-modal")).toHaveCount(0);
+  await tab("collection").click();
+  await page.getByRole("button", { name: "编辑 补记商家取消", exact: true }).click();
+  await page.getByRole("button", { name: "取消预定", exact: true }).click();
+  await page.locator("dialog.inv-modal").getByRole("button", { name: "确认取消预定" }).click();
+  await expect(page.locator("dialog.inv-modal")).toHaveCount(0);
+  const records = await stored(page);
+  assert.deepEqual(records.map(row => [row.status, row.soldPrice, row.arrivalCompletedDate || "", row.preorderCancellation?.refundStatus || ""]),
+    [["已卖出", 1200, baseDate, ""], ["已卖出", 1200, "", "pending"]]);
+  await tab("investment").click();
+  await expect(page.locator(".inv-note").filter({ hasText: "商家待到货" })).toHaveCount(0);
+  await expect(page.locator(".inv-note").filter({ hasText: "待商家退款" })).toHaveCount(1);
+});
+
+test("follow-up audit: a migrated partial refund can receive later installments and round-trip its logs", async t => {
+  const base = auditPreorder("分次退款", 1000, 100, "2026-11-25");
+  const old = auditInvestment.cancelPreorder(base, {
+    date: "2026-11-27", refundDate: "2026-11-30", refundStatus: "received", id: "old-refund", amount: 30,
+  }, baseDate);
+  assert.equal(old.preorderCancellation.awaitingMoreRefund, undefined);
+  const page = await pageFor(t, { [key]: JSON.stringify([old]) }, 390, false);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.getByRole("button", { name: "编辑 分次退款", exact: true }).click();
+  const dialog = page.locator("dialog.inv-modal");
+  const addRefund = page.getByRole("button", { name: "继续登记退款", exact: true });
+  await addRefund.click();
+  const input = dialog.getByRole("spinbutton", { name: "实际退款金额" });
+  await expect(input).toHaveAttribute("max", "70");
+  await input.fill("71");
+  assert.equal(await input.evaluate(element => element.validity.rangeOverflow), true);
+  await input.fill("20");
+  await dialog.getByRole("checkbox", { name: "仍在等待后续退款" }).check();
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".inv-detail")).toContainText("已部分退款，等待后续退款");
+  await addRefund.click();
+  await expect(input).toHaveAttribute("max", "50");
+  await input.fill("50");
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(addRefund).toHaveCount(0);
+  const backup = await downloadBackup(page);
+  const archive = JSON.parse(backup.toString());
+  const copy = await pageFor(t, null, 390, false);
+  await importArchiveFile(copy, backup);
+  await importArchiveFile(copy, backup);
+  const rows = await stored(copy);
+  assert.equal(auditInvestment.paidInPeriodCents(rows, "2026-11"), 7000);
+  assert.equal(auditInvestment.paidInPeriodCents(rows, "2026-12"), -7000);
+  assert.equal(auditInvestment.netPaidCents(rows[0]), 0);
+  assert.equal(rows[0].preorderCancellation.awaitingMoreRefund, undefined);
+  const refunds = archive.operationLogs.filter(event => event.title === "登记商家退款");
+  assert.deepEqual(refunds.map(event => event.amountCents).sort(), [2000, 5000]);
+});
+
+test("audit: settlement and a payment after it wait for review and the selected ledger round-trips", async t => {
+  const base = auditPreorder("结清冲突");
+  const settled = auditEdit(auditInvestment.recordPayment(base, {
+    id: "settlement", amount: 850, date: "2026-12-02",
+  }, baseDate, { settle: true }), base, 1);
+  const extra = auditEdit(auditInvestment.recordPayment(base, { id: "extra", amount: 40, date: baseDate }, baseDate), base, 2);
+  const page = await pageFor(t, { [key]: JSON.stringify([settled]) }, 390, false);
+  await beginImport(page, auditArchive(extra));
+  await openConflictEditor(page, base.name);
+  await expect(page.locator("#importPage")).toContainText("结清日期之后还有付款");
+  assert.equal((await stored(page))[0].paid, 950);
+  await page.locator("#importConflictForm tr").filter({ hasText: "¥40" }).getByRole("checkbox").uncheck();
+  await saveImportConflict(page);
+  const otherDevice = await pageFor(t, null, 390, false);
+  await importArchiveFile(otherDevice, await downloadBackup(page));
+  assert.equal((await stored(otherDevice))[0].paid, 950);
+});
+
+test("audit: a later note cannot silently pick between different historic paid totals", async t => {
+  const base = auditPreorder("旧版实付汇总");
+  for (const hasLedger of [false, true]) {
+    const aggregate = paid => {
+      const { paymentLedgerVersion, payments, legacyPaid, ...record } = base;
+      return { ...record, paid, ...(hasLedger ? { paymentLedgerVersion: 1, payments: [], legacyPaid: paid } : {}) };
+    };
+    const local = { ...aggregate(100), note: "较新的备注", updatedAt: "2026-12-03T03:00:00Z" };
+    const page = await pageFor(t, { [key]: JSON.stringify([local]) }, 390, false);
+    await beginImport(page, auditArchive(aggregate(180)));
+    await openConflictEditor(page, base.name);
+    await expect(page.locator("#importPage")).toContainText("历史已付汇总不同");
+    assert.equal((await stored(page))[0].paid, 100);
+    await page.locator('[name="legacyPaid"]').fill("180");
+    await saveImportConflict(page);
+    assert.deepEqual((await stored(page)).map(row => [row.paid, row.note]), [[180, "较新的备注"]]);
+  }
+});
+
+test("audit: conflicting buyer orders and terminal results require selecting a complete sale", async t => {
+  const base = auditPreorder("买家订单冲突", 1000, 1000);
+  const first = auditEdit(auditInvestment.beginPreorderSale(base, {
+    id: "first-buyer", platform: "闲鱼", date: "2026-12-01", expectedAmount: 1300,
+  }, baseDate), base, 1);
+  const confirmed = auditEdit(auditInvestment.finishPreorderSale(first, {
+    saleId: "first-buyer", date: "2026-12-02", amount: 1200,
+  }, baseDate), first, 2);
+  const cancelled = auditEdit(auditInvestment.finishPreorderSale(first, {
+    saleId: "first-buyer", date: baseDate, cancel: true,
+  }, baseDate), first, 3);
+  const second = auditEdit(auditInvestment.beginPreorderSale(base, {
+    id: "second-buyer", platform: "其他", date: baseDate, expectedAmount: 1100,
+  }, baseDate), base, 3);
+  const corrected = auditEdit(auditInvestment.correctPreorderSale(confirmed, {
+    saleId: "first-buyer", date: baseDate, amount: 1250,
+  }, baseDate), confirmed, 4);
+  const derive = (before, after, hour) => globalThis.MiniOperation.derive({ records: [before] }, { records: [after] }, {
+    occurredAt: `2026-12-03T0${hour}:00:00Z`,
+  });
+  const operationLogs = [...derive(first, confirmed, 2), ...derive(confirmed, corrected, 4)];
+  for (const local of [cancelled, second]) {
+    const page = await pageFor(t, { [key]: JSON.stringify([local]) }, 390, false);
+    await beginImport(page, { records: [corrected], operationLogs });
+    await openConflictEditor(page, base.name);
+    const choice = page.getByRole("combobox", { name: "提前出售记录来源" });
+    await expect(choice).toHaveValue("");
+    await expect(page.locator("#importConflictForm")).toContainText("已入账 · ¥1,250");
+    await choice.selectOption("incoming");
+    await saveImportConflict(page);
+    const [row] = await stored(page);
+    assert.deepEqual([row.status, row.soldPrice, row.preorderSales[0].id, auditInvestment.pendingPreorderSale(row)],
+      ["已卖出", 1250, "first-buyer", null]);
+    const importedLogIds = await page.evaluate(async () => (await operationStore.archive()).operationLogs.map(event => event.id));
+    assert.ok(operationLogs.every(event => importedLogIds.includes(event.id)));
+  }
+});
+
+test("audit: arrival and cancellation stay exclusive and selecting a cancellation also selects its refund", async t => {
+  const base = auditPreorder("商家履约冲突", 100);
+  const arrived = auditEdit(auditInvestment.completeArrival(base, "2026-12-02", baseDate), base, 1);
+  const cancelled = auditEdit(auditInvestment.cancelPreorder(base, {
+    date: baseDate, refundStatus: "received", id: "refund", amount: 80,
+  }, baseDate), base, 2);
+  for (const [source, expected] of [["incoming", [null, "received", 20]], ["local", ["2026-12-02", null, 100]]]) {
+    const page = await pageFor(t, { [key]: JSON.stringify([arrived]) }, 390, false);
+    await beginImport(page, auditArchive(cancelled));
+    await openConflictEditor(page, base.name);
+    await expect(page.locator("#importConflictForm")).toContainText("退款记录 2026-12-03 · ¥80");
+    await page.getByRole("combobox", { name: "商家到货与取消资料来源" }).selectOption(source);
+    await saveImportConflict(page);
+    const [row] = await stored(page);
+    assert.deepEqual([row.arrivalCompletedDate ?? null, row.preorderCancellation?.refundStatus ?? null,
+      auditInvestment.netPaidCents(row) / 100], expected);
+  }
+});
+
+test("audit: editing a purchase date rejects an impossible cancellation chronology", async t => {
+  const base = auditPreorder("取消日期校验", 100, 0);
+  const row = auditInvestment.cancelPreorder(base, { date: "2026-12-02", refundStatus: "none" }, baseDate);
+  const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.getByRole("button", { name: "编辑 取消日期校验", exact: true }).click();
+  await page.getByRole("button", { name: "编辑资料", exact: true }).click();
+  await page.locator('#collectionForm [name="date"]').evaluate((input, value) => {
+    input.value = value;
+    input.dispatchEvent(new Event("change"));
+  }, baseDate);
+  await page.locator("#formSaveButton").click();
+  await expect(page.locator("#toast")).toContainText("购买日期不能晚于");
+  assert.equal((await stored(page))[0].purchaseDate, base.purchaseDate);
+});
+
+test("audit: correcting confirmed income updates the sale and logs a difference", async t => {
+  const base = auditPreorder("更正买家入账", 20, 20);
+  const pending = auditInvestment.beginPreorderSale(base, {
+    id: "buyer", platform: "闲鱼", date: "2026-12-01", expectedAmount: 150,
+  }, baseDate);
+  const confirmed = auditInvestment.finishPreorderSale(pending, {
+    saleId: "buyer", date: "2026-12-02", amount: 130,
+  }, baseDate);
+  const page = await pageFor(t, { [key]: JSON.stringify([confirmed]) }, 390, false);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.getByRole("button", { name: "编辑 更正买家入账", exact: true }).click();
+  await page.getByRole("button", { name: "更正实际入账", exact: true }).click();
+  const dialog = page.locator("dialog.inv-modal");
+  await expect(dialog.locator('[name="amount"]')).toHaveValue("130");
+  await dialog.locator('[name="amount"]').fill("150");
+  await dialog.locator('[name="date"]').fill(baseDate);
+  await dialog.getByRole("button", { name: "确认保存" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".inv-detail")).toContainText("+¥130");
+  const archive = JSON.parse((await downloadBackup(page)).toString());
+  assert.deepEqual(archive.records.map(row => [row.soldPrice, row.paid, row.preorderSales[0].confirmedDate]), [[150, 20, baseDate]]);
+  assert.deepEqual(archive.operationLogs.filter(event => event.title === "更正实际入账").map(event => event.amountCents), [2000]);
+});
+
+test("audit: a reviewed refund keeps its positive operation log and plots as negative net spending", async t => {
+  const base = auditPreorder("跨月退款回归", 1000, 100, "2026-11-25");
+  const pending = auditEdit(auditInvestment.cancelPreorder(base, { date: "2026-12-02", refundStatus: "pending" }, baseDate), base, 1);
+  const refunded = auditEdit(auditInvestment.recordPreorderRefund(pending, {
+    refundDate: baseDate, id: "reviewed-refund", amount: 80,
+  }, baseDate), pending, 2);
+  const operationLogs = globalThis.MiniOperation.derive({ records: [pending] }, { records: [refunded] }, {
+    occurredAt: "2026-12-03T02:00:00Z",
+  });
+  const local = { ...pending, name: "本机名称", fieldUpdatedAt: {
+    ...pending.fieldUpdatedAt, name: refunded.fieldUpdatedAt.name, preorderCancellation: refunded.fieldUpdatedAt.preorderCancellation,
+  } };
+  const page = await pageFor(t, { [key]: JSON.stringify([local]) }, 390, false);
+  await beginImport(page, { records: [refunded], operationLogs });
+  await openConflictEditor(page, refunded.name);
+  await page.getByRole("combobox", { name: "商家取消预定来源" }).selectOption("incoming");
+  await saveImportConflict(page);
+  const archive = JSON.parse((await downloadBackup(page)).toString());
+  assert.deepEqual(archive.operationLogs.filter(event => event.id === operationLogs[0].id).map(event => event.amountCents), [8000]);
+  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await expect(page.locator(".trend-total").first()).toHaveText("净支出-¥80");
+  const december = page.locator('[data-trend-month="12"] .bar-fill.negative');
+  await expect(december).toBeVisible();
+  const october = page.locator('[data-trend-month="10"] .bar-fill');
+  assert.ok((await december.boundingBox()).height > (await october.boundingBox()).height);
+});
 
 test("a detailed deposit replaces the same historical deposit and ambiguous overlap waits for review", async t => {
   const aggregate = (id, amount) => ({
@@ -1537,7 +2168,7 @@ test("new collections can be backfilled as sold with a known sale date and unkno
   assert.ok(journal.operationLogs.some(event => event.type === "sale" && event.amountCents === 15000));
 });
 
-test("a preorder may be sold before independent payment and buyer confirmation", async t => {
+test("a preorder may be sold before payment and buyer confirmation waits for the genuine settlement date", async t => {
   const row = { id: "independent-steps", name: "按实际补录", series: "样品", category: "其他", date: "2026-12-01", status: "预定中", price: 100, paid: 20, paymentLedgerVersion: 1, payments: [{ type: "deposit", id: "initial-independent-steps", amount: 20, date: "2026-12-01" }] };
   const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
   await page.locator('#tabbar [data-route="collection"]').click();
@@ -1549,16 +2180,53 @@ test("a preorder may be sold before independent payment and buyer confirmation",
   await dialog.getByRole("button", { name: "确认保存" }).click();
   const [sold] = await stored(page);
   assert.deepEqual([sold.status, sold.paid, sold.arrivalCompletedDate, sold.preorderSales[0].status], ["预定中", 20, undefined, "pending"]);
-  await page.getByRole("button", { name: "确认买家收货并入账", exact: true }).click();
-  await expect(dialog.locator('[name="amount"]')).toHaveValue("");
-  await dialog.locator('[name="amount"]').fill("140");
-  await dialog.getByRole("button", { name: "确认入账" }).click();
-  await expect(dialog).toHaveCount(0);
+  const confirmBuyer = page.getByRole("button", { name: "确认买家收货并入账", exact: true });
+  await expect(confirmBuyer).toBeDisabled();
+  await expect(page.locator("#preorderBuyerIssue")).toHaveText("请先结清商家尾款");
   await page.getByRole("button", { name: "登记补款", exact: true }).click();
   await dialog.locator('[name="amount"]').fill("80");
   await dialog.getByRole("button", { name: "保存并结清" }).click();
+  await expect(dialog).toHaveCount(0);
+  await confirmBuyer.click();
+  await expect(dialog.locator('[name="amount"]')).toHaveValue("");
+  await dialog.locator('[name="amount"]').fill("140");
+  await dialog.locator('[name="date"]').fill("2026-12-02");
+  await dialog.getByRole("button", { name: "确认入账" }).click();
+  await expect(dialog.locator(".inv-form-error")).toHaveText("买家确认日期不能早于商家实际付清日期");
+  await dialog.locator('[name="date"]').fill(baseDate);
+  await dialog.getByRole("button", { name: "确认入账" }).click();
+  await expect(dialog).toHaveCount(0);
   const [completed] = await stored(page);
   assert.deepEqual([completed.status, completed.paid, completed.soldDate, completed.soldPrice, completed.preorderSales[0].confirmedDate], ["已卖出", 100, "2026-12-02", 140, baseDate]);
+  assert.equal(completed.arrivalCompletedDate, undefined);
+});
+
+test("an upfront payment permits buyer receipt without a balance or a merchant arrival entry", async t => {
+  const base = auditInvestment.prepareRecord({
+    id: "paid-upfront", name: "下单当天付全款", series: "测试", category: "其他", status: "预定中",
+    price: 1000, date: "2026-12-01", preorderChannel: "淘宝",
+  }, null, baseDate, { initialPayment: { method: "full", date: "2026-12-02" } });
+  const pending = auditInvestment.beginPreorderSale(base, {
+    id: "buyer", platform: "闲鱼", date: "2026-12-01", expectedAmount: 1200,
+  }, baseDate);
+  const page = await pageFor(t, { [key]: JSON.stringify([pending]) }, 390, false);
+  await page.locator('#tabbar [data-route="collection"]').click();
+  await page.getByRole("button", { name: "编辑 下单当天付全款", exact: true }).click();
+  await expect(page.getByRole("button", { name: "登记补款", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "确认买家收货并入账", exact: true }).click();
+  const dialog = page.locator("dialog.inv-modal");
+  await dialog.locator('[name="amount"]').fill("1200");
+  await dialog.locator('[name="date"]').fill("2026-12-01");
+  await dialog.getByRole("button", { name: "确认入账" }).click();
+  await expect(dialog.locator(".inv-form-error")).toHaveText("买家确认日期不能早于商家实际付清日期");
+  await dialog.locator('[name="date"]').fill("2026-12-02");
+  await dialog.getByRole("button", { name: "确认入账" }).click();
+  await expect(dialog).toHaveCount(0);
+  const [record] = await stored(page);
+  assert.equal(record.soldPrice, 1200);
+  assert.equal(record.arrivalCompletedDate, undefined);
+  assert.deepEqual(record.payments.map(payment => payment.type), ["purchase"]);
+  await expect(page.locator(".inv-detail")).toContainText("+¥200");
 });
 
 test("preorder cancellation, buyer cancellation, and confirmed income keep both ledgers independent", async t => {
@@ -1888,10 +2556,9 @@ test("saving the displayed cents-only balance leaves the savings ledger unchange
 });
 
 test("replacing a failed cover clears its cached failure without reloading the page", async t => {
-  const source = "https://wanwu-cover.example/failing.png";
+  const source = new URL("/assets/brand/missing-cover-fixture.png", origin).href;
   const record = { id: "cover-retry", name: "更换封面样本", category: "其他", series: "测试厂牌", status: "已入库", date: baseDate, price: 20, paid: 20, imageUrl: source };
   const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
-  await page.route(source, route => route.abort());
   const collection = page.locator('#tabbar [data-route="collection"]');
   await collection.click();
   await expect(page.locator(".record-card .image-load-failed")).toBeVisible();
@@ -2368,7 +3035,7 @@ test('data and logs commit together; failed mirror or IndexedDB writes and stale
 test('log archives round-trip with image references, deduplicate, reject conflicting history, and survive clear/restore', async t => {
   const page = await pageFor(t, null, 390, false);
   await page.evaluate(async () => { state.lifeRecords = [{ id: 'image-log', name: '有凭证的支出', category: '食', amount: 30, date: '2026-12-03', imageUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2kAAAAASUVORK5CYII=' }]; await saveLifeRecords(); });
-  const archive = await page.evaluate(() => buildDataArchive()); assert.equal(archive.version, 5); assert.equal(archive.operationAssets.length, 1);
+  const archive = await page.evaluate(() => buildDataArchive()); assert.equal(archive.version, 6); assert.equal(archive.operationAssets.length, 1);
   await page.locator('#openOperationLogs').click(); await page.locator('.op-row').click(); await expect(page.locator('.op-image')).toHaveCount(1);
   const copy = await pageFor(t, null, 390, false);
   const importFile = async data => {
@@ -2507,7 +3174,7 @@ test("test writer preserves real/life/savings data, repeats without duplicates a
   await writeFixtures(page);
   assert.equal((await stored(page)).length, 44);
   await page.locator("#clearInvestmentTestData").click();
-  assert.deepEqual(await stored(page), [{ ...real, purchaseDate: real.date }]);
+  assert.deepEqual(await stored(page), migrated);
   assert.ok(await page.evaluate((key) => localStorage.getItem(key), checkpointKey));
   await page.locator("#restoreInvestmentTestData").click();
   await expect(page.locator("#restoreInvestmentTestData")).toBeDisabled();
