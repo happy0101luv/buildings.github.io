@@ -32,8 +32,12 @@
     if (!index.length) return "";
     const [latest, ...previous] = index;
     const rolledBack = item => (item.restoreEpoch || 0) < operationStore.restoreEpoch ? " · 待重新校验" : "";
+    const pending = previous.filter(item => item.pending);
+    const completed = previous.filter(item => !item.pending);
+    const older = item => `<button type="button" data-import-result="${e(item.id)}">${e(item.name)} · ${item.pending ? `${item.pending} 项待处理` : "已完成"}${rolledBack(item)}</button>`;
     return `<div class="backup-import-links"><button type="button" data-import-result="${e(latest.id)}">上次导入结果${latest.pending ? ` · ${latest.pending} 项待处理` : ""}${rolledBack(latest)}</button>
-      ${previous.map(item => `<button type="button" data-import-result="${e(item.id)}">${e(item.name)} · ${item.pending ? `${item.pending} 项待处理` : "已完成"}${rolledBack(item)}</button>`).join("")}</div>`;
+      ${pending.map(older).join("")}
+      ${completed.length ? `<details class="backup-import-archive"><summary>更早的导入结果</summary><div>${completed.map(older).join("")}</div></details>` : ""}</div>`;
   }
 
   function repaint() {
@@ -242,7 +246,9 @@
     if (!id || result?.id !== id) return `<section class="page import-page" id="importPage"><p>${id ? "正在读取导入结果…" : "暂无这次导入的结果"}</p><button type="button" data-go="profile">返回资料保险箱</button></section>`;
     const pending = result.conflicts.filter(row => row.status === "pending");
     const rolledBack = (result.restoreEpoch || 0) < operationStore.restoreEpoch;
-    const hasWrites = known.some(section => result.rows[section].some(row => ["added", "updated", "deleted"].includes(row.status)));
+    const legacyReceipts = result.legacyReceipts || [];
+    const legacyLimit = visibleCount.get("legacy-receipts") || 20;
+    const hasWrites = legacyReceipts.length > 0 || known.some(section => result.rows[section].some(row => ["added", "updated", "deleted"].includes(row.status)));
     const blocks = known.map(section => {
       const rows = result.rows[section].filter(row => !["duplicate", "retained"].includes(row.status));
       const skipped = result.rows[section].filter(row => ["duplicate", "retained"].includes(row.status));
@@ -260,6 +266,11 @@
     const title = rolledBack ? "导入结果待重新校验" : pending.length ? hasWrites ? "无冲突记录已导入" : "有待处理的冲突" : "导入完成";
     return `<section class="page import-page" id="importPage"><h2>${title}</h2><p>${e(result.name)}${pending.length ? ` · ${pending.length} 项待处理` : hasWrites ? "" : " · 本机数据无变化"}</p>
       ${rolledBack ? '<div class="import-block"><p>本机已恢复历史版本。下方是之前的导入结果，可以重新选择原文件补回缺失记录。</p><button type="button" class="import-link" data-import-reselect>重新选择备份</button></div>' : ""}
+      ${legacyReceipts.length ? `<section class="import-block" id="importLegacyReceipts"><details>
+        <summary>已补录 ${legacyReceipts.length} 笔历史售出</summary>
+        <dl class="import-legacy-receipts">${legacyReceipts.slice(0, legacyLimit).map(row => `<div><dt>${e(row.name)}</dt><dd>¥${formatMoney(row.amountCents / 100)}<small>${e(row.year)} 年到账</small></dd></div>`).join("")}</dl>
+        ${legacyReceipts.length > legacyLimit ? `<button type="button" class="import-link" data-import-more="legacy-receipts">展开更多（${legacyLimit} / ${legacyReceipts.length}）</button>` : ""}
+      </details></section>` : ""}
       ${blocks}
       ${pending.length ? `<section class="import-block"><h3>待处理冲突</h3>${conflictsTable(pending.slice(0, visibleCount.get("conflicts") || 20), !rolledBack)}
         ${pending.length > (visibleCount.get("conflicts") || 20) ? '<button class="import-link" type="button" data-import-more="conflicts">展开更多冲突</button>' : ""}</section>` : ""}

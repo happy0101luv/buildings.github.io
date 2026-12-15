@@ -808,16 +808,32 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 @media (prefers-reduced-motion: reduce) {
   * { scroll-behavior: auto !important; transition: none !important; }
 }
-.ledger-summary { margin-top: 12px; text-align: left; }
-.ledger-summary summary, .ledger-history summary { cursor: pointer; padding: 8px 0; }
-.ledger-summary dl { display: grid; grid-template-columns: 1fr auto; gap: 8px 14px; margin: 8px 0; }
-.ledger-summary dd { margin: 0; font-variant-numeric: tabular-nums; }
 .ledger-month { display: flex; align-items: center; gap: 8px; font-size: 0.85rem; }
 .ledger-month select { color: #222; background: #fff; padding: 4px 8px; border: 1px solid var(--line); border-radius: 5px; }
-.ledger-dashboard-link { margin-top: 8px; border: 0; background: none; color: inherit; padding: 4px 0; text-align: left; text-decoration: underline; }
-.ledger-history { padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; margin: 12px 0; }
-.ledger-history summary small { margin-left: 8px; }
-.ledger-history-row { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: center; margin: 4px 0; }
+.profile-ledger-link { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 10px; width: 100%; min-height: 44px; margin: 10px 0 0; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card); color: var(--ink); text-align: left; font-size: 14px; font-weight: 700; }
+.profile-ledger-link svg { width: 17px; height: 17px; color: var(--muted); }
+.collection-ledger-page { display: grid; align-content: start; gap: 12px; }
+.ledger-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ledger-controls .year-select { min-width: 0; min-height: 38px; }
+.ledger-toggle { display: flex; padding: 2px; gap: 2px; border-radius: 8px; background: var(--paper-deep); }
+.ledger-toggle button { flex: 1; min-height: 34px; padding: 4px 9px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font: inherit; font-size: 13px; font-weight: 650; }
+.ledger-toggle button[aria-pressed="true"] { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px #2d201519; }
+.ledger-statement { overflow: hidden; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-variant-numeric: tabular-nums; }
+.ledger-statement-head { padding: 16px 14px 12px; }
+.ledger-statement-head h2 { margin: 0 0 4px; color: var(--muted); font-size: 13px; font-weight: 650; }
+.ledger-statement-head strong { font-size: clamp(23px, 7vw, 30px); line-height: 1.12; overflow-wrap: anywhere; }
+.ledger-statement-summary { display: grid; grid-template-columns: 1fr 1fr; margin: 0 14px; padding: 10px 0; border-top: 1px solid var(--line); }
+.ledger-statement-summary div { min-width: 0; }
+.ledger-statement-summary div + div { border-inline-start: 1px solid var(--line); padding-inline-start: 10px; }
+.ledger-statement-summary dt, .ledger-amounts dt { color: var(--muted); font-size: 13px; }
+.ledger-statement-summary dd { margin: 3px 0 0; font-size: 15px; font-weight: 750; overflow-wrap: anywhere; }
+.ledger-amounts { display: grid; gap: 7px; margin: 0; padding: 10px 14px 12px; border-top: 1px solid var(--line); background: #faf8f5; }
+.ledger-amounts div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; }
+.ledger-amounts dd { margin: 0; text-align: end; font-size: 13px; }
+.ledger-cash-total { margin-top: 2px; padding-top: 7px; border-top: 1px solid var(--line); font-weight: 750; }
+.ledger-record-tools { display: grid; gap: 8px; }
+.ledger-history-row { display: grid; grid-template-columns: 36px minmax(0, 1fr); gap: 4px; align-items: center; }
+.ledger-history-row label { display: grid; min-height: 42px; place-items: center; cursor: pointer; }
 .ledger-history-row input { inline-size: 1rem; block-size: 1rem; }
 .ledger-history-row .expense-card { min-width: 0; }
 .ledger-review-fields { margin: 0 0 12px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 6px; min-inline-size: 0; }

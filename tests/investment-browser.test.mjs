@@ -173,7 +173,13 @@ async function saveImportConflict(page) {
 
 const auditInvestment = globalThis.MiniInvestment;
 
-test("collection ledger upgrades a V3 sale, verifies it, and round-trips the same sale and timeline", async t => {
+async function openCollectionLedger(page) {
+  await page.locator('#tabbar [data-route="profile"]').click();
+  await page.getByRole("button", { name: "收藏账单", exact: true }).click();
+  await expect(page.locator("#pageTitle")).toHaveText("收藏账单");
+}
+
+test("collection ledger defaults a V3 sale, lets it be verified, and round-trips the same sale", async t => {
   const sold = { id: "legacy-sold-example", name: "历史藏品", category: "其他", series: "旧档", status: "已卖出", quantity: 1, price: 520, paid: 520, soldPrice: 514, date: "2026-02-10" };
   const other = { ...sold, id: "legacy-buy-example", name: "普通收藏", status: "已入库", price: 9480, paid: 9480, soldPrice: null };
   const original = { version: 3, records: [sold, other], lifeRecords: [{ id: "manual-only", name: "餐费", category: "食", amount: 20, date: "2026-11-01" }] };
@@ -181,29 +187,46 @@ test("collection ledger upgrades a V3 sale, verifies it, and round-trips the sam
   const life = page => page.locator('#tabbar [data-route="life"]');
   await life(page).click();
   await page.locator('[data-life-category="收藏"]').click();
-  await expect(page.locator(".life-investment .big-money")).toHaveText("¥10,000");
-  await expect(page.locator("#ledgerHistory summary")).toContainText("-¥6");
-  await page.locator("#ledgerHistory summary").click();
+  await expect(page.locator(".life-investment .big-money")).toHaveText("¥10,006");
+  await expect(page.getByText("查看金额明细", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("历史到账已默认补录", { exact: true })).toHaveCount(0);
+  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await expect(page.getByRole("button", { name: /收藏账单/ })).toHaveCount(0);
+  await openCollectionLedger(page);
+  const net = page => page.locator(".ledger-statement-head strong");
+  await expect(net(page)).toHaveText("¥10,006");
+  await expect(page.locator(".ledger-amounts")).toContainText("收藏现金净流出");
+  await page.locator('[data-ledger-period="month"]').click();
+  await expect(net(page)).toHaveText("¥0");
+  await page.locator('[data-ledger-period="year"]').click();
+  await page.locator('[data-ledger-filter="history"]').click();
+  await expect(page.locator("#ledgerRows")).toContainText("按旧成交价及 2026 年默认补录");
   await page.locator("[data-ledger-review]").check();
   await page.locator("#ledgerHistoryBatch").click();
   const dialog = page.locator("dialog.inv-modal");
-  await dialog.locator('[name="amount-0"]').fill("514");
+  await expect(dialog.locator('[name="amount-0"]')).toHaveValue("514");
+  await expect(dialog.locator('[name="date-0"]')).toHaveValue("2026");
+  await dialog.locator('[name="date-0"]').fill("");
   await dialog.getByRole("button", { name: "确认保存" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.locator("#ledgerHistory summary")).toContainText("到账日期待核对");
+  await expect(net(page)).toHaveText("¥10,000");
+  await expect(page.locator("#ledgerRows")).toContainText("到账日期待补");
   await page.locator("[data-ledger-review]").check();
   await page.locator("#ledgerHistoryBatch").click();
   await expect(dialog.locator('[name="amount-0"]')).toHaveValue("514");
   await dialog.locator('[name="date-0"]').fill("2026-10-01");
   await dialog.getByRole("button", { name: "确认保存" }).click();
-  await expect(page.locator(".life-investment .big-money")).toHaveText("¥10,006");
-  const saleCard = page.locator("#lifeExpenseResults .expense-card").filter({ hasText: "售出到账" });
+  await expect(net(page)).toHaveText("¥10,006");
+  await page.locator('[data-ledger-filter="profit"]').click();
+  const saleCard = page.locator("#ledgerRows .expense-card").filter({ hasText: "售出到账" });
   await expect(saleCard).toContainText("亏损 ¥6");
   await saleCard.click();
   await expect(page.locator(".ledger-focused")).toContainText("售出到账");
   await expect(page.locator("#collectionTimeline")).toContainText("历史购入");
   await page.locator("#headerBack").click();
-  await expect(page.locator(".life-card-title")).toContainText("收藏净投入");
+  await expect(page.locator("#pageTitle")).toHaveText("收藏账单");
+  await expect(page.locator('[data-ledger-filter="profit"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('#tabbar [data-route="profile"]')).toHaveAttribute("aria-current", "page");
   const backup = await downloadBackup(page);
   const parsed = JSON.parse(backup);
   assert.equal(parsed.version, 6);
@@ -213,14 +236,25 @@ test("collection ledger upgrades a V3 sale, verifies it, and round-trips the sam
   assert.equal(archivedSale.actualAmountCents, 51400);
   assert.equal(archivedSale.actualDate, "2026-10-01");
   const copy = await pageFor(t, null, 390, false);
+  await beginImport(copy, original);
+  await expect(copy.locator("#importPage h2")).toHaveText("导入完成");
+  const report = copy.locator("#importLegacyReceipts");
+  await expect(report.locator("summary")).toHaveText("已补录 1 笔历史售出");
+  await report.locator("summary").click();
+  await expect(report.locator("dd")).toContainText("¥514");
+  await expect(report.locator("dd")).toContainText("2026 年到账");
   await importArchiveFile(copy, backup);
   await importArchiveFile(copy, backup);
-  await importArchiveFile(copy, original);
+  await beginImport(copy, original);
+  await expect(copy.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(report).toHaveCount(0);
   await life(copy).click();
   await copy.locator('[data-life-category="收藏"]').click();
   await expect(copy.locator(".life-investment .big-money")).toHaveText("¥10,006");
   await expect(copy.locator("#lifeExpenseResults .expense-card").filter({ hasText: "售出到账" })).toHaveCount(1);
-  await expect(copy.locator("#ledgerHistory")).toHaveCount(0);
+  await openCollectionLedger(copy);
+  await copy.locator('[data-ledger-filter="history"]').click();
+  await expect(copy.locator("[data-ledger-review]")).toHaveCount(0);
 });
 
 test("collection ledger reviews same-day payments before merging and preserves both when verified", async t => {
@@ -440,10 +474,12 @@ test("collection ledger round-trips the supplied V3 sample in an isolated browse
     life: source.lifeRecords.length,
   };
   const page = await pageFor(t, null, 390, false);
-  await importArchiveFile(page, buffer);
+  await beginImport(page, buffer);
+  await expect(page.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(page.locator("#importLegacyReceipts summary")).toHaveText(`已补录 ${expected.history} 笔历史售出`);
   const totals = page => page.evaluate(year => {
     const rows = allLifeExpenses();
-    const history = rows.filter(row => row.type === "historical-sale");
+    const history = rows.filter(row => row.defaultedReceipt);
     return { paid: collectionLedger.totals(rows).payment, paidInYear: collectionLedger.totals(rows, year).payment,
       history: history.length, historicalProfit: history.reduce((sum, row) => sum + row.profitCents, 0), life: state.lifeRecords.length };
   }, year);
@@ -451,15 +487,22 @@ test("collection ledger round-trips the supplied V3 sample in an isolated browse
   await page.locator('#tabbar [data-route="life"]').click();
   await page.locator('#lifeYearSelect').selectOption(year);
   await page.locator('[data-life-category="收藏"]').click();
-  await expect(page.locator(".life-investment .big-money")).toHaveText(asMoney(expected.paidInYear));
+  await expect(page.locator(".life-investment .big-money")).toHaveText(asMoney(expected.paidInYear - expected.historicalProfit));
   const sign = expected.historicalProfit < 0 ? "-" : expected.historicalProfit > 0 ? "+" : "";
-  await expect(page.locator("#ledgerHistory summary")).toContainText(sign + asMoney(expected.historicalProfit));
+  await expect(page.locator(".investment-split")).toContainText(sign + asMoney(expected.historicalProfit));
+  await openCollectionLedger(page);
+  await page.locator('[data-ledger-filter="history"]').click();
+  await expect(page.locator("[data-ledger-review]")).toHaveCount(expected.history);
   const backup = await downloadBackup(page);
   assert.equal(JSON.parse(backup).backups.length, Math.min(10, new Set(source.backups.map(entry => entry.payload)).size));
-  const copy = await pageFor(t, null, 390, false);
+  const copy = await pageFor(t, null, 390, false, { instant: "2027-01-02T04:00:00Z" });
+  await beginImport(copy, backup);
+  await expect(copy.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(copy.locator("#importLegacyReceipts")).toHaveCount(0);
   await importArchiveFile(copy, backup);
-  await importArchiveFile(copy, backup);
+  await importArchiveFile(copy, buffer);
   assert.deepEqual(await totals(copy), expected);
+  assert.equal(await copy.evaluate(() => collectionLedger.totals(allLifeExpenses(), "2027").profit), 0);
 });
 
 const auditPreorder = (id, price = 1000, paid = 100, date = "2026-12-01") => auditInvestment.prepareRecord({

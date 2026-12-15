@@ -178,6 +178,16 @@
     return { name, status, detail: changes.length ? changes.slice(0, 2).map(row => `${row.field} ${row.before} → ${row.after}`).join("；") : detail, changes };
   }
 
+  function addedLegacyReceipts(before, after) {
+    const beforeIds = new Set((before.saleTransactions || []).filter(MiniCollectionLedger.isDefaultReceipt).map(sale => sale.id));
+    return (after.saleTransactions || []).filter(sale => MiniCollectionLedger.isDefaultReceipt(sale) && !beforeIds.has(sale.id))
+      .map(sale => ({ recordId: after.id, saleId: sale.id, name: after.name, amountCents: sale.actualAmountCents, year: sale.actualDate }));
+  }
+
+  function mergeLegacyReceipts(previous = [], added = []) {
+    return [...new Map([...previous, ...added].map(row => [JSON.stringify([row.recordId, row.saleId]), row])).values()];
+  }
+
   function savingsRow(key, original, candidate, result, useLedger = false) {
     const status = !original ? "added" : !J.equal(J.month(original), J.month(result)) ? "updated"
       : J.equal(J.month(original), J.month(candidate)) ? "duplicate" : "retained";
@@ -964,13 +974,20 @@
       logs: Array.isArray(archive.operationLogs) || rawEvents.length > 0, images: Object.hasOwn(archive, "operationAssets"),
     };
     const importedHistory = MiniCollectionLedger.backupHistory(snapshot.importedCollectionBackups, archive.backups);
+    const migrated = MiniCollectionLedger.migrateSnapshot({ records: finalRecords, lifeRecords: life, savings, collectionCategories: categoryConfig,
+      ...(importedHistory.length ? { importedCollectionBackups: importedHistory } : {}) });
+    const legacyReceipts = migrated.records.flatMap((after, position) => {
+      const before = finalRecords[position];
+      return before === after || !recordIds.has(idOf(after)) || held.get(`collection:${idOf(after)}`)?.status === "pending"
+        ? [] : addedLegacyReceipts(before, after);
+    });
     return {
-      snapshot: MiniCollectionLedger.migrateSnapshot({ records: finalRecords, lifeRecords: life, savings, collectionCategories: categoryConfig,
-        ...(importedHistory.length ? { importedCollectionBackups: importedHistory } : {}) }),
+      snapshot: migrated,
       importedEvents, importedAssets, receipt: {
         id: previous?.id || crypto.randomUUID(), version: previous ? previous.version + 1 : 1, name: file.name, size: file.size,
         fingerprint: file.fingerprint, rawFingerprint: file.rawFingerprint, at: new Date().toISOString(), restoreEpoch: local.restoreEpoch || 0,
         rows, present, conflicts: [...new Set(held.values())], pendingAssets,
+        legacyReceipts: mergeLegacyReceipts(previous?.legacyReceipts, legacyReceipts),
         savingsDelta: D.currencyCents(savings.currentBalance) - D.currencyCents(snapshot.savings.currentBalance),
       },
     };
@@ -1286,6 +1303,11 @@
           snapshot.collectionCategories = D.ensureCategoryConfig(oldCategories, record.category).categories;
           [record] = D.canonicalizeRecordCategories([record], snapshot.collectionCategories);
           record = D.trackCollectionEdit(record, before);
+          const migrated = MiniCollectionLedger.migrateRecord(record);
+          if (migrated !== record) {
+            receipt.legacyReceipts = mergeLegacyReceipts(receipt.legacyReceipts, addedLegacyReceipts(record, migrated));
+            record = migrated;
+          }
           if (before?.category !== record.category || value.category !== record.category) {
             categoryDetails(receipt.rows.categories, oldCategories, snapshot.collectionCategories, [record.category, value.category]);
           }

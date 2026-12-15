@@ -36,6 +36,14 @@
 .import-link { border: 0; background: transparent; color: var(--red); text-align: left; font: inherit; padding: 0; overflow-wrap: anywhere; cursor: pointer; }
 .backup-import-links { display: grid; gap: 6px; margin: 8px 0 0; }
 .backup-import-links button { text-align: left; overflow-wrap: anywhere; }
+.backup-import-archive { color: var(--muted); font-size: 13px; }
+.backup-import-archive summary { padding: 8px 2px; cursor: pointer; }
+.backup-import-archive > div { display: grid; gap: 6px; }
+.import-legacy-receipts { margin: 8px 0 0; }
+.import-legacy-receipts div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
+.import-legacy-receipts dt { overflow-wrap: anywhere; }
+.import-legacy-receipts dd { margin: 0; text-align: end; font-variant-numeric: tabular-nums; }
+.import-legacy-receipts small { display: block; color: var(--muted); }
 .import-cover-preview {
   display: block;
   width: 54px;
