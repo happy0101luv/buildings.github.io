@@ -48,12 +48,50 @@ test('buyer refund logs follow the refund date and amount through correction and
     assert.deepEqual([log.type, log.title, log.businessDate, log.amountCents], ['sale', title, date, amountCents]);
   }
 });
+test('installment receipts log their own cash dates and buyer settlement posts no extra cash', () => {
+  const ledger = globalThis.MiniCollectionLedger;
+  const today = '2026-12-16';
+  const sale = I.beginPreorderSale(record({ paid: 500 }), { id: 'buyer', date: '2026-12-01', platform: '闲鱼', expectedAmount: 1000 }, today);
+  const first = ledger.setReceipt(sale, 'buyer', { amount: 800, date: '2026-12-02' }, { today });
+  const second = ledger.setReceipt(first, 'buyer', { amount: 200, date: '2026-12-03' }, { add: true, receiptId: 'tail', today });
+  const settled = I.finishPreorderSale(second, { saleId: 'buyer', date: '2026-12-04', useRecordedReceipt: true }, today);
+  const corrected = ledger.setReceipt(settled, 'buyer', { amount: 150, date: '2026-12-05' }, { receiptId: 'tail', today });
+  const withdrawn = ledger.setReceipt(second, 'buyer', {}, { clear: true, receiptId: 'tail', today });
+  const event = (before, after) => J.derive({ ...base(), records: [before] }, { ...base(), records: [after] })[0];
+  for (const [before, after, title, date, amountCents] of [
+    [sale, first, '登记售出到账', '2026-12-02', 80000],
+    [first, second, '登记售出到账', '2026-12-03', 20000],
+    [second, settled, '确认买家订单结清', '2026-12-04', null],
+    [settled, corrected, '更正实际入账', '2026-12-05', -5000],
+    [second, withdrawn, '撤回误记到账', '2026-12-03', -20000],
+  ]) {
+    const log = event(before, after);
+    assert.deepEqual([log.type, log.title, log.businessDate, log.amountCents], ['sale', title, date, amountCents]);
+  }
+  const stock = record({ status: '已入库', paid: 500 });
+  const ordinary = ledger.syncSale(I.updateSale(stock, { status: 'sold', soldPrice: 1000, soldDate: '2026-12-03' }, today), stock);
+  const actual = ledger.setReceipt(ordinary, ledger.salePaymentState(ordinary).sale.id, { amount: 900, date: '2026-12-05' }, { today });
+  assert.equal(event(stock, ordinary).amountCents, null);
+  const cash = event(ordinary, actual);
+  assert.deepEqual([cash.title, cash.businessDate, cash.amountCents], ['登记售出到账', '2026-12-05', 90000]);
+});
 test('monthly savings records exact delta and notes, and category-only changes are logged', () => {
   const a = base(), b = base(); a.savings.currentBalance = 1000; a.savings.months['2026-12'] = { salary: 5000, actual: 1000, confirmed: true };
   b.savings.currentBalance = 1200; b.savings.months['2026-12'] = { salary: 5000, actual: 1200, confirmed: true };
   assert.equal(J.derive(a, b)[0].amountCents, 20000);
   const c = structuredClone(b); c.savings.months['2026-12'].note = '奖金'; const edit = J.derive(b, c)[0]; assert.equal(edit.amountCents, null); assert.equal(edit.changes[0].field, '备注');
   const d = structuredClone(c); d.collectionCategories[0].hidden = true; const category = J.derive(c, d)[0]; assert.equal(category.module, 'categories');
+});
+test('monthly estimate excludes a manual expense already represented by its linked collection payment', () => {
+  const ledger = globalThis.MiniCollectionLedger;
+  const purchased = I.prepareRecord({ id: 'linked-cost', name: '付款', category: '其他', status: '已入库', price: 100, paid: 100, date: '2026-12-01' });
+  const payment = ledger.paymentRows(purchased)[0];
+  const before = { ...base(), records: [purchased], lifeRecords: [{ id: 'manual-copy', name: '关联副本', category: '收藏', date: '2026-12-01',
+    amount: 100, collectionPaymentRef: payment.id }] };
+  const after = structuredClone(before);
+  after.savings.months['2026-12'] = { salary: 500, actual: 300, confirmed: true };
+  const log = J.derive(before, after).find(event => event.module === 'savings');
+  assert.equal(log.after.预计储蓄, 400);
 });
 test('import, restore and clear group changes without cash replays, preserving individual snapshots', () => {
   const a = base(), b = base(); b.records = [record()]; b.lifeRecords = [{ id: 'l1', name: '午餐', amount: 30 }];

@@ -81,6 +81,7 @@
 .inv-event-row { width: 100%; border: 0; border-top: 1px solid #f1ede7; padding: 11px 0; background: transparent; display: grid; grid-template-columns: auto minmax(0,1fr); gap: 7px; align-items: start; text-align: left; cursor: pointer; }
 .inv-event-row > span:nth-child(2) { font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
 .inv-event-row > strong { grid-column: 2; font-size: 12px; justify-self: end; }
+.inv-event-row > strong small, .trend-detail-row > strong small { display: block; color: var(--muted); font-size: 10px; font-weight: 400; }
 .inv-event-type { border-radius: 4px; padding: 3px 5px; white-space: nowrap; font-size: 9px; line-height: 1.4; color: #fff; }
 .inv-event-type.purchase { background: #557da4; }
 .inv-event-type.balance { background: #5b8a70; }

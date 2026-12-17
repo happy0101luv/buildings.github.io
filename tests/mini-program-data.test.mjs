@@ -102,6 +102,7 @@ test("investment values are summarized from the combined row filters", () => {
   assert.deepEqual(summarizeCollectionRecords(records), {
     totalCount: 3,
     totalPaid: 800,
+    paidNet: 800,
     totalDue: 700,
     currentInvestment: 800,
     netInvestment: 800,

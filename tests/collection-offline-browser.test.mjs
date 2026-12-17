@@ -243,6 +243,24 @@ test("background updates leave the running page readable and only publish a comp
   await expect(page.locator(".archive-intro")).toBeVisible();
 });
 
+test("the running and cached releases stay newer than an older server response", async t => {
+  const originalVersion = appVersion;
+  const context = await browser.newContext();
+  t.after(async () => { appVersion = originalVersion; await context.close(); });
+  appVersion = "1.10.0";
+  const page = await context.newPage();
+  await page.goto(origin + appPath + "#/profile");
+  await waitForOfflineWorker(page);
+  appVersion = "1.9.9";
+  await page.locator("#refreshAppVersion").click();
+  await expect(page.locator("#appVersionStatus")).toHaveText("当前已运行较新的 v1.10.0");
+  await page.reload();
+  await expect(page.locator("#appVersionCard h3")).toHaveText("当前版本 v1.10.0");
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.locator("#appVersionCard h3")).toHaveText("当前版本 v1.10.0");
+});
+
 test("profile shows the running release and restarts only after its replacement is cached", async t => {
   t.after(() => { brokenDeployment = false; });
   const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });

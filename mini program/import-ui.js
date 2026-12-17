@@ -265,7 +265,7 @@
     }).join("");
     const title = rolledBack ? "导入结果待重新校验" : pending.length ? hasWrites ? "无冲突记录已导入" : "有待处理的冲突" : "导入完成";
     return `<section class="page import-page" id="importPage"><h2>${title}</h2><p>${e(result.name)}${pending.length ? ` · ${pending.length} 项待处理` : hasWrites ? "" : " · 本机数据无变化"}</p>
-      ${rolledBack ? '<div class="import-block"><p>本机已恢复历史版本。下方是之前的导入结果，可以重新选择原文件补回缺失记录。</p><button type="button" class="import-link" data-import-reselect>重新选择备份</button></div>' : ""}
+      ${rolledBack ? '<div class="import-block"><p>本机资料已整体变更。重新选择备份后，将按当前数据重新核对。</p><button type="button" class="import-link" data-import-reselect>重新选择备份</button></div>' : ""}
       ${legacyReceipts.length ? `<section class="import-block" id="importLegacyReceipts"><details>
         <summary>已补录 ${legacyReceipts.length} 笔历史售出</summary>
         <dl class="import-legacy-receipts">${legacyReceipts.slice(0, legacyLimit).map(row => `<div><dt>${e(row.name)}</dt><dd>¥${formatMoney(row.amountCents / 100)}<small>${e(row.year)} 年到账</small></dd></div>`).join("")}</dl>
@@ -303,12 +303,21 @@
     const field = view.fields.find(item => item.key === name);
     if (field && name === "month") return [field.label, field.incoming];
     if (field) return [field.label, field.local, field.incoming, field.value];
+    if (name === "confirm-same-sale" && view.saleMatch) {
+      const { key, local, incoming } = view.saleMatch;
+      return ["同一笔成交", key, local, incoming];
+    }
     const choice = view.sourceChoices?.find(item => `source-${item.field}` === name);
     if (choice) return [choice.label, choice.labels.map(label => choice.local[label]), choice.labels.map(label => choice.incoming[label])];
     const refundGroup = /^source-buyer-refund-(\d+)$/.exec(name);
     if (refundGroup) {
       const group = view.buyerRefundGroups[Number(refundGroup[1])];
       if (group) return ["买家退款", group.key, group.local, group.incoming];
+    }
+    const receiptGroup = /^source-receipt-(\d+)$/.exec(name);
+    if (receiptGroup) {
+      const group = view.receiptGroups[Number(receiptGroup[1])];
+      if (group) return ["售出到账", group.key, group.local, group.incoming];
     }
     if (name === "coverSource" && view.coverChoice) {
       const { label, local, incoming } = view.coverChoice;
@@ -406,7 +415,8 @@
     const label = { deposit: "定金", purchase: "购买付款", balance: "补款", refund: "商家退款" }[prep.type] || "付款";
     return `<tr><th scope="row">${e(label)}</th><td>${tag(item.local)}</td><td>${tag(item.incoming)}</td><td>${editing
       ? `<label class="import-check"><input type="checkbox" ${item.keep ? "checked" : ""} name="keep-${item.position}">保留</label>
-         ${item.reviewDuplicate ? "<small>可能与本机同日同金额付款重复。确认确有第二笔时再勾选。</small>" : ""}
+         ${item.knownDuplicate ? "<small>两个编号已核对为同一笔付款。请保留一份，原凭证会跟随这笔付款。</small>"
+           : item.reviewDuplicate ? "<small>可能与本机同日同金额付款重复。确认确有第二笔时再勾选。</small>" : ""}
          <input aria-label="付款日期" name="date-${item.position}" value="${e(prep.date)}"><input aria-label="付款金额" inputmode="decimal" name="amount-${item.position}" value="${e(prep.amount)}">
          ${prep.type === "balance" ? `<details><summary>应补和说明</summary><input aria-label="应补金额" inputmode="decimal" name="expected-${item.position}" value="${e(prep.expectedDueAmount)}">
            <input aria-label="补款说明" name="explanation-${item.position}" maxlength="800" value="${e(prep.explanation)}"></details>` : ""}
@@ -470,15 +480,51 @@
         const detail = display(label, row[label]);
         return detail ? `<div>${e(label)} ${e(detail)}</div>` : "";
       }).join("") || "未填写";
-    return `<tr><th scope="row">${e(choice.label)}</th><td>${values(choice.local)}</td><td>${values(choice.incoming)}</td>
-      <td>${editing ? `<select name="source-${e(choice.field)}" aria-label="${e(choice.label)}来源" ${choice.required ? 'required><option value="">选择来源</option>' : ">"}<option value="local">用本机</option><option value="incoming">用备份</option>${choice.allowBoth ? '<option value="both">确认分别退款，保留两份明细</option>' : ""}</select>`
+    const options = (choice.sources || ["local", "incoming"]).map(source =>
+      `<option value="${source}">${choice.sources ? "保留已到账记录" : source === "local" ? "用本机" : "用备份"}</option>`).join("");
+    return `<tr><th scope="row">${e(choice.label)}${choice.sources ? "<small>已到账的款项可在交易时间线退款或撤回误记。</small>" : ""}</th><td>${values(choice.local)}</td><td>${values(choice.incoming)}</td>
+      <td>${editing ? `<select name="source-${e(choice.field)}" aria-label="${e(choice.label)}来源" ${choice.required ? 'required><option value="">选择来源</option>' : ">"}${options}${choice.allowBoth ? '<option value="both">确认分别退款，保留两份明细</option>' : ""}</select>`
         : values(choice.local)}</td></tr>`;
   }
 
-  function buyerRefundComparison(groups, editing) {
-    return groups.map((group, i) => `<tr><th scope="row">${e(group.date)} · ¥${formatMoney(group.amountCents / 100)}</th>
-      <td>${group.local.length} 笔可能重复</td><td>${group.incoming.length} 笔可能重复</td>
-      <td>${editing ? `<select name="source-buyer-refund-${i}" aria-label="核对退款 ${e(group.date)}"><option value="">沿用上方选择</option><option value="local">保留本机这笔</option><option value="incoming">保留备份这笔</option><option value="both">确认是独立退款</option></select>` : "本机和备份的其他退款会保留"}</td></tr>`).join("");
+  function saleMatchComparison(match, editing) {
+    if (!match) return "";
+    const ledger = scope.MiniCollectionLedger;
+    const entry = item => `${e(item.date || "日期待补")} · ¥${formatMoney(item.amountCents / 100)}`;
+    const summary = sale => {
+      const receipts = ledger.activeReceipts(sale).map(item => `<div>到账 ${entry(item)}</div>`).join("");
+      const refunds = ledger.activeRefunds(sale).map(item => `<div>退款 ${entry(item)}</div>`).join("");
+      const buyer = sale.confirmedDate ? `买家已结清 ${e(sale.confirmedDate)}` : sale.buyerConfirmedDate ? `买家已收货 ${e(sale.buyerConfirmedDate)}` : "";
+      return `<div>${sale.platform ? `${e(sale.platform)} · ` : ""}${e(sale.dealDate)} · 成交 ¥${formatMoney(sale.dealAmountCents / 100)}</div>${buyer ? `<div>${buyer}</div>` : ""}${receipts}${refunds}`;
+    };
+    return `<tr><th scope="row">核对成交与到账</th><td>${summary(match.local)}</td><td>${summary(match.incoming)}</td>
+      <td>${editing ? '<label class="import-check"><input type="checkbox" name="confirm-same-sale" required>确认是同一笔成交，合并到账与退款</label>' : "待确认是否为同一笔成交"}</td></tr>`;
+  }
+
+  function buyerRefundComparison(groups, editing, saleMatch) {
+    const info = refund => `${e(refund.date)} · ¥${formatMoney(refund.amountCents / 100)}${refund.voided ? " · 已撤回" : refund.returned ? " · 已收回藏品" : ""}${refund.reference ? ` · ${e(refund.reference)}` : ""}`;
+    return groups.map((group, i) => {
+      const title = group.sameId ? "同编号退款有冲突" : group.sameReference ? "同凭证退款有冲突"
+        : group.changed ? "已核对的退款有更新" : `${e(group.date)} · ¥${formatMoney(group.amountCents / 100)}`;
+      const label = group.sameId ? "核对同编号退款" : group.sameReference ? "核对同凭证退款"
+        : group.changed ? "核对更正后的退款" : `核对退款 ${e(group.date)}`;
+      const required = group.changed || saleMatch;
+      return `<tr><th scope="row">${title}</th><td>${group.changed ? info(group.local) : `${group.local.length} 笔可能重复`}</td>
+        <td>${group.changed ? info(group.incoming) : `${group.incoming.length} 笔可能重复`}</td>
+        <td>${editing ? `<select name="source-buyer-refund-${i}" aria-label="${label}" ${required ? "required" : ""}>
+          <option value="">${required ? "选择核对结果" : "沿用上方选择"}</option><option value="local">保留本机这笔</option>
+          <option value="incoming">保留备份这笔</option>${group.changed ? "" : '<option value="both">确认是独立退款</option>'}</select>` : "本机和备份的其他退款会保留"}</td></tr>`;
+    }).join("");
+  }
+
+  function receiptComparison(groups, editing) {
+    const info = entry => `${e(entry.date || "日期待补")} · ¥${formatMoney(entry.amountCents / 100)}${entry.voided ? " · 已撤回" : ""}`;
+    return groups.map((group, i) => {
+      const label = group.sameId ? "核对同编号到账" : group.changed ? "核对更正后的到账" : `核对到账 ${group.date || "日期待补"} ${formatMoney(group.amountCents / 100)}`;
+      const title = group.sameId ? "同编号到账有冲突" : group.changed ? "已核对的到账有更新" : `售出到账 · ${info(group.local)}`;
+      return `<tr><th scope="row">${title}</th><td>${group.changed ? info(group.local) : "本机 1 笔"}</td><td>${group.changed ? info(group.incoming) : "备份 1 笔"}</td>
+        <td>${editing ? `<select name="source-receipt-${i}" aria-label="${e(label)}" required><option value="">选择核对结果</option><option value="local">同一笔，保留本机资料</option><option value="incoming">同一笔，保留备份资料</option>${group.changed ? "" : '<option value="both">两笔独立到账，全部保留</option>'}</select>` : "其他到账保留"}</td></tr>`;
+    }).join("");
   }
 
   function activeConflict() {
@@ -493,7 +539,7 @@
     const remaining = review.receipt.conflicts.filter(item => item.status === "pending");
     const resultButton = '<button type="button" data-import-return>返回导入结果</button>';
     if ((review.receipt.restoreEpoch || 0) < operationStore.restoreEpoch) {
-      return `<section class="page import-page" id="importPage"><h2>导入结果待重新校验</h2><p>本机已恢复历史版本，请重新选择原备份后继续处理。</p>
+      return `<section class="page import-page" id="importPage"><h2>导入结果待重新校验</h2><p>本机资料已整体变更，请重新选择原备份后继续处理。</p>
         <div class="import-actions"><button type="button" data-import-reselect>重新选择备份</button>${resultButton}</div></section>`;
     }
     const pending = activeConflict();
@@ -519,6 +565,7 @@
         <ul>${pending.flowVariants.map(item => `<li>${e(variantSummary(item, "savings"))}</li>`).join("")}</ul></details>` : ""}
       <form id="importConflictForm"><p class="import-error" role="alert">${e(reviewError || draft.error || "")}</p>
       ${draft.deletion ? `<p>备份删除时间 ${e(deletionTime || "未知")}</p>
+        ${draft.deletion.archive ? "<p>归档后仍可在收藏账单查看收付款。</p>" : ""}
         ${draft.deletion.exists ? "" : "<p>本机记录已删除。</p>"}
         <table class="import-table import-compare"><thead><tr><th scope="col">字段</th><th scope="col">本机记录</th><th scope="col">备份删除前</th></tr></thead><tbody>
           ${draft.deletion.fields.map(item => `<tr><th scope="row">${e(item.label)}</th><td>${cell(data.display(item.label, item.local))}</td><td>${cell(data.display(item.label, item.source))}</td></tr>`).join("")}
@@ -526,12 +573,14 @@
         ${draft.fields.map(item => `<tr><th scope="row">${e(item.label)}</th><td data-import-local-value="${item.key}">${cell(item.local)}</td><td>${cell(item.incoming)}</td><td>${editMode ? editCell(item, compareTargetMonth) : cell(item.value)}</td></tr>`).join("")}
         ${coverComparison(draft.coverChoice, editMode)}
         ${draft.sourceChoices?.map(item => sourceComparison(item, editMode)).join("") || ""}
-        ${buyerRefundComparison(draft.buyerRefundGroups, editMode)}
+        ${saleMatchComparison(draft.saleMatch, editMode)}
+        ${buyerRefundComparison(draft.buyerRefundGroups, editMode, draft.saleMatch)}
+        ${receiptComparison(draft.receiptGroups, editMode)}
         ${draft.payments.map(item => paymentEditor(item, editMode, finalPayments.get(item.id))).join("")}</tbody></table>
         ${editMode && pending.kind === "collection-legacy-overlap" ? '<label class="import-check"><input type="checkbox" name="confirm-distinct-legacy-payments">我已确认所选付款明细与历史已付汇总互不重复</label>' : ""}
         <p class="import-preview" data-import-preview aria-live="polite"></p>` : '<p>此项可以丢弃，原有记录会继续保留。也可以核对源文件后重新导入。</p>'}
       <div class="import-actions">
-        ${draft.deletion ? `<button type="button" class="import-primary" data-import-confirm-deletion>${draft.deletion.exists ? "确认删除本机记录" : "确认已删除"}</button>`
+        ${draft.deletion ? `<button type="button" class="import-primary" data-import-confirm-deletion>${draft.deletion.archive ? "归档并保留账单" : draft.deletion.exists ? "确认删除本机记录" : "确认已删除"}</button>`
           : editMode ? `<button type="button" data-import-confirm-draft hidden>已核对最新值</button><button type="submit" class="import-primary">${pending.kind === "deleted-record" ? "保存并恢复" : "保存并合并"}</button>` : draft.fields.length ? `<button type="button" class="import-primary" data-import-edit>${pending.kind === "deleted-record" ? "编辑后恢复" : "编辑后合并"}</button>
           <button type="button" data-import-apply ${draft.auto ? "" : "disabled"}>${pending.kind === "deleted-record" ? "恢复此记录" : "直接合并"}</button>` : ""}
         <button type="button" data-import-discard>${draft.deletion ? "保留本机记录" : pending.kind === "deleted-record" ? "保留删除状态" : "丢弃这条导入"}</button>${resultButton}
@@ -759,8 +808,11 @@
         }
         const paidLabel = (record) => `¥${formatMoney(scope.MiniInvestment.paidCents(record) / 100)}`;
         label.textContent = `${draft.local ? `本机累计实付 ${paidLabel(draft.local)} · ` : ""}合并后累计实付 ${paidLabel(next)}`;
-        if (item.kind === "collection-buyer-refund-overlap") {
-          label.textContent += ` · 合并后已退买家 ¥${formatMoney(scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.recordRows(next)).buyerRefund / 100)}`;
+        if (draft.saleMatch || item.kind === "collection-buyer-refund-overlap") {
+          const ledger = scope.MiniCollectionLedger;
+          const totals = ledger.totals(ledger.recordRows(next));
+          if (draft.saleMatch) label.textContent += ` · 合并后到账 ¥${formatMoney(totals.revenue / 100)}`;
+          label.textContent += ` · 合并后已退买家 ¥${formatMoney(totals.buyerRefund / 100)}`;
         }
       }
       else if (item.kind === "flow-correction" && draft.local) {

@@ -11,9 +11,10 @@
     const parsed = new Date(`${text}T12:00:00Z`);
     return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === text ? text : "";
   }
+  const businessTimeZone = "Asia/Shanghai";
   function today(value = new Date()) {
     if (typeof value === "string" && dateValue(value)) return value;
-    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(value instanceof Date ? value : new Date(value));
+    const parts = new Intl.DateTimeFormat("en-CA", { timeZone: businessTimeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(value instanceof Date ? value : new Date(value));
     const get = (key) => parts.find((part) => part.type === key)?.value;
     return `${get("year")}-${get("month")}-${get("day")}`;
   }
@@ -53,10 +54,13 @@
     if (record?.paid !== "" && record?.paid != null && Number.isFinite(Number(record.paid))) return cents(record.paid);
     return ["已入库", "已卖出"].includes(record?.status) ? totalCents(record) || 0 : 0;
   }
+  function purchaseDateOf(record) {
+    return dateValue(record.purchaseDate) || (!record.purchaseDateUnknown && !record.arrivalCompletedDate && !record.arrivalCompletedAt ? dateValue(record.date) : "");
+  }
   function legacyExpense(record) {
     const hasLedger = record.paymentLedgerVersion === 1 || Array.isArray(record.payments);
     const amount = hasLedger ? cents(record.legacyPaid) : paidCents(record);
-    const date = dateValue(record.purchaseDate) || (!record.purchaseDateUnknown && !record.arrivalCompletedDate && !record.arrivalCompletedAt ? dateValue(record.date) : "");
+    const date = purchaseDateOf(record);
     return { cents: amount, date };
   }
   function isPreorder(record) {
@@ -431,6 +435,7 @@
   }
   function updateSale(source, input, currentDate = today()) {
     const record = normalizeRecord(source);
+    if (record.archived && record.status !== "已卖出") throw new Error("请先恢复藏品，再登记出售");
     if (pendingPreorderSale(record) || latestPreorderSale(record)?.status === "confirmed" || record.preorderCancellation) {
       throw new Error("请在藏品详情处理这笔预定的出售记录");
     }
@@ -468,6 +473,7 @@
   }
   function beginPreorderSale(source, input, currentDate = today()) {
     const record = ensureLedger(source);
+    if (record.archived) throw new Error("请先恢复藏品，再登记售出");
     if (!isPreorder(record) || record.status === "已卖出" || record.preorderCancellation || pendingPreorderSale(record)) {
       throw new Error("该藏品当前无法登记提前售出");
     }
@@ -619,7 +625,7 @@
   function calendarEvents(records) {
     return records.flatMap((record) => {
       const events = [];
-      const purchaseDate = dateValue(record.purchaseDate) || (!record.arrivalCompletedAt && !record.arrivalCompletedDate ? dateValue(record.date) : "");
+      const purchaseDate = purchaseDateOf(record);
       const payments = paymentEntries(record);
       const verified = verifiedLegacyEvents(record);
       const initial = payments.filter((entry) => paymentEventType(entry) === "purchase" && entry.date === purchaseDate);
@@ -627,7 +633,8 @@
         const recorded = initial.length ? initial.reduce((sum, entry) => sum + cents(entry.amount), 0) : null;
         const remainder = legacyExpense(record).cents - (record.legacyPayment?.parts || []).reduce((sum, entry) => sum + entry.amountCents, 0);
         if (recorded != null || remainder > 0 || !record.legacyPayment?.parts?.length) {
-          events.push({ id: `purchase-${record.id}`, recordId: record.id, date: purchaseDate, eventType: "purchase", cents: recorded ?? (remainder > 0 ? null : 0), name: record.name, category: record.category });
+          events.push({ id: `purchase-${record.id}`, recordId: record.id, date: purchaseDate, eventType: "purchase", cents: recorded ?? (remainder > 0 ? null : 0),
+            ...(remainder > 0 ? { legacyPendingCents: remainder } : {}), name: record.name, category: record.category });
         }
       }
       for (const entry of payments) {
@@ -637,7 +644,7 @@
       events.push(...verified);
       if (![...payments, ...verified].some((entry) => entry.type === "balance") && dateValue(record.paymentCompletedDate)) events.push({ id: `legacy-balance-${record.id}`, recordId: record.id, date: record.paymentCompletedDate, eventType: "balance", cents: null, name: record.name, category: record.category, legacy: true });
       const plan = schedule(record, "payment");
-      if (stage(record) === "payment" && plan.date) events.push({ id: `due-${record.id}`, recordId: record.id, date: plan.date, eventType: "due", cents: dueCents(record), name: record.name, category: record.category });
+      if (!record.archived && stage(record) === "payment" && plan.date) events.push({ id: `due-${record.id}`, recordId: record.id, date: plan.date, eventType: "due", cents: dueCents(record), name: record.name, category: record.category });
       return events;
     }).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   }
@@ -657,9 +664,10 @@
     const events = monthEvents(records, month);
     return {
       paidCents: paidInPeriodCents(records, month),
+      legacyPendingCents: events.reduce((sum, entry) => sum + (entry.legacyPendingCents || 0), 0),
       dueCents: events.filter(entry => entry.eventType === "due").reduce((sum, entry) => sum + (entry.cents || 0), 0),
       hasRefund: events.some(entry => entry.eventType === "refund"),
-      unknownAmounts: events.filter(entry => entry.cents == null).length,
+      unknownAmounts: events.filter(entry => entry.cents == null && !entry.legacyPendingCents).length,
     };
   }
   function scheduleSummary(records, type, year) {
@@ -868,6 +876,6 @@
       return true;
     } catch { return false; }
   }
-  scope.MiniInvestment = { MAX_QUANTITY, PREORDER_CHANNELS, today, dateValue, shiftDate, shiftMonth, cents, moneyInput, totalCents, paidCents, netPaidCents, refundCents, refundableCents, canRecordPreorderRefund, pendingPreorderRefund, merchantDeliveryOpen, canCompleteArrival, legacyExpense, isPreorder, latestPreorderSale, pendingPreorderSale, settlementEntry, settlementDifferenceCents, orderSettlementDifferenceCents, dueCents, excessCents, costCents, explainedExcessCents, stage, schedule, quarterValue, normalizeRecord, ensureLedger, prepareRecord, canCorrectPurchasePrice, repairInitialPaymentDate, paymentCompletionDate, repairPaymentCompletionDate, paymentTimelineProblem, refundLedgerProblem, recordPayment, completeArrival, updateSale, beginPreorderSale, finishPreorderSale, correctPreorderSale, cancelPreorder, recordPreorderRefund, activePreorders, previewPreorders, activeSales, cashEvents, paidInPeriodCents, calendarEvents, monthEvents, monthSummary, scheduleSummary, mergeRecordDetails, calendarCells, validImportedRecord };
+  scope.MiniInvestment = { MAX_QUANTITY, PREORDER_CHANNELS, businessTimeZone, today, dateValue, shiftDate, shiftMonth, cents, moneyInput, totalCents, paidCents, netPaidCents, purchaseDateOf, refundCents, refundableCents, canRecordPreorderRefund, pendingPreorderRefund, merchantDeliveryOpen, canCompleteArrival, legacyExpense, isPreorder, latestPreorderSale, pendingPreorderSale, settlementEntry, settlementDifferenceCents, orderSettlementDifferenceCents, dueCents, excessCents, costCents, explainedExcessCents, stage, schedule, quarterValue, normalizeRecord, ensureLedger, prepareRecord, canCorrectPurchasePrice, repairInitialPaymentDate, paymentCompletionDate, repairPaymentCompletionDate, paymentTimelineProblem, refundLedgerProblem, recordPayment, completeArrival, updateSale, beginPreorderSale, finishPreorderSale, correctPreorderSale, cancelPreorder, recordPreorderRefund, activePreorders, previewPreorders, activeSales, cashEvents, paidInPeriodCents, calendarEvents, monthEvents, monthSummary, scheduleSummary, mergeRecordDetails, calendarCells, validImportedRecord };
   Object.assign(scope.MiniInvestment, { preorderBuyerConfirmationProblem, preorderSaleNeedsPaymentReview, correctPreorderRefund });
 })(typeof window === "undefined" ? globalThis : window);

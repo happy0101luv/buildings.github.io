@@ -356,6 +356,9 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .investment-split strong { display: block; margin-top: 5px; color: #fff; font-size: 16px; }
 .sold-investment-split { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 6px; }
 .collection-investment-split div + div { padding-left: 8px; }
+.pending-revenue-trigger { display: block; width: 100%; border: 0; padding: 0; color: inherit; background: transparent; font: inherit; text-align: start; }
+.pending-revenue-trigger:enabled { cursor: pointer; }
+.pending-revenue-trigger:focus-visible { outline: 1px solid #aaa5a0; outline-offset: 3px; border-radius: 2px; }
 .investment-split strong.profit, .annual-finance-meta dd.profit { color: #62bd82; }
 .investment-split strong.loss, .annual-finance-meta dd.loss { color: #ff4d51; }
 .investment-split strong.even, .annual-finance-meta dd.even { color: #b9b5af; }
@@ -856,6 +859,16 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .ledger-timeline-row b { margin-inline-start: auto; white-space: nowrap; }
 .ledger-timeline-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .ledger-focused { background: #eaf2ff; border-radius: 5px; }
+.ledger-vouchers { padding: 10px 0; border-block-start: 1px solid var(--line, #ded9d2); }
+.ledger-vouchers h4 { margin: 0 0 8px; }
+.ledger-voucher { padding: 8px; overflow-wrap: anywhere; }
+.ledger-voucher summary { cursor: pointer; min-height: 32px; }
+.ledger-voucher img { display: block; max-width: 100%; max-height: 170px; object-fit: contain; border-radius: 6px; }
+.wall-missing-covers { margin: 12px 0; padding: 12px; background: #fff; border: 1px solid #d9d4cc; border-radius: 10px; }
+.wall-missing-covers summary { cursor: pointer; font-weight: 700; }
+.wall-missing-covers ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.wall-missing-covers li { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; overflow-wrap: anywhere; }
+.wall-missing-covers button { flex: none; min-height: 44px; }
 .ledger-undated { font-size: 0.9rem; margin: 8px 0; }
 .inv-modal .ledger-check { display: flex; flex-direction: row; align-items: center; }
 .inv-modal .ledger-check input { width: auto; }

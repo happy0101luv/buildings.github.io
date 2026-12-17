@@ -12,7 +12,7 @@
   const collectionPlanTypes = { paymentPlan: "payment", arrivalPlan: "arrival" };
   const hasPreorder = record => globalScope.MiniInvestment.isPreorder(record);
   const collectionFieldGroups = {
-    name: ["name"], series: ["series"], category: ["category"], quantity: ["quantity"], note: ["note"],
+    name: ["name"], series: ["series"], category: ["category"], quantity: ["quantity"], note: ["note"], archived: ["archived"],
     imageUrl: ["imageUrl", "coverRemoved"], catalogCoverImage: ["catalogCoverImage"],
     purchaseDate: ["date", "purchaseDate", "purchaseDateUnknown"],
     status: ["status", "sale", "soldPrice", "soldDate", "wasPreorder"],
@@ -24,7 +24,7 @@
   };
   const collectionDetailFields = Object.keys(collectionFieldGroups);
   const collectionLogFields = {
-    name: ["名称"], series: ["厂牌与系列"], category: ["分类"], quantity: ["数量"], note: ["备注"],
+    name: ["名称"], series: ["厂牌与系列"], category: ["分类"], quantity: ["数量"], note: ["备注"], archived: ["已归档"],
     imageUrl: ["封面", "已移除封面"], catalogCoverImage: ["封面"], purchaseDate: ["购买日期"], arrival: ["实际到货日期"],
     paymentPlan: ["预计补款"], arrivalPlan: ["预计到货"], preorderPrice: ["总价", "总价待定"],
     preorderChannel: ["预定渠道"], preorderShop: ["预定店铺"],
@@ -36,7 +36,7 @@
   };
   const lifeDetailFields = Object.keys(lifeLogFields);
   const lifeFieldValue = (record, field) => globalScope.MiniOperation.life(record)[lifeLogFields[field]];
-  const recordFieldTime = (record, field) => record.fieldUpdatedAt?.[field] ?? record.updatedAt ?? record.createdAt ?? "";
+  const recordFieldTime = (record, field) => record.fieldUpdatedAt?.[field] ?? (field === "archived" ? "" : record.updatedAt ?? record.createdAt ?? "");
   const editTime = time => Date.parse(time) || 0;
 
   function collectionFieldValue(record, field) {
@@ -44,6 +44,7 @@
   }
 
   function collectionFieldChanged(first, second, field) {
+    if (field === "archived") return Boolean(first.archived) !== Boolean(second.archived);
     if (field === "preorderPrice") {
       return (hasPreorder(first) || hasPreorder(second))
         && globalScope.MiniInvestment.totalCents(first) !== globalScope.MiniInvestment.totalCents(second);
@@ -64,7 +65,7 @@
   function hasCollectionEditTimes(record) {
     return collectionDetailFields.every(field => Object.hasOwn(record?.fieldUpdatedAt || {}, field)
       || field === "preorderPrice" && record && !hasPreorder(record)
-      || ["preorderChannel", "preorderShop", "preorderSales", "preorderCancellation"].includes(field) && !Object.hasOwn(record || {}, field));
+      || ["archived", "preorderChannel", "preorderShop", "preorderSales", "preorderCancellation"].includes(field) && !Object.hasOwn(record || {}, field));
   }
 
   function trackCollectionEdit(record, previous) {
@@ -74,7 +75,7 @@
     for (const field of collectionDetailFields) {
       fields[field] = collectionFieldChanged(record, previous, field)
         ? time
-        : fields[field] ?? previous.createdAt ?? previous.updatedAt ?? "";
+        : fields[field] ?? (field === "archived" && Object.hasOwn(previous, "archived") ? previous.updatedAt || previous.createdAt : previous.createdAt || previous.updatedAt) ?? "";
     }
     if (globalScope.MiniInvestment.canCorrectPurchasePrice(previous)
       && globalScope.MiniInvestment.canCorrectPurchasePrice(record)
@@ -184,6 +185,8 @@
         } else if (Object.hasOwn(collectionPlanTypes, field)) {
           const plan = globalScope.MiniInvestment.schedule(record, collectionPlanTypes[field]);
           if (!entry || change.after === plan.label) fieldUpdatedAt[field] = entry?.occurredAt || createdAt;
+        } else if (field === "archived") {
+          if (entry && Boolean(change.after) === Boolean(record.archived)) fieldUpdatedAt[field] = entry.occurredAt;
         } else if (field === "imageUrl" || field === "catalogCoverImage" || collectionFieldGroups[field].length > 1) {
           fieldUpdatedAt[field] = entry?.occurredAt || createdAt;
         }
@@ -482,11 +485,13 @@
       const parsedQuantity = Math.floor(Number(record?.quantity || 1));
       const itemQuantity = Number.isFinite(parsedQuantity) && parsedQuantity > 0 ? parsedQuantity : 1;
       const paid = collectionPaidCents(record);
+      const paidNet = ledger ? ledger.totals(ledger.paymentRows(record)).paidNet : investment?.netPaidCents(record) ?? paid;
       const payment = ledger?.salePaymentState(record);
       const sales = ledger?.saleRows(record) || [];
       const postedSale = sales.find(row => row.type === "sale" && row.saleId === payment?.sale?.id);
       result.totalCount += itemQuantity;
       result.totalPaid += paid;
+      result.paidNet += paidNet;
       result.totalDue += collectionDueCents(record);
       result.pendingRevenueCents += payment?.remaining ?? 0;
       const pendingBuyer = payment?.buyer && !payment.buyer.buyerConfirmedDate;
@@ -503,7 +508,7 @@
         result.realizedProfit += totals.profit;
       }
       if (record?.status !== "已卖出" || !postedSale) {
-        result.currentInvestment += investment?.netPaidCents(record) ?? paid;
+        result.currentInvestment += paidNet;
       }
       if (collectionPreorderStage(record) === "payment") result.paymentPendingCount += 1;
       if (collectionPreorderStage(record) === "arrival") result.arrivalPendingCount += 1;
@@ -511,6 +516,7 @@
     }, {
       totalCount: 0,
       totalPaid: 0,
+      paidNet: 0,
       totalDue: 0,
       currentInvestment: 0,
       soldCount: 0,
@@ -524,8 +530,8 @@
       paymentPendingCount: 0,
       arrivalPendingCount: 0,
     });
-    summary.netInvestment = summary.currentInvestment - summary.realizedProfit;
-    for (const field of ["totalPaid", "totalDue", "soldCost", "soldRevenue", "realizedProfit", "currentInvestment", "netInvestment"]) summary[field] /= 100;
+    summary.netInvestment = summary.paidNet - summary.realizedProfit;
+    for (const field of ["totalPaid", "paidNet", "totalDue", "soldCost", "soldRevenue", "realizedProfit", "currentInvestment", "netInvestment"]) summary[field] /= 100;
     return summary;
   }
 
@@ -630,8 +636,9 @@
       };
     }
     const logs = (Array.isArray(raw.logs) ? raw.logs : []).filter((log) => log && typeof log === "object").map((log) => {
-      const balanceAfter = Number(log.balanceAfter ?? log.balance);
-      const balanceBefore = log.balanceBefore == null ? null : Number(log.balanceBefore);
+      const readBalance = value => value == null || String(value).trim() === "" ? null : Number(value);
+      const balanceAfter = readBalance(log.balanceAfter ?? log.balance);
+      const balanceBefore = readBalance(log.balanceBefore);
       return {
         id: String(log.id || `savings-${Date.now()}-${Math.random().toString(16).slice(2)}`),
         type: ["month", "edit", "manual"].includes(log.type) ? log.type : "month",
@@ -639,11 +646,11 @@
         title: String(log.title || "储蓄记录"),
         estimated: log.estimated == null || !Number.isFinite(Number(log.estimated)) ? null : Number(log.estimated),
         actual: log.actual == null || !Number.isFinite(Number(log.actual)) ? null : Number(log.actual),
-        balance: Number.isFinite(balanceAfter) ? balanceAfter : 0,
+        balance: Number.isFinite(balanceAfter) ? balanceAfter : null,
         balanceBefore: Number.isFinite(balanceBefore) ? balanceBefore : null,
-        balanceAfter: Number.isFinite(balanceAfter) ? balanceAfter : 0,
+        balanceAfter: Number.isFinite(balanceAfter) ? balanceAfter : null,
         note: String(log.note || "").trim().slice(0, 60),
-        createdAt: log.createdAt || new Date().toISOString(),
+        createdAt: typeof log.createdAt === "string" ? log.createdAt : "",
         ...(log.balanceSource === "backup" ? { balanceSource: "backup" } : {}),
       };
     });
@@ -668,7 +675,7 @@
         title: String(transaction.title || "储蓄变动"),
         amount,
         note: String(transaction.note || "").trim().slice(0, 60),
-        createdAt: transaction.createdAt || new Date().toISOString(),
+        createdAt: typeof transaction.createdAt === "string" ? transaction.createdAt : "",
         ...(typeof transaction.correctionFor === "string" && transaction.correctionFor ? { correctionFor: transaction.correctionFor } : {}),
         ...(Array.isArray(transaction.importSourceKeys)
           ? { importSourceKeys: [...new Set(transaction.importSourceKeys.filter(key => typeof key === "string" && /^(?:id|op):.+/.test(key)))] }
@@ -685,7 +692,7 @@
         title: "期初存款",
         amount: legacyCurrentBalance,
         note: "由原有当前存款自动迁移",
-        createdAt: logs[logs.length - 1]?.createdAt || new Date().toISOString(),
+        createdAt: "",
       });
     }
 

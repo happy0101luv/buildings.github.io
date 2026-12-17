@@ -13,6 +13,8 @@ const renderedCoverCacheName = "wanwu-mini-rendered-covers-v1";
 const shellRevisionParam = "wanwu-shell";
 const shellRevisionHeader = "x-wanwu-shell-revision";
 const shellIntegrityHeader = "x-wanwu-shell-integrity";
+const shellVersionHeader = "x-wanwu-shell-version";
+const shellVersionMeta = /<meta name="wanwu-app-version" content="([^"]+)"/i;
 const shellIntegrityMeta = /<meta\s+name="wanwu-shell-integrity"\s+content="sha256"\s*\/?>/i;
 const coverRetryParam = "wanwu-cover-retry";
 const maxCoverEntries = 600;
@@ -183,13 +185,22 @@ async function stageShell(force, expectedVersion, report) {
   await pruneAbandonedShellBuilds().catch(() => {});
   const build = Date.now() + "-" + crypto.randomUUID();
   const { response, html } = await readShellEntry(force);
-  const version = /<meta name="wanwu-app-version" content="([^"]+)"/i.exec(html)?.[1] || "";
+  const version = shellVersionMeta.exec(html)?.[1] || "";
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error("新版入口缺少有效版本号");
   if (expectedVersion && version !== expectedVersion) throw new Error("新版资源尚在发布，请稍后重试");
   report({ version });
   const revision = (await shellHash(html)).slice(0, 24);
   const integrityRequired = shellIntegrityMeta.test(html);
   const current = await currentShell();
+  const currentVersion = current && (current.entry.headers.get(shellVersionHeader) || shellVersionMeta.exec(await current.entry.clone().text())?.[1]);
+  if (currentVersion) {
+    const parts = version.split(".").map(Number);
+    const comparison = currentVersion.split(".").map(Number).reduce((result, part, index) => result || parts[index] - part, 0);
+    if (comparison < 0) {
+      if (expectedVersion) throw new Error(`当前离线版本 v${currentVersion} 更新，已保留本机资源`);
+      return currentVersion;
+    }
+  }
   const assets = new Map();
   // The app declares its scripts and styles directly in its HTML.
   const page = rewriteShellAssets(html, (url, hash) => {
@@ -249,6 +260,7 @@ async function stageShell(force, expectedVersion, report) {
     for (const header of ["content-encoding", "content-length", "etag"]) headers.delete(header);
     headers.set("content-type", "text/html; charset=utf-8");
     headers.set(shellRevisionHeader, revision);
+    headers.set(shellVersionHeader, version);
     headers.delete(shellIntegrityHeader);
     if (integrityRequired) headers.set(shellIntegrityHeader, "sha256");
     report({ stage: "activating" });

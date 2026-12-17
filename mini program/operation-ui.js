@@ -5,7 +5,7 @@
   let generation = 0;
   const persist = () => { try { sessionStorage.setItem('wanwu-operation-view-v1', JSON.stringify(ui)); } catch {} };
   const esc = value => escapeHtml(value ?? '');
-  const date = value => value ? new Date(value).toLocaleString('zh-CN', { hour12: false }) : '操作时间未知';
+  const date = MiniOperation.formatOperationDate;
   const money = value => value == null ? '' : `${value > 0 ? '+' : value < 0 ? '−' : ''}¥${(Math.abs(value) / 100).toFixed(2)}`;
   const moneyFields = new Set(['总价', '实际已付', '剩余待补', '挂价', '成交价', '支出金额', '工资收入', '实际储蓄', '预计储蓄', '当前存款', '付款金额']);
   const fieldValue = (value, field) => typeof value === 'number' && moneyFields.has(field) ? `¥${value.toFixed(2)}` : jsonValue(value);
@@ -15,7 +15,7 @@
   function row(event) {
     const snapshot = event.after || event.before || {};
     const summary = event.childCount ? event.changes.map(change => `${change.field} ${change.after}`).join(' · ') : ['create', 'delete'].includes(event.type) ? [snapshot.分类, snapshot.数量 && `${snapshot.数量} 件`, snapshot.支出日期 || snapshot.购买日期].filter(Boolean).join(' · ') : event.changes.filter(change => change.field !== '付款记录' && !['封面', '图片'].includes(change.field)).slice(0, 2).map(change => `${change.field}：${fieldValue(change.before, change.field)} → ${fieldValue(change.after, change.field)}`).join('；');
-    return `<button class="op-row" type="button" data-op-open="${esc(event.id)}"><span class="op-row-icon ${event.type === 'delete' || event.type === 'clear' ? 'op-danger' : ''}"><i data-lucide="${icon(event.type)}"></i></span><span class="op-row-main"><span class="op-row-title"><b>${esc(event.title)}</b>${event.amountCents != null ? `<strong class="${event.amountCents > 0 ? 'op-positive' : 'op-negative'}">${money(event.amountCents)}</strong>` : ''}</span><span class="op-row-name">${esc(event.entityName)}</span><span class="op-row-summary" title="${esc(summary)}">${esc(summary)}</span><span class="op-row-meta">${esc(MiniOperation.modules[event.module])} · ${event.occurredAt ? esc(new Date(event.occurredAt).toLocaleTimeString('zh-CN', { hour12: false })) : '时间未知'}${event.historical ? ' · 历史迁入' : event.parentId ? ' · 批量明细' : ''}</span></span><i class="op-chevron" data-lucide="chevron-right"></i></button>`;
+    return `<button class="op-row" type="button" data-op-open="${esc(event.id)}"><span class="op-row-icon ${event.type === 'delete' || event.type === 'clear' ? 'op-danger' : ''}"><i data-lucide="${icon(event.type)}"></i></span><span class="op-row-main"><span class="op-row-title"><b>${esc(event.title)}</b>${event.amountCents != null ? `<strong class="${event.amountCents > 0 ? 'op-positive' : 'op-negative'}">${money(event.amountCents)}</strong>` : ''}</span><span class="op-row-name">${esc(event.entityName)}</span><span class="op-row-summary" title="${esc(summary)}">${esc(summary)}</span><span class="op-row-meta">${esc(MiniOperation.modules[event.module])} · ${esc(MiniOperation.formatOperationClock(event.occurredAt))}${event.historical ? ' · 历史迁入' : event.parentId ? ' · 批量明细' : ''}</span></span><i class="op-chevron" data-lucide="chevron-right"></i></button>`;
   }
   function listView() {
     const filtered = ui.module || ui.type || ui.from || ui.to;
@@ -28,7 +28,8 @@
       const result = await operationStore.list(ui); if (token !== generation || state.route !== 'operation-logs') return;
       let previousDay = '';
       const rows = result.rows.map(event => {
-        const day = event.occurredAt ? new Date(event.occurredAt).toLocaleDateString('zh-CN') : '操作时间未知';
+        const loggedDay = MiniOperation.operationDay(event);
+        const day = loggedDay ? loggedDay.split('-').map(Number).join('/') : '操作时间未知';
         const heading = day !== previousDay ? `<h3 class="op-day">${esc(day)}</h3>` : ''; previousDay = day;
         return heading + row(event);
       }).join('');
@@ -64,7 +65,7 @@
   function filters() {
     document.querySelector('#operationFilterDialog')?.remove(); const dialog = document.createElement('dialog'); dialog.id = 'operationFilterDialog'; dialog.className = 'op-filter-dialog';
     const options = (values, selected) => '<option value="">全部</option>' + Object.entries(values).map(([value, title]) => `<option value="${value}" ${value === selected ? 'selected' : ''}>${esc(title)}</option>`).join('');
-    dialog.innerHTML = `<form id="operationFilterForm"><header><h2>筛选操作日志</h2><button type="button" data-op-close-filter aria-label="关闭筛选">×</button></header><label>所属模块<select name="module">${options(MiniOperation.modules, ui.module)}</select></label><label>操作类型<select name="type">${options(MiniOperation.types, ui.type)}</select></label><div class="op-filter-dates"><label>开始日期<input name="from" type="date" value="${esc(ui.from)}"></label><label>结束日期<input name="to" type="date" value="${esc(ui.to)}"></label></div><p class="op-hint">日期按操作时间筛选；历史操作时间未知时，使用可确认的业务日期。</p><p class="op-filter-error" role="alert"></p><footer><button type="button" data-op-clear-filter>清除筛选</button><button type="submit">应用筛选</button></footer></form>`;
+    dialog.innerHTML = `<form id="operationFilterForm"><header><h2>筛选操作日志</h2><button type="button" data-op-close-filter aria-label="关闭筛选">×</button></header><label>所属模块<select name="module">${options(MiniOperation.modules, ui.module)}</select></label><label>操作类型<select name="type">${options(MiniOperation.types, ui.type)}</select></label><div class="op-filter-dates"><label>开始日期<input name="from" type="date" value="${esc(ui.from)}"></label><label>结束日期<input name="to" type="date" value="${esc(ui.to)}"></label></div><p class="op-hint">按北京时间筛选操作日期。历史操作时间未知时，使用可确认的业务日期。</p><p class="op-filter-error" role="alert"></p><footer><button type="button" data-op-clear-filter>清除筛选</button><button type="submit">应用筛选</button></footer></form>`;
     shell.append(dialog); dialog.showModal();
     dialog.querySelector('[data-op-close-filter]').onclick = () => dialog.close();
     dialog.querySelector('[data-op-clear-filter]').onclick = () => { dialog.querySelector('form').reset(); for (const field of ['module', 'type', 'from', 'to']) dialog.querySelector(`[name=${field}]`).value = ''; };

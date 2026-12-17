@@ -14,8 +14,23 @@
   const types = { create: '新增', edit: '修改', delete: '删除', payment: '补款', arrival: '到货', sale: '售出', category: '分类变更', saving: '储蓄变更', import: '合并导入', restore: '恢复上版', clear: '清空数据' };
   const image = value => text(value).replace(/^\.\/assets\//, '../assets/').replace(/^\/assets\//, '../assets/');
   const knownTime = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : '';
+  const shanghaiTimeOptions = { timeZone: 'Asia/Shanghai', hourCycle: 'h23' };
+  const dayFormat = new Intl.DateTimeFormat('sv-SE', { ...shanghaiTimeOptions, year: 'numeric', month: '2-digit', day: '2-digit' });
+  const operationTime = new Intl.DateTimeFormat('zh-CN', { ...shanghaiTimeOptions, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const savingsTime = new Intl.DateTimeFormat('zh-CN', { ...shanghaiTimeOptions, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const fullOperationTime = new Intl.DateTimeFormat('zh-CN', { ...shanghaiTimeOptions, year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const formatTime = (value, formatter, unknown) => {
+    const timestamp = knownTime(value);
+    return timestamp ? formatter.format(new Date(timestamp)) : unknown;
+  };
+  const operationDay = event => {
+    const timestamp = knownTime(event.occurredAt);
+    return timestamp ? dayFormat.format(new Date(timestamp)) : scope.MiniCollectionLedger?.dateValue(event.businessDate) || I().dateValue(event.businessDate);
+  };
   function estimate(snapshot, key, salary) {
     if (salary == null) return null;
+    const ledger = scope.MiniCollectionLedger;
+    if (ledger) return (cents(salary) - ledger.totals(ledger.project(snapshot.records || [], snapshot.lifeRecords || []), key).lifeExpense) / 100;
     const manual = (snapshot.lifeRecords || []).filter(row => String(row.date || '').startsWith(key)).reduce((sum, row) => sum + cents(row.amount), 0);
     const records = snapshot.records || [];
     const legacy = records.map(I().legacyExpense).filter(entry => entry.date.startsWith(key)).reduce((sum, entry) => sum + entry.cents, 0);
@@ -66,6 +81,20 @@
       return { title, money: amount(previous) - amount(refund) || null, businessDate: refund.date, note: refund.reference || '' };
     }
   }
+  function saleReceiptChanges(before, after) {
+    const ledger = scope.MiniCollectionLedger;
+    if (!ledger) return [];
+    const entries = record => new Map(ledger.salesOf(record, { includePending: true }).flatMap(sale =>
+      ledger.activeReceipts(sale).map(receipt => [JSON.stringify([sale.id, receipt.id]), receipt])));
+    const prior = entries(before), next = entries(after);
+    return [...new Set([...prior.keys(), ...next.keys()])].flatMap(id => {
+      const previous = prior.get(id), receipt = next.get(id);
+      if (previous?.amountCents === receipt?.amountCents && previous?.date === receipt?.date && previous?.dateSource === receipt?.dateSource) return [];
+      const title = !receipt ? '撤回误记到账' : previous ? '更正实际入账' : '登记售出到账';
+      const delta = (receipt?.amountCents ?? 0) - (previous?.amountCents ?? 0);
+      return [{ title, businessDate: (receipt || previous).date, amountCents: previous && receipt && !delta ? null : delta }];
+    });
+  }
   function derive(before, after, meta = {}) {
     const at = meta.occurredAt || new Date().toISOString(); const actionId = meta.actionId || uuid(); const result = [];
     const emit = event => result.push({ version: 1, id: `op:${actionId}:${result.length}`, actionId, occurredAt: at, sortAt: at, actor: meta.actor || '本地镜像', source: meta.mode || 'manual', parentId: '', amountCents: null, businessDate: '', ...event });
@@ -83,6 +112,11 @@
         const buyerRefund = module === 'collection' && a && b && !meta.mode ? buyerRefundChange(a, b) : null;
         const currentSale = I().latestPreorderSale(b);
         const previousSale = I().latestPreorderSale(a);
+        const receipts = module === 'collection' && a && b && !meta.mode ? saleReceiptChanges(a, b) : [];
+        const stockReturn = a && !meta.mode && b?.saleTransactions?.find(sale => sale.returned && sale.stockReturnDate
+          && !a.saleTransactions?.some(prior => prior.id === sale.id && prior.stockReturnDate === sale.stockReturnDate));
+        const confirmingBuyer = currentSale?.status === 'confirmed' && previousSale?.status === 'pending' && previousSale.id === currentSale.id;
+        const tracksActualSale = b?.saleTransactions?.some(sale => !sale.closed && !sale.returned && !sale.voided);
         if (a && b && newPayments.length && !meta.correctPurchasePrice && meta.mode !== 'import' && meta.mode !== 'restore') {
           type = 'payment';
           title = newPayments.every(entry => entry.type === 'refund') ? (a.preorderCancellation ? '登记商家退款' : '取消预定并登记退款')
@@ -95,23 +129,31 @@
         } else if (buyerRefund) {
           type = 'sale';
           ({ title, money, businessDate, note } = buyerRefund);
+        } else if (receipts.length) {
+          for (const entry of receipts) {
+            emit({ module, type: 'sale', entityId, entityName: b.name || entityId, before: prev, after: current, changes: diff,
+              ...entry, title: confirmingBuyer ? '买家确认收货并入账' : entry.title });
+          }
+          continue;
+        } else if (stockReturn) {
+          type = 'sale'; title = '确认已收回藏品'; businessDate = stockReturn.stockReturnDate;
         } else if (a && b?.preorderCancellation && !a.preorderCancellation) {
           title = '取消商家预定'; businessDate = b.preorderCancellation.date; note = b.preorderCancellation.note;
         } else if (a && currentSale && (currentSale.status !== previousSale?.status || currentSale.id !== previousSale?.id)) {
           type = 'sale';
           if (currentSale.status === 'confirmed') {
-            title = '买家确认收货并入账'; money = cents(currentSale.actualAmount); businessDate = currentSale.confirmedDate;
+            title = '确认买家订单结清'; businessDate = currentSale.confirmedDate;
           } else if (currentSale.status === 'cancelled') {
             title = '取消售出'; businessDate = currentSale.cancelDate; note = currentSale.cancelNote;
           } else {
             title = '登记提前售出'; businessDate = currentSale.date;
           }
-        } else if (a && currentSale?.status === 'confirmed' && (currentSale.actualAmount !== previousSale.actualAmount
-          || currentSale.confirmedDate !== previousSale.confirmedDate || currentSale.actualDate !== previousSale.actualDate)) {
-          type = 'sale'; title = '更正实际入账'; businessDate = currentSale.actualDate || currentSale.confirmedDate;
-          money = cents(currentSale.actualAmount) - cents(previousSale.actualAmount) || null;
+        } else if (a && currentSale?.status === 'confirmed' && currentSale.confirmedDate !== previousSale?.confirmedDate) {
+          type = 'sale'; title = '更正买家收货日期'; businessDate = currentSale.confirmedDate;
+        } else if (a && currentSale?.status === 'pending' && currentSale.buyerConfirmedDate !== previousSale?.buyerConfirmedDate) {
+          type = 'sale'; title = '记录买家收货'; businessDate = currentSale.buyerConfirmedDate;
         } else if (a && b && b.arrivalCompletedDate && b.arrivalCompletedDate !== a.arrivalCompletedDate) { type = 'arrival'; title = '确认到货'; businessDate = b.arrivalCompletedDate; }
-        else if (a && b && a.status !== '已卖出' && b.status === '已卖出') { type = 'sale'; title = '登记售出'; money = cents(b.soldPrice); businessDate = b.soldDate || b.sale?.soldDate || businessDate; }
+        else if (a && b && a.status !== '已卖出' && b.status === '已卖出') { type = 'sale'; title = '登记售出'; money = tracksActualSale ? null : cents(b.soldPrice); businessDate = b.soldDate || b.sale?.soldDate || businessDate; }
         else if (a?.status === '已卖出' && b && b.status !== '已卖出') title = '撤销售出登记';
         else if (a?.status === '已卖出' && b?.status === '已卖出') title = '修改售出资料';
         else if (a && b && !equal(a.sale, b.sale) && diff.some(change => ['待卖状态', '挂价', '计划上架日期', '实际上架日期', '商品链接', '售卖备注'].includes(change.field))) title = !a.sale && b.sale ? '加入待卖' : !b.sale ? '取消待卖' : '修改待卖资料';
@@ -124,7 +166,7 @@
         emit({ ...(payment ? { id: `payment:${entityId}:${payment.id}` } : {}), module, type, title, entityId, entityName: b?.name || a?.name || entityId, before: prev, after: current, changes: diff, amountCents: money, businessDate, note });
         if (module === 'collection' && !a && b?.status === '已卖出' && !meta.mode) {
           const sale = { 成交价: b.soldPrice, 售出日期: b.soldDate || b.sale?.soldDate || '' };
-          emit({ module, type: 'sale', title: '补录售出', entityId, entityName: b.name, before: null, after: sale, changes: changes(null, sale), amountCents: cents(b.soldPrice), businessDate: sale.售出日期, note });
+          emit({ module, type: 'sale', title: '补录售出', entityId, entityName: b.name, before: null, after: sale, changes: changes(null, sale), amountCents: tracksActualSale ? null : cents(b.soldPrice), businessDate: sale.售出日期, note });
         }
       }
     }
@@ -270,6 +312,26 @@
       return { snapshot: clone(this.snapshot), migrated };
     }
     getState(id = 'current') { return new Promise((resolve, reject) => { const request = this.db.transaction('state').objectStore('state').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
+    readBackupHistory() {
+      return new Promise((resolve, reject) => {
+        const tx = this.db.transaction('state');
+        const entries = tx.objectStore('state');
+        const request = entries.get('current');
+        let current;
+        const backups = [];
+        request.onsuccess = () => {
+          current = request.result;
+          for (const [index, entry] of (current?.backups || []).entries()) {
+            const saved = entries.get(entry.id);
+            saved.onsuccess = () => {
+              if (saved.result?.snapshot) backups[index] = { ...entry, snapshot: saved.result.snapshot };
+            };
+          }
+        };
+        tx.oncomplete = () => current ? resolve({ current, backups: backups.filter(Boolean) }) : reject(Error('本机资料尚未就绪'));
+        tx.onabort = () => reject(Error('历史版本读取失败，请重试'));
+      });
+    }
     readImportSession(id, includeDeletions = false) {
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction(includeDeletions ? ['state', 'events'] : 'state');
@@ -354,7 +416,8 @@
                 throw error;
               }
               const lastSequence = request.result.lastSequence || 0;
-              restoreEpoch = (request.result.restoreEpoch || 0) + (snapshotChanged && meta.mode === 'restore' ? 1 : 0);
+              const replaceBusinessData = meta.mode === 'restore' || meta.mode === 'clear';
+              restoreEpoch = (request.result.restoreEpoch || 0) + (snapshotChanged && replaceBusinessData ? 1 : 0);
               prepared.events.forEach((event, index) => { event.sequence = lastSequence + index + 1; });
               const all = new Map([...incoming.map(event => ({ ...event, sequence: Number.isSafeInteger(event.sequence) ? event.sequence : 0 })), ...prepared.events].map(event => [event.id, event]));
               let remaining = all.size; const write = () => {
@@ -383,7 +446,7 @@
                   if (meta.importResult) {
                     const receipt = meta.importResult;
                     if ((receipt.restoreEpoch || 0) !== restoreEpoch) {
-                      failure = Object.assign(Error('本机已恢复历史版本，请重新选择原备份后继续处理'), { code: 'STALE_IMPORT' });
+                      failure = Object.assign(Error('本机资料已整体变更，请重新选择原备份后继续处理'), { code: 'STALE_IMPORT' });
                       tx.abort();
                       return;
                     }
@@ -484,22 +547,50 @@
     asset(id) { return new Promise(resolve => { const request = this.db.transaction('assets').objectStore('assets').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => resolve(null); }); }
     list(filter = {}) {
       const query = String(filter.query || '').trim().toLocaleLowerCase();
-      const includeBatchDetails = Boolean(query || filter.module || filter.type);
+      const includeBatchDetails = Boolean(query || filter.module || filter.type || filter.from || filter.to);
+      const limit = filter.limit || 30;
+      const matches = (row, day) => {
+        if (row.parentId && !includeBatchDetails || filter.module && row.module !== filter.module || filter.type && row.type !== filter.type) return false;
+        if ((filter.from || filter.to) && (!day || filter.from && day < filter.from || filter.to && day > filter.to)) return false;
+        return !query || `${row.title} ${row.entityName} ${row.note || ''} ${row.changes.map(describe).join(' ')}`.toLocaleLowerCase().includes(query);
+      };
       return new Promise((resolve, reject) => {
-        const rows = []; const request = this.db.transaction('events').objectStore('events').index('chronology').openCursor(null, 'prev');
-        request.onsuccess = () => {
-          const cursor = request.result; if (!cursor) return resolve({ rows, more: false }); const row = cursor.value;
-          const date = (row.occurredAt ? new Date(row.occurredAt).toLocaleDateString('sv-SE') : row.businessDate || '').slice(0, 10);
-          const search = `${row.title} ${row.entityName} ${row.note || ''} ${row.changes.map(describe).join(' ')}`.toLocaleLowerCase();
-          if ((!row.parentId || includeBatchDetails) && (!filter.module || row.module === filter.module) && (!filter.type || row.type === filter.type) && (!filter.from || date && date >= filter.from) && (!filter.to || date && date <= filter.to) && (!query || search.includes(query))) {
-            if (rows.length >= (filter.limit || 30)) return resolve({ rows, more: true }); rows.push(row);
-          }
-          cursor.continue();
+        const index = this.db.transaction('events').objectStore('events').index('chronology');
+        // In the existing index, all unknown timestamps share the empty time prefix and a numeric sequence.
+        const timeBoundary = ['', []];
+        const unknown = index.getAll(IDBKeyRange.bound([''], timeBoundary));
+        const readFailed = () => reject(Error('日志读取失败，请重试'));
+        unknown.onerror = readFailed;
+        unknown.onsuccess = () => {
+          const untimed = unknown.result.map(row => ({ row, day: operationDay(row) }))
+            .filter(({ row, day }) => matches(row, day))
+            .sort((a, b) => indexedDB.cmp([b.day, b.row.sequence, b.row.id], [a.day, a.row.sequence, a.row.id]));
+          const rows = [];
+          let position = 0;
+          const append = row => {
+            if (rows.length >= limit) { resolve({ rows, more: true }); return false; }
+            rows.push(row);
+            return true;
+          };
+          const timed = index.openCursor(IDBKeyRange.lowerBound(timeBoundary, true), 'prev');
+          timed.onerror = readFailed;
+          timed.onsuccess = () => {
+            const cursor = timed.result;
+            const day = cursor ? operationDay(cursor.value) : '';
+            while (position < untimed.length && (!cursor || untimed[position].day > day)) {
+              if (!append(untimed[position++].row)) return;
+            }
+            if (!cursor) return resolve({ rows, more: false });
+            if (matches(cursor.value, day) && !append(cursor.value)) return;
+            cursor.continue();
+          };
         };
-        request.onerror = () => reject(Error('日志读取失败，请重试'));
       });
     }
     children(parentId, limit = 30) { return new Promise((resolve, reject) => { const rows = []; const request = this.db.transaction('events').objectStore('events').index('parent').openCursor(IDBKeyRange.only(parentId)); request.onsuccess = () => { const cursor = request.result; if (!cursor || rows.length >= limit) return resolve({ rows, more: Boolean(cursor) }); rows.push(cursor.value); cursor.continue(); }; request.onerror = () => reject(request.error); }); }
   }
-  scope.MiniOperation = { MAX_NEW_EXPENSE_CENTS, Store, derive, legacy, changes, collection, life, month, stable, equal, modules, types, validateEvents, validateAsset, historyMatches };
+  scope.MiniOperation = { MAX_NEW_EXPENSE_CENTS, Store, derive, legacy, changes, collection, life, month, stable, equal, modules, types, validateEvents, validateAsset, historyMatches, operationDay, knownTime,
+    formatOperationClock: value => formatTime(value, operationTime, '时间未知'),
+    formatOperationDate: value => formatTime(value, fullOperationTime, '操作时间未知'),
+    formatSavingsTime: value => formatTime(value, savingsTime, '时间未知') };
 })(typeof window === 'undefined' ? globalThis : window);

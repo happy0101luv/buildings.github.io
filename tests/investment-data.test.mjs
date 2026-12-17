@@ -8,6 +8,30 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("matching sales requires review of identical receipts and refuses totals above the recorded order", () => {
+  const today = "2026-12-10";
+  const original = I.prepareRecord({ id: "double-deal", name: "重复建单", category: "其他", status: "已入库",
+    price: 500, paid: 500, date: "2026-11-01" }, null, today);
+  const sold = I.updateSale(original, { status: "sold", soldPrice: 1000, soldDate: "2026-11-20" }, today);
+  const side = (id, date) => {
+    const sale = { ...L.syncSale(sold, original).saleTransactions[0], id };
+    return L.setReceipt({ ...sold, saleTransactions: [sale] }, id, { amount: 800, date, partial: true }, { today });
+  };
+  const local = side("mobile", "2026-11-25");
+  const incoming = side("tablet", "2026-11-25");
+  const match = L.possibleSaleMatch(local, incoming);
+  assert.throws(() => L.mergeSales({ ...local }, local, incoming), { kind: "collection-sale-match" });
+  const [receipt] = L.receiptReview(local, incoming, match);
+  const options = { matchSale: match.key, receiptChoices: new Map([[receipt.key, "local"]]) };
+  const merged = L.mergeSales({ ...local }, local, incoming, options);
+  assert.ok(L.validRecord(merged));
+  assert.equal(L.salePaymentState(merged).received, 80000);
+  assert.equal(L.salePaymentState(L.mergeSales({ ...incoming }, incoming, merged)).received, 80000);
+  const changedDate = side("tablet", "2026-11-26");
+  assert.throws(() => L.mergeSales({ ...local }, local, changedDate, { matchSale: match.key }),
+    { kind: "collection-linked-sale-review" });
+});
+
 test("installment receipts preserve periods, buyer acknowledgement, edits and older backups", () => {
   const today = "2026-12-15";
   const base = I.prepareRecord({ id: "installments", name: "分次收款", category: "其他", status: "预定中", price: 100, paid: 100,
@@ -33,6 +57,52 @@ test("installment receipts preserve periods, buyer acknowledgement, edits and ol
   assert.equal(L.totals(L.recordRows(restored)).profit, 0);
 });
 
+test("migration recovers suppressed actual receipts without duplicating an automatic historical receipt", () => {
+  const today = "2026-12-17";
+  const stock = I.prepareRecord({ id: "suppressed-receipt", name: "旧版合并到账", category: "其他",
+    status: "已入库", price: 110, paid: 110, date: "2026-11-01" }, null, today);
+  const sold = L.syncSale(I.updateSale(stock, { status: "sold", soldPrice: 150, soldDate: "2026-12-01" }, today), stock);
+  const id = sold.saleTransactions[0].id;
+  const paid = L.setReceipt(sold, id, { amount: 145, date: "2026-12-02" }, { today });
+  const hidden = { ...paid.saleTransactions[0], voided: true };
+  const defaulted = { id: "legacy-sold:suppressed-receipt", source: "legacy_deal", dealAmountCents: 15000,
+    dealDate: "2026-12-01", actualAmountCents: 15000, actualDate: "2026", dateSource: "legacy_default" };
+  for (const record of [
+    { ...stock, saleTransactions: [hidden] },
+    { ...paid, saleTransactions: [hidden] },
+    { ...paid, saleTransactions: [hidden, defaulted] },
+  ]) {
+    const repaired = L.migrateRecord(record, today);
+    assert.equal(repaired.status, "已卖出");
+    assert.ok(L.validRecord(repaired));
+    assert.deepEqual(repaired.saleTransactions.map(sale => [sale.id, sale.voided]), [[id, false]]);
+    const totals = L.totals(L.recordRows(repaired), "2026");
+    assert.deepEqual([totals.revenue, totals.profit], [14500, 3500]);
+    assert.equal(L.migrateRecord(repaired, "2027-01-02"), repaired);
+  }
+});
+
+test("reviewing a corrected duplicate full refund keeps its physical return and releases cost once", () => {
+  const today = "2026-12-17";
+  const stock = I.prepareRecord({ id: "returned-refund-review", name: "退回藏品", category: "其他",
+    status: "已入库", price: 110, paid: 110, date: "2026-11-01" }, null, today);
+  const sold = L.syncSale(I.updateSale(stock, { status: "sold", soldPrice: 150, soldDate: "2026-12-01" }, today), stock);
+  const saleId = sold.saleTransactions[0].id;
+  const paid = L.setReceipt(sold, saleId, { amount: 150, date: "2026-12-02" }, { today });
+  const refund = id => L.recordBuyerRefund(paid, saleId, { id, amount: 150, date: "2026-12-04", returned: true }, today);
+  const local = refund("ours"), source = refund("theirs");
+  const [overlap] = L.buyerRefundReview(local, source);
+  const reviewed = L.mergeSales({ ...local }, local, source, { refundChoices: new Map([[overlap.key, "local"]]) });
+  const corrected = L.correctBuyerRefund(source, saleId, "theirs", { amount: 150, date: "2026-12-05" }, today);
+  const [change] = L.buyerRefundReview(reviewed, corrected);
+  const merged = L.mergeSales({ ...reviewed }, reviewed, corrected, { refundChoices: new Map([[change.key, "incoming"]]) });
+  const sale = L.salesOf(merged)[0];
+  assert.deepEqual([sale.closed, sale.returned, sale.closureRefundId], [true, true, "theirs"]);
+  assert.deepEqual(sale.refunds.map(row => [row.id, row.date, row.returned]), [["theirs", "2026-12-05", true]]);
+  assert.equal(L.totals(L.recordRows(merged), "2026").profit, 0);
+  assert.ok(L.validRecord(merged));
+});
+
 test("sale date validation preserves partial precision and prevents impossible refunds and stock returns", () => {
   const today = "2026-12-15";
   const base = I.prepareRecord({ id: "date-precision", name: "日期精度", category: "其他", status: "预定中",
@@ -55,6 +125,37 @@ test("sale date validation preserves partial precision and prevents impossible r
   resold = L.setReceipt(resold, L.salePaymentState(resold).sale.id, { amount: 650, date: today }, { today });
   const summary = globalThis.MiniProgramData.summarizeCollectionRecords([resold]);
   assert.deepEqual([summary.soldRevenue, summary.soldCost, summary.realizedProfit], [620, 500, 120]);
+});
+
+test("correcting an auto-complete installment reopens the expected balance, while explicit settlement stays closed", () => {
+  const today = "2026-12-16";
+  const base = I.prepareRecord({ id: "receipt-plan", name: "分期尾款", category: "其他", status: "已入库",
+    price: 100, paid: 100, date: "2026-10-01" }, null, today);
+  const record = L.syncSale(I.updateSale(base, { status: "sold", soldPrice: 1000, soldDate: "2026-11-20" }, today), base);
+  const id = L.salePaymentState(record).sale.id;
+  const first = L.setReceipt(record, id, { amount: 800, date: "2026-11-22", partial: true }, { today });
+  const completed = L.setReceipt(first, id, { amount: 200, date: "2026-12-05" }, { add: true, receiptId: "tail", today });
+  const correct = r => L.setReceipt(r, id, { amount: 150, date: "2026-12-05" }, { receiptId: "tail", today });
+  assert.equal(L.salePaymentState(completed).remaining, 0);
+  assert.equal(L.salePaymentState(correct(completed)).remaining, 5000);
+  const v137 = { ...completed, saleTransactions: completed.saleTransactions.map(({ receiptPlanFinal, ...sale }) => ({ ...sale, receiptPlanOpen: false })) };
+  assert.equal(L.salePaymentState(correct(v137)).remaining, 5000);
+  const closed = L.setReceipt(first, id, { amount: 200, date: "2026-12-05", final: true }, { add: true, receiptId: "tail", today });
+  assert.equal(L.salePaymentState(correct(closed)).remaining, 0);
+
+  const refundInput = { id: "complete-refund", amount: 1000, closeSale: true, returned: true };
+  assert.throws(() => L.recordBuyerRefund(completed, id, { ...refundInput, date: "2026-12-04" }, today), /最后一笔实际到账/);
+  const returned = L.recordBuyerRefund(completed, id, { ...refundInput, date: "2026-12-05" }, today);
+  assert.throws(() => L.correctBuyerRefund(returned, id, refundInput.id, { amount: 1000, date: "2026-12-04" }, today), /最后一笔实际到账/);
+  const invalidRefund = structuredClone(returned);
+  invalidRefund.saleTransactions[0].refunds[0].date = "2026-12-04";
+  assert.equal(L.validRecord(invalidRefund), false);
+  const resell = date => I.updateSale(returned, { status: "sold", soldPrice: 1200, soldDate: date }, today);
+  assert.throws(() => L.syncSale(resell("2026-12-04"), returned), /上一次实际收回日期/);
+  const resold = L.syncSale(resell("2026-12-05"), returned);
+  assert.equal(L.validRecord(resold), true);
+  resold.saleTransactions.at(-1).dealDate = "2026-12-04";
+  assert.equal(L.validRecord(resold), false);
 });
 
 test("collection totals follow receipts, pending balances and returned-sale losses in exact cents", () => {

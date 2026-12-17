@@ -34,28 +34,37 @@
     return image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" data-inv-cover />` : `<i data-lucide="package-open"></i>`;
   }
   const refundPending = I.pendingPreorderRefund;
-  const preorderTask = record => Boolean(I.stage(record) || I.pendingPreorderSale(record) || refundPending(record));
+  const preorderTask = record => refundPending(record) || !record.archived && Boolean(I.stage(record) || I.pendingPreorderSale(record));
   function preorderCards() {
     const scheduled = I.previewPreorders(state.records);
-    return [...scheduled, ...state.records.filter(record => !I.stage(record) && preorderTask(record))];
+    const scheduledIds = new Set(scheduled.map(record => record.id));
+    return [...scheduled, ...state.records.filter(record => !scheduledIds.has(record.id) && preorderTask(record))];
   }
   function preorderTaskTotal(records) {
-    const payments = records.filter(record => I.stage(record) === "payment").length;
-    const arrivals = records.filter(record => I.stage(record) === "arrival").length;
-    const buyers = records.filter(record => I.pendingPreorderSale(record)).length;
+    const active = records.filter(record => !record.archived);
+    const payments = active.filter(record => I.stage(record) === "payment").length;
+    const arrivals = active.filter(record => I.stage(record) === "arrival").length;
+    const tasks = { buyer: 0, receipt: 0, settlement: 0 };
+    for (const record of active) {
+      const { buyerTask } = collectionLedger.salePaymentState(record);
+      if (buyerTask) tasks[buyerTask] += 1;
+    }
     const refunds = records.filter(refundPending).length;
-    return { payments, arrivals, buyers, refunds, total: payments + arrivals + buyers + refunds };
+    const { buyer: buyers, receipt: awaitingReceipt, settlement: awaitingSettlement } = tasks;
+    return { payments, arrivals, buyers, awaitingReceipt, awaitingSettlement, refunds,
+      total: payments + arrivals + buyers + awaitingReceipt + awaitingSettlement + refunds };
   }
   function preorderTaskCounts(records) {
-    const { payments, arrivals, buyers, refunds } = preorderTaskTotal(records);
-    return [`${payments} 待补款`, `${arrivals} 待到货`, buyers && `${buyers} 待买家确认`, refunds && `${refunds} 待退款`].filter(Boolean).join(" · ");
+    const { payments, arrivals, buyers, awaitingReceipt, awaitingSettlement, refunds } = preorderTaskTotal(records);
+    return [`${payments} 待补款`, `${arrivals} 待到货`, buyers && `${buyers} 待买家确认`, awaitingReceipt && `${awaitingReceipt} 待到账`,
+      awaitingSettlement && `${awaitingSettlement} 待结清`, refunds && `${refunds} 待退款`].filter(Boolean).join(" · ");
   }
   function recordCard(record, kind = "preorder") {
     const isSale = kind === "sale";
-    const stage = I.stage(record);
+    const stage = record.archived ? "" : I.stage(record);
     const sale = record.sale || {};
     const payment = isSale ? null : collectionLedger.salePaymentState(record);
-    const buyer = payment?.buyer;
+    const buyer = record.archived ? null : payment?.buyer;
     const status = isSale ? labels[sale.status] || "待上架" : preorderStageLabel(record);
     const arrivalLabel = record.status === "已卖出" ? "商家待到货" : "已付清";
     const value = isSale ? sale.targetPrice == null ? "售价待填写" : amount(I.cents(sale.targetPrice))
@@ -66,24 +75,25 @@
       ["预计待到账", payment.remaining > 0 || payment.received == null ? payment.remaining : null],
     ].filter(([, cents]) => cents != null) : [];
     const canConfirmBuyer = buyer && !I.preorderBuyerConfirmationProblem(record);
-    const action = isSale ? "sale" : stage === "payment" ? "payment"
+    const action = isSale ? record.archived ? "" : "sale" : stage === "payment" ? "payment"
       : canConfirmBuyer ? payment.received != null && !buyer.buyerConfirmedDate ? "buyer-received" : "buyer-confirm"
         : refundPending(record) ? "refund" : stage === "arrival" ? "arrival" : "";
     const actionLabel = { sale: "管理待卖", payment: "登记补款", "buyer-received": "确认买家收货",
       "buyer-confirm": payment?.received != null ? "确认全部结清" : buyer?.buyerConfirmedDate ? "确认实际到账" : "确认买家收货",
       refund: "登记退款", arrival: "确认到货" };
     const preorderInfo = [
+      record.archived ? "已归档" : "",
       record.preorderChannel || "渠道待补充",
       record.preorderShop || "店铺待补充",
       record.preorderCancellation ? "预定已取消" : stage === "payment" ? "商家待补款" : "商家已结清",
     ].filter(Boolean).join(" · ");
-    const buyerStatus = buyer?.buyerConfirmedDate ? "买家已收货" : "待买家确认";
+    const buyerStatus = ({ buyer: "待买家确认", receipt: "待到账", settlement: "待结清" })[payment?.buyerTask];
     const primaryValue = buyer && stage !== "payment" ? "" : `<strong>${value}</strong>`;
     const noteValues = buyer ? `<div class="inv-note-values">${primaryValue}<span class="inv-buyer-status">${buyerStatus}</span>
       ${receiptDetails.map(([label, cents]) => `<span>${label}</span><strong class="inv-receipt-value">${fittedMoney(amount(cents))}</strong>`).join("")}</div>` : primaryValue;
     const description = [buyer ? buyerStatus : status, ...receiptDetails.map(([label, cents]) => `${label} ${amount(cents)}`), !buyer || stage === "payment" ? value : ""].filter(Boolean).join("，");
     return `<article class="inv-note ${isSale ? "sale-note" : stage === "arrival" ? "arrival-note" : "payment-note"}${buyer ? " inv-note-buyer" : ""}" data-inv-detail="${escapeHtml(record.id)}" data-detail-kind="${kind}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(record.name)} 详情，${escapeHtml(description)}">
-      <div class="inv-note-cover">${imageMarkup(record)}</div><div class="inv-note-main"><h3 title="${escapeHtml(record.name || "未命名藏品")}">${escapeHtml(record.name || "未命名藏品")}</h3>${isSale ? "" : `<p class="inv-preorder-meta" title="${escapeHtml(preorderInfo)}">${escapeHtml(preorderInfo)}</p>`}<div class="inv-note-bottom">${noteValues}${action ? `<button type="button" class="inv-small-button" data-inv-action="${action}" data-id="${escapeHtml(record.id)}">${actionLabel[action]}</button>` : ""}</div></div></article>`;
+      <div class="inv-note-cover">${imageMarkup(record)}</div><div class="inv-note-main"><h3 title="${escapeHtml(record.name || "未命名藏品")}">${escapeHtml(record.name || "未命名藏品")}</h3>${isSale ? record.archived ? '<p class="inv-preorder-meta">已归档</p>' : "" : `<p class="inv-preorder-meta" title="${escapeHtml(preorderInfo)}">${escapeHtml(preorderInfo)}</p>`}<div class="inv-note-bottom">${noteValues}${action ? `<button type="button" class="inv-small-button" data-inv-action="${action}" data-id="${escapeHtml(record.id)}">${actionLabel[action]}</button>` : ""}</div></div></article>`;
   }
   function recentPrompt() {
     const records = preorderCards();
@@ -100,8 +110,19 @@
     const search = view().monthlySearch.trim().toLocaleLowerCase();
     return state.records.filter((record) => (view().monthlyCategory === "全部分类" || sameCategory(record.category, view().monthlyCategory)) && (!search || `${record.name} ${record.series || ""} ${record.note || ""} ${(record.payments || []).map((entry) => entry.explanation || "").join(" ")}`.toLocaleLowerCase().includes(search)));
   }
+  function eventAmount(event) {
+    const known = event.cents == null ? "" : amount(event.cents);
+    if (event.legacyPendingCents) return known
+      ? `${known}<small>另有 ${amount(event.legacyPendingCents)} 付款日待核对</small>`
+      : `${amount(event.legacyPendingCents)}<small>付款日待核对</small>`;
+    return known || (event.eventType === "due" ? "金额待定" : "金额待补充");
+  }
+  function legacyPendingNote(summary, className) {
+    return summary.legacyPendingCents
+      ? `<p class="${className}">按购买日期暂记 ${amount(summary.legacyPendingCents)}，实际付款日期待核对。</p>` : "";
+  }
   function eventRow(event) {
-    return `<button class="inv-event-row" type="button" data-event-id="${escapeHtml(event.id)}" data-inv-detail="${escapeHtml(event.recordId)}" data-detail-kind="calendar"><span class="inv-event-type ${event.eventType}">${labels[event.eventType]}</span><span>${escapeHtml(event.name)}</span><strong>${event.cents == null ? event.eventType === "due" ? "金额待定" : "金额待补充" : amount(event.cents)}</strong></button>`;
+    return `<button class="inv-event-row" type="button" data-event-id="${escapeHtml(event.id)}" data-inv-detail="${escapeHtml(event.recordId)}" data-detail-kind="calendar"><span class="inv-event-type ${event.eventType}">${labels[event.eventType]}</span><span>${escapeHtml(event.name)}</span><strong>${eventAmount(event)}</strong></button>`;
   }
   function calendarMarkup(full) {
     const key = full ? "calendar" : "board";
@@ -114,7 +135,7 @@
     const monthOnly = map.get(month) || [];
     const undated = monthOnly.length ? `<div class="inv-day-heading"><b>已确认月份，日期待补</b><span>${monthOnly.length} 条</span></div><div class="inv-day-events">${monthOnly.map(eventRow).join("")}</div>` : "";
     const summary = I.monthSummary(state.records, month);
-    return `<div class="inv-calendar" data-calendar="${key}">${full ? `<header class="inv-day-heading"><b>${month.slice(0, 4)} 年 ${month.slice(5, 7)} 月</b><button type="button" class="text-action" data-inv-today>今天</button></header>` : `<div class="inv-month-controls"><button type="button" data-inv-month-step="-1" data-scope="board" aria-label="上个月">‹</button><label><input type="month" value="${month}" data-inv-month="board" aria-label="看板日历月份" /></label><button type="button" data-inv-month-step="1" data-scope="board" aria-label="下个月">›</button></div>`}<div class="inv-calendar-week">${["一", "二", "三", "四", "五", "六", "日"].map((day) => `<span>${day}</span>`).join("")}</div><div class="inv-calendar-grid">${I.calendarCells(month).map((date) => `<button type="button" class="inv-day${date === selected ? " selected" : ""}${date === I.today() ? " today" : ""}${date.startsWith(month) ? "" : " other-month"}" data-inv-date="${date}" data-scope="${key}" aria-label="${date}，${map.get(date)?.length || 0}条记录" aria-pressed="${date === selected}"><span>${Number(date.slice(-2))}</span><i>${[...new Set((map.get(date) || []).map((event) => event.eventType))].map((type) => `<b class="${type}"></b>`).join("")}</i></button>`).join("")}</div><div class="inv-calendar-legend"><span><i class="purchase"></i>购买</span><span><i class="balance"></i>已补款</span><span><i class="due"></i>待补款</span>${events.some(event => event.eventType === "refund" && event.date.startsWith(month)) ? '<span><i class="refund"></i>商家退款</span>' : ""}</div><div class="inv-day-heading"><b>${formatDate(selected)}</b><span>${selectedEvents.length} 条记录</span></div><div class="inv-day-events">${selectedEvents.length ? selectedEvents.slice(0, full ? view().monthlyDayLimit : 3).map(eventRow).join("") : empty("这一天没有投资记录")}</div>${full ? `${selectedEvents.length > view().monthlyDayLimit ? `<button type="button" class="inv-load-more" data-records-day-load>加载更多当天记录（${view().monthlyDayLimit}/${selectedEvents.length}）</button>` : ""}<button type="button" class="monthly-calendar-link" data-records-day-details>查看该日明细 ›</button>` : `${selectedEvents.length > 3 ? `<p class="inv-footnote">当天共 ${selectedEvents.length} 条，完整记录请点右上角更多</p>` : ""}${undated}<div class="inv-month-summary"><div>本月实付<strong>${fittedMoney(amount(summary.paidCents))}</strong></div><div>本月待补款<strong>${fittedMoney(amount(summary.dueCents))}</strong></div></div>${summary.unknownAmounts ? `<p class="inv-footnote">本月 ${summary.unknownAmounts} 条记录金额待核对，尚未计入金额汇总。</p>` : ""}`}</div>`;
+    return `<div class="inv-calendar" data-calendar="${key}">${full ? `<header class="inv-day-heading"><b>${month.slice(0, 4)} 年 ${month.slice(5, 7)} 月</b><button type="button" class="text-action" data-inv-today>今天</button></header>` : `<div class="inv-month-controls"><button type="button" data-inv-month-step="-1" data-scope="board" aria-label="上个月">‹</button><label><input type="month" value="${month}" data-inv-month="board" aria-label="看板日历月份" /></label><button type="button" data-inv-month-step="1" data-scope="board" aria-label="下个月">›</button></div>`}<div class="inv-calendar-week">${["一", "二", "三", "四", "五", "六", "日"].map((day) => `<span>${day}</span>`).join("")}</div><div class="inv-calendar-grid">${I.calendarCells(month).map((date) => `<button type="button" class="inv-day${date === selected ? " selected" : ""}${date === I.today() ? " today" : ""}${date.startsWith(month) ? "" : " other-month"}" data-inv-date="${date}" data-scope="${key}" aria-label="${date}，${map.get(date)?.length || 0}条记录" aria-pressed="${date === selected}"><span>${Number(date.slice(-2))}</span><i>${[...new Set((map.get(date) || []).map((event) => event.eventType))].map((type) => `<b class="${type}"></b>`).join("")}</i></button>`).join("")}</div><div class="inv-calendar-legend"><span><i class="purchase"></i>购买</span><span><i class="balance"></i>已补款</span><span><i class="due"></i>待补款</span>${events.some(event => event.eventType === "refund" && event.date.startsWith(month)) ? '<span><i class="refund"></i>商家退款</span>' : ""}</div><div class="inv-day-heading"><b>${formatDate(selected)}</b><span>${selectedEvents.length} 条记录</span></div><div class="inv-day-events">${selectedEvents.length ? selectedEvents.slice(0, full ? view().monthlyDayLimit : 3).map(eventRow).join("") : empty("这一天没有投资记录")}</div>${full ? `${selectedEvents.length > view().monthlyDayLimit ? `<button type="button" class="inv-load-more" data-records-day-load>加载更多当天记录（${view().monthlyDayLimit}/${selectedEvents.length}）</button>` : ""}<button type="button" class="monthly-calendar-link" data-records-day-details>查看该日明细 ›</button>${undated}` : `${selectedEvents.length > 3 ? `<p class="inv-footnote">当天共 ${selectedEvents.length} 条，完整记录请点右上角更多</p>` : ""}${undated}<div class="inv-month-summary"><div>本月实付<strong>${fittedMoney(amount(summary.paidCents))}</strong></div><div>本月待补款<strong>${fittedMoney(amount(summary.dueCents))}</strong></div></div>${legacyPendingNote(summary, "inv-footnote")}${summary.unknownAmounts ? `<p class="inv-footnote">本月 ${summary.unknownAmounts} 条记录金额待核对，尚未计入金额汇总。</p>` : ""}`}</div>`;
   }
   const sameCategory = (first, second) => MiniProgramData.categoryKey(first) === MiniProgramData.categoryKey(second);
   function categoryOptions(selected) {
@@ -163,11 +184,12 @@
       <div class="trend-totals${full ? " monthly-summary" : ""}"><div class="trend-total">${paidLabel}<strong>${fittedMoney(amount(selected.paidCents))}</strong></div><div class="trend-total">预计补款<strong>${fittedMoney(amount(selected.dueCents))}</strong></div></div>
       <div class="bars${signed ? " signed" : ""}" style="--zero-line:${baseline}px" role="group" aria-label="${year}年月度投入，点击月份切换">${months.map((item, index) => `<button type="button" class="bar-month ${index + 1 === selectedMonth ? "current" : ""}" ${full ? "data-monthly-chart-month" : "data-trend-month"}="${index + 1}" aria-pressed="${index + 1 === selectedMonth}" aria-label="${year}年${index + 1}月，${paidLabel}${amount(item.paidCents)}，预计补款${amount(item.dueCents)}"><span class="bar-columns" aria-hidden="true"><span class="bar-fill${item.paidCents < 0 ? " negative" : ""}" style="height:${height(item.paidCents)}px"></span><span class="bar-due" style="height:${height(item.dueCents)}px"></span></span><b>${String(index + 1).padStart(2, "0")}</b></button>`).join("")}</div>
       <div class="chart-legend"><span>${paidLabel}</span><span>预计补款</span></div>
+      ${legacyPendingNote(selected, `trend-unknown${full ? " monthly-unknown" : ""}`)}
       ${selected.unknownAmounts ? `<p class="trend-unknown${full ? " monthly-unknown" : ""}">本月 ${selected.unknownAmounts} 条记录金额待核对，未计入金额汇总。</p>` : ""}`;
   }
   function trendEventRow(event) {
     const titles = { purchase: "购买 / 预定", balance: "实际补款", due: "预计补款", refund: "商家退款" };
-    return `<button type="button" class="trend-detail-row" data-event-id="${escapeHtml(event.id)}" data-inv-detail="${escapeHtml(event.recordId)}" data-detail-kind="calendar"><span class="trend-detail-kind ${event.eventType}">${titles[event.eventType]}</span><span class="trend-detail-main"><b title="${escapeHtml(event.name)}">${escapeHtml(event.name)}</b><small>${formatDate(event.date)}${event.date.length === 7 ? " · 日期待补" : ""}</small></span><strong>${event.cents == null ? event.eventType === "due" ? "金额待定" : "金额待补充" : amount(event.cents)}</strong></button>`;
+    return `<button type="button" class="trend-detail-row" data-event-id="${escapeHtml(event.id)}" data-inv-detail="${escapeHtml(event.recordId)}" data-detail-kind="calendar"><span class="trend-detail-kind ${event.eventType}">${titles[event.eventType]}</span><span class="trend-detail-main"><b title="${escapeHtml(event.name)}">${escapeHtml(event.name)}</b><small>${formatDate(event.date)}${event.date.length === 7 ? " · 日期待补" : ""}</small></span><strong>${eventAmount(event)}</strong></button>`;
   }
   function recordsQuery(extra = {}) { return { search: view().monthlySearch, category: view().monthlyCategory, eventType: view().monthlyType, ...extra }; }
   function recordsParams(source = view()) {
@@ -265,16 +287,20 @@
     const isSale = kind === "sale";
     const filter = isSale ? view().saleFilter : view().preorderFilter;
     const search = view().noteSearch.trim().toLocaleLowerCase();
+    const activeSaleFilter = isSale && ["active", "planned", "listed"].includes(filter);
+    const activeSales = activeSaleFilter ? new Set(I.activeSales(state.records).map(record => record.id)) : null;
     let records = state.records.filter(record => isSale ? record.sale : I.isPreorder(record));
     records = records.filter((record) => {
-      const stage = I.stage(record);
-      const matches = isSale ? filter === "all" || (filter === "active" ? !record.preorderCancellation && !I.pendingPreorderSale(record) && record.status !== "已卖出" && ["planned", "listed"].includes(record.sale?.status) : record.sale?.status === filter)
+      const stage = record.archived ? "" : I.stage(record);
+      const matches = isSale ? filter === "all" || (activeSaleFilter ? activeSales.has(record.id) && (filter === "active" || record.sale?.status === filter) : record.sale?.status === filter)
         : filter === "active" ? preorderTask(record) : filter === "completed" ? !preorderTask(record) && !record.preorderCancellation
-          : filter === "cancelled" ? Boolean(record.preorderCancellation) : filter === "buyer" ? Boolean(I.pendingPreorderSale(record)) : stage === filter;
+          : filter === "cancelled" ? Boolean(record.preorderCancellation)
+            : filter === "refund" ? refundPending(record)
+              : ["buyer", "receipt", "settlement"].includes(filter) ? !record.archived && collectionLedger.salePaymentState(record).buyerTask === filter : stage === filter;
       return matches && (view().noteCategory === "全部分类" || sameCategory(record.category, view().noteCategory)) && (!search || `${record.name} ${record.series || ""} ${record.sale?.note || ""}`.toLocaleLowerCase().includes(search));
     }).sort((a, b) => (isSale ? a.sale?.plannedDate || a.sale?.listedDate || "9999" : I.schedule(a).sort).localeCompare(isSale ? b.sale?.plannedDate || b.sale?.listedDate || "9999" : I.schedule(b).sort));
     const emptyMessage = !isSale && filter === "active" && !search && view().noteCategory === "全部分类" ? "预定待办已全部处理。" : "没有符合条件的记录，可重置筛选查看";
-    const options = isSale ? [["active", "全部待卖"], ["planned", "待上架"], ["listed", "已上架"], ["paused", "暂停出售"], ["sold", "已售出"], ["all", "全部记录"]] : [["active", "全部待办"], ["payment", "待补款"], ["arrival", "待到货"], ["buyer", "待买家确认"], ["completed", "已完成"], ["cancelled", "预定已取消"]];
+    const options = isSale ? [["active", "全部待卖"], ["planned", "待上架"], ["listed", "已上架"], ["paused", "暂停出售"], ["sold", "已售出"], ["all", "全部记录"]] : [["active", "全部待办"], ["payment", "待补款"], ["arrival", "待到货"], ["buyer", "待买家确认"], ["receipt", "待到账"], ["settlement", "待结清"], ["refund", "待退款"], ["completed", "已完成"], ["cancelled", "预定已取消"]];
     return `<section class="page inv-page inv-secondary"><div class="inv-intro"><p class="eyebrow">${isSale ? "RESALE NOTES" : "PREORDER NOTES"}</p><h2>${isSale ? "闲鱼待卖" : "预定待办"} <small>${records.length} 项</small></h2><p>${isSale ? "为准备出手的藏品记好价格与进度。" : "补款和到货，每一项都有着落。"}</p></div>${isSale ? `<button class="inv-outline-button" type="button" data-inv-add-sale>＋ 添加待卖藏品</button>` : ""}<form class="inv-filter-form" data-inv-filter="${kind}"><label class="search-box"><i data-lucide="search"></i><input name="search" value="${escapeHtml(view().noteSearch)}" placeholder="搜索名称、系列" aria-label="搜索${isSale ? "闲鱼待卖" : "预定待办"}" /></label><div class="inv-filter-row"><select name="status" aria-label="便签状态">${options.map(([value, title]) => `<option value="${value}" ${filter === value ? "selected" : ""}>${title}</option>`).join("")}</select><select name="category" aria-label="便签分类">${categoryOptions(view().noteCategory)}</select><button class="inv-small-button" type="submit">筛选</button><button type="button" data-inv-reset="notes">重置</button></div></form><div class="inv-notes-list">${records.length ? records.slice(0, view().noteLimit).map((record) => recordCard(record, kind)).join("") : empty(emptyMessage)}</div>${records.length > view().noteLimit ? `<button type="button" class="inv-load-more" data-inv-load="notes">加载更多（已显示${view().noteLimit}/${records.length}）</button>` : ""}</section>`;
   }
   function preorderLifecycleMarkup(record) {
@@ -287,7 +313,7 @@
       ${refund ? `<div><dt>累计退款</dt><dd>${amount(refund)}</dd></div><div><dt>实际支出</dt><dd>${amount(I.netPaidCents(record))}</dd></div>` : ""}</dl>
       ${cancellation.note ? `<p class="inv-detail-note">${escapeHtml(cancellation.note)}</p>` : ""}
       ${I.pendingPreorderSale(record) ? '<p class="inv-footnote">商家预定已取消 · 买家订单待处理</p>' : ""}</section>` : ""}
-      ${sales.slice().reverse().map(sale => `<section class="inv-panel"><h3>${{ pending: sale.buyerConfirmedDate ? sale.actualAmount == null ? "买家已收货 · 待到账" : "买家已收货 · 已登记到账" : sale.actualAmount != null ? "已收款 · 待买家确认" : "待买家确认", confirmed: "已卖出 · 已入账", cancelled: "售出已取消" }[sale.status]}</h3>
+      ${sales.slice().reverse().map(sale => `<section class="inv-panel"><h3>${{ pending: preorderStageLabel(record), confirmed: "已卖出 · 已入账", cancelled: "售出已取消" }[sale.status]}</h3>
       <dl class="inv-facts"><div><dt>售出平台</dt><dd>${escapeHtml(sale.platform)}</dd></div><div><dt>成交日期</dt><dd>${formatDate(sale.date)}</dd></div>
       <div><dt>原预计入账</dt><dd>${amount(I.cents(sale.expectedAmount))}</dd></div>
       ${sale.status === "pending" && sale.buyerConfirmedDate ? `<div><dt>买家确认日期</dt><dd>${formatDate(sale.buyerConfirmedDate)}</dd></div>` : ""}
@@ -306,6 +332,7 @@
       ["预计补款", I.schedule(record, "payment").label], ["预计到货", I.schedule(record, "arrival").label], ["实际到货", record.arrivalCompletedDate ? formatDate(record.arrivalCompletedDate) : "未记录"], ["数量", `${quantity(record)} 件`],
     ];
     const difference = I.orderSettlementDifferenceCents(record);
+    if (record.archived) facts.unshift(["归档状态", "已归档"]);
     if (I.isPreorder(record)) facts.unshift(["预定渠道", escapeHtml(record.preorderChannel || "待补充")], ["预定店铺", escapeHtml(record.preorderShop || "待补充")]);
     if (difference != null) facts.push(["整单结算差额", signedMoney(difference / 100)]);
     else if (I.excessCents(record) > 0) facts.push(["超出原总价", amount(I.excessCents(record))]);
@@ -313,7 +340,7 @@
     const buyer = I.pendingPreorderSale(record);
     const buyerIssue = buyer ? I.preorderBuyerConfirmationProblem(record) : "";
     const hasNewSale = I.latestPreorderSale(record)?.status === "confirmed";
-    const canPresell = I.isPreorder(record) && !record.arrivalCompletedDate && !record.arrivalCompletedAt
+    const canPresell = !record.archived && I.isPreorder(record) && !record.arrivalCompletedDate && !record.arrivalCompletedAt
       && !record.preorderCancellation && !buyer && record.status !== "已卖出";
     const action = (key, title, disabled = "") => `<button type="button" class="inv-primary-button" data-inv-action="${key}" data-id="${escapeHtml(record.id)}" ${disabled ? 'disabled aria-describedby="preorderBuyerIssue"' : ""}>${title}</button>`;
     const canRecordArrival = I.canCompleteArrival(record);
@@ -327,7 +354,7 @@
       canRecordArrival ? action("arrival", buyer || hasNewSale ? "确认商家到货" : "确认到货") : "",
       canPresell ? action("presell", "登记售出") : "",
       canPresell && sale ? action("sale", "管理待卖") : "",
-      !canPresell && !buyer && !hasNewSale && !record.preorderCancellation ? action("sale", saleLabel) : "",
+      !canPresell && !buyer && !hasNewSale && !record.preorderCancellation && (!record.archived || record.status === "已卖出") ? action("sale", saleLabel) : "",
       I.merchantDeliveryOpen(record) ? action("preorder-cancel", "取消预定") : "",
       I.canRecordPreorderRefund(record) ? action("refund", I.refundCents(record) > 0 ? "继续登记退款" : "登记退款") : "",
     ].join("");
@@ -624,6 +651,10 @@
     }
     enterRecords({ monthlyMonth: origin === "board" ? view().boardMonth : date.slice(0, 7), monthlyMode: "calendar", monthlyDate: date, monthlyScope: "month", monthlyRangeDate: "", monthlySearch: "", monthlyCategory: "全部分类", monthlyType: "all", monthlyLimit: 20, monthlyDayLimit: 20, monthlyScroll: { list: 0, calendar: 0 }, scheduleType, scheduleLimit: 20 }, origin === "dashboard" ? scheduleType : "");
   }
+  function openNotes(kind) {
+    Object.assign(view(), { noteLimit: 20, noteSearch: "", noteCategory: "全部分类", preorderFilter: "active", saleFilter: "active" });
+    navigate(kind === "sale" ? "sale-notes" : "preorder-notes");
+  }
   function bind() {
     content.querySelector("[data-monthly-month]")?.addEventListener("change", (event) => setRecordsMonth(event.target.value));
     content.querySelectorAll("[data-monthly-step]").forEach((button) => button.addEventListener("click", () => setRecordsMonth(I.shiftMonth(view().monthlyMonth, Number(button.dataset.monthlyStep)))));
@@ -650,7 +681,7 @@
     content.querySelectorAll("[data-inv-more]").forEach((button) => button.addEventListener("click", () => {
       const action = button.dataset.invMore;
       if (action.startsWith("calendar-")) openCalendar(action === "calendar-dashboard" ? "dashboard" : "board");
-      else { view().noteLimit = 20; view().noteSearch = ""; view().noteCategory = "全部分类"; view().preorderFilter = "active"; view().saleFilter = "active"; navigate(action === "sale" ? "sale-notes" : "preorder-notes"); }
+      else openNotes(action);
     }));
     function setMonth(key, month, date = `${month}-01`) { if (!I.dateValue(`${month}-01`)) return; if (key === "calendar") return setRecordsMonth(month, { date, keepScroll: true }); view().boardMonth = month; view().boardDate = date; refresh(); }
     content.querySelectorAll("[data-inv-month-step]").forEach((button) => button.addEventListener("click", () => setMonth(button.dataset.scope, I.shiftMonth(view()[`${button.dataset.scope}Month`], Number(button.dataset.invMonthStep)))));
@@ -668,7 +699,8 @@
     content.querySelectorAll("[data-inv-reset]").forEach((button) => button.addEventListener("click", () => { Object.assign(view(), { noteSearch: "", noteCategory: "全部分类", preorderFilter: "active", saleFilter: "active", noteLimit: 20 }); refresh(false); }));
     content.querySelectorAll("[data-inv-load]").forEach((button) => button.addEventListener("click", () => { view()[button.dataset.invLoad === "notes" ? "noteLimit" : "scheduleLimit"] += 20; if (button.dataset.invLoad === "notes") refresh(); else refreshRecords(true); }));
     content.querySelector("[data-inv-add-sale]")?.addEventListener("click", () => {
-      const records = state.records.filter((record) => record.status !== "已卖出" && !["planned", "listed"].includes(record.sale?.status));
+      const records = state.records.filter((record) => !record.archived && !record.preorderCancellation && !I.latestPreorderSale(record)?.confirmedDate
+        && !I.pendingPreorderSale(record) && record.status !== "已卖出" && !["planned", "listed"].includes(record.sale?.status));
       if (!records.length) return showToast("暂无可加入待卖的藏品");
       showDialog("选择待卖藏品", `<label>藏品<select name="id">${records.map((record) => `<option value="${escapeHtml(record.id)}">${escapeHtml(record.name)}</option>`).join("")}</select></label>`, async (data) => { closeDialog(); openAction(data.get("id"), "sale"); return false; });
     });
@@ -679,5 +711,5 @@
     content.querySelectorAll("[data-inv-cover]").forEach((image) => image.addEventListener("error", () => { const parent = image.parentElement; image.remove(); parent.insertAdjacentHTML("beforeend", '<span class="inv-image-fallback">暂无封面</span>'); }, { once: true }));
     persistView();
   }
-  scope.MiniInvestmentUI = { initialState, persistView, preorderTaskTotal, recentPrompt, boardView, recordsView, openMonthlyDetails, trendChartMarkup, trendEventRow, notesView, detailView, bind, testToolsMarkup, guideView, showDialog, closeDialog };
+  scope.MiniInvestmentUI = { initialState, persistView, preorderTaskTotal, recentPrompt, boardView, recordsView, openMonthlyDetails, openNotes, trendChartMarkup, trendEventRow, notesView, detailView, bind, testToolsMarkup, guideView, showDialog, closeDialog, clearFixtures };
 })(window);
