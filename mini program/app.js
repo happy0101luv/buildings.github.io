@@ -1871,15 +1871,14 @@ function bindDraftReview(form, setPaymentRef) {
 }
 
 function refreshWorkspaceLayout() {
+  const home = document.getElementById("workspaceHome");
+  if (workspace) home.href = workspace.url("home");
   if (!inWorkspace) return;
   const mode = workspace.view();
   document.documentElement.dataset.workspaceView = mode;
   const onMy = externalMyRoutes.has(state.route);
   document.documentElement.dataset.workspaceSection = onMy ? "my" : "wanwu";
   document.title = `${onMy ? "我的 · 收藏工作台" : "玩物不丧志"} · ${mode === "mini" ? "小程序版" : "网页版"}`;
-  const home = document.getElementById("workspaceHome");
-  home.href = workspace.url("home");
-  home.hidden = onMy;
   document.getElementById("workspaceTabHome").href = home.href;
   document.getElementById("workspaceTabs").hidden = !onMy;
   tabbar.hidden = onMy;
@@ -3939,7 +3938,7 @@ tabbar.addEventListener("click", (event) => {
   if (button) navigate(button.dataset.route);
 });
 document.getElementById("workspaceTabMy").addEventListener("click", () => navigate("profile"));
-if (inWorkspace) workspace.watch(refreshWorkspaceLayout);
+workspace?.watch(refreshWorkspaceLayout);
 floatingAdd.addEventListener("click", () => navigate(state.route === "life" ? "life-add" : "add"));
 headerBack.addEventListener("click", () => {
   state.editingId = "";

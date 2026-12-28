@@ -5683,6 +5683,7 @@ test("every registered page level keeps all six navigation items visible and res
       await page.waitForFunction((route) => state.route === route || ["investment-calendar", "monthly-investment"].includes(route) && state.route === "investment-records", route, { timeout: 5000 });
       const tabs = page.locator("#tabbar");
       await expect(tabs).toBeVisible();
+      await expect(page.getByRole("link", { name: "返回首页", exact: true })).toBeInViewport();
       assert.deepEqual(await tabs.locator("button span").allTextContents(), ["生活", "总览", "收藏", "投资看板", "储蓄", "我的"]);
       for (const button of await tabs.locator("button").all()) await expect(button).toBeInViewport();
       const tabBox = await tabs.boundingBox();
@@ -5700,6 +5701,19 @@ test("every registered page level keeps all six navigation items visible and res
       assert.ok(await page.locator(".phone-shell").evaluate((node) => node.scrollWidth <= node.clientWidth + 1), `${width}px ${route}: horizontal overflow`);
     }
   }
+});
+test("workspace My and its log pages keep the mobile header home link", async t => {
+  const page = await pageFor(t, null, 320, false);
+  const workspace = `${origin}/mini%20program/workspace.html?workspace=1&view=mini`;
+  await page.goto(workspace + "#/profile");
+  await page.evaluate(() => window.wanwuReady);
+  const home = page.getByRole("link", { name: "返回首页", exact: true });
+  await expect(home).toBeInViewport();
+  await expect(home).toHaveAttribute("href", `${origin}/?view=mini`);
+  await expect(page.locator("#workspaceTabHome")).toBeVisible();
+  await page.locator("#openOperationLogs").click();
+  await expect(home).toBeInViewport();
+  await expect(page.locator("#headerBack")).toBeVisible();
 });
 test("nested pages retain their entry tab highlight and the persistent menu can switch sections", async (t) => {
   const page = await pageFor(t);
