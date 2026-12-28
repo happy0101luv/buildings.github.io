@@ -8,6 +8,38 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("receipts with missing or overlapping dates are reviewed without assuming duplicates", () => {
+  const today = "2026-12-10";
+  const stock = I.prepareRecord({ id: "coarse-receipt-dates", name: "旧到账日期待核对", category: "其他",
+    status: "已入库", price: 100, paid: 100, date: "2026-10-01" }, null, today);
+  const sold = I.updateSale(stock, { status: "sold", soldPrice: 1000, soldDate: "2026-11-20" }, today);
+  const side = (id, date) => {
+    const sale = { ...L.syncSale(sold, stock).saleTransactions[0], id };
+    return L.setReceipt({ ...sold, saleTransactions: [sale] }, id, { amount: 400, date, partial: true }, { today });
+  };
+  const local = side("month-device", "2026-12");
+  const incoming = side("day-device", "2026-12-02");
+  const match = L.possibleSaleMatch(local, incoming);
+  const november = side("different-month", "2026-11-30");
+  assert.equal(L.receiptReview(local, november, L.possibleSaleMatch(local, november)).length, 0);
+  for (const original of [local, side("undated-device", "")]) {
+    const saleMatch = L.possibleSaleMatch(original, incoming);
+    const [group] = L.receiptReview(original, incoming, saleMatch);
+    assert.equal(group.partialDate, true);
+    assert.equal(group.unknownDate, original !== local);
+    assert.throws(() => L.mergeSales({ ...original }, original, incoming, { matchSale: saleMatch.key }), { kind: "collection-receipt-overlap" });
+    for (const [choice, expected] of [["incoming", 40000], ["both", 80000]]) {
+      const merged = L.mergeSales({ ...original }, original, incoming, {
+        matchSale: saleMatch.key, receiptChoices: new Map([[group.key, choice]]),
+      });
+      assert.equal(L.salePaymentState(merged).received, expected);
+      assert.equal(L.salePaymentState(L.mergeSales({ ...merged }, merged, original)).received, expected);
+      assert.equal(L.salePaymentState(L.mergeSales({ ...incoming }, incoming, merged)).received, expected);
+      if (choice === "incoming") assert.deepEqual(L.saleRows(merged).map(row => row.date), ["2026-12-02"]);
+    }
+  }
+});
+
 test("matching sales requires review of identical receipts and refuses totals above the recorded order", () => {
   const today = "2026-12-10";
   const original = I.prepareRecord({ id: "double-deal", name: "重复建单", category: "其他", status: "已入库",

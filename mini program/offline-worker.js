@@ -1,5 +1,6 @@
 const appScope = new URL(self.registration.scope);
 const indexUrl = new URL("index.html", appScope);
+const workspaceUrl = new URL("workspace.html", appScope);
 const projectScope = new URL("../", appScope);
 const assetsPath = new URL("assets/", projectScope).pathname;
 const legacyShellCacheName = "wanwu-mini-shell-v1";
@@ -310,6 +311,10 @@ function asCoverUrl(value) {
   if (url.username || url.password) return null;
   const allowedProtocol = url.protocol === "https:" || (appScope.protocol === "http:" && url.protocol === "http:");
   if (url.origin === appScope.origin ? !isLocalAsset(url) : !allowedProtocol) return null;
+  if (assetsPath.startsWith("/workspace/releases/") && url.origin === appScope.origin && url.pathname.startsWith(assetsPath)
+    && !url.pathname.startsWith(`${assetsPath}brand/`)) {
+    url.pathname = "/assets/" + url.pathname.slice(assetsPath.length);
+  }
   url.hash = "";
   const fields = url.search.slice(1).split("&");
   if (fields.some(isCoverRetryParameter)) url.search = fields.filter(field => !isCoverRetryParameter(field)).join("&");
@@ -442,7 +447,7 @@ self.addEventListener("fetch", event => {
   const url = new URL(request.url);
 
   if (request.mode === "navigate" && url.origin === appScope.origin
-      && [appScope.pathname, indexUrl.pathname].includes(url.pathname)) {
+      && [appScope.pathname, indexUrl.pathname, workspaceUrl.pathname].includes(url.pathname)) {
     const page = currentShell().catch(() => undefined);
     event.respondWith(page.then(cached => cached?.entry || fetch(request)));
     event.waitUntil(page.then(() => refreshShell()).catch(() => {}));

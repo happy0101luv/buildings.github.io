@@ -6,12 +6,12 @@
   <meta name="theme-color" content="#f5f3ef" />
   <meta name="description" content="玩物不丧志收藏资料库的小程序尺寸网页版本" />
   <!-- On release, advance the version and run node scripts/update-mini-shell-integrity.cjs. -->
-  <meta name="wanwu-app-version" content="1.3.20" />
+  <meta name="wanwu-app-version" content="1.3.34" />
   <meta name="wanwu-shell-integrity" content="sha256" />
   <title>玩物不丧志 · 小程序版</title>
-  <link rel="stylesheet" href="./styles.css?v=1.3.16" data-shell-sha256="8d409ddebb4f250c370c71ff05b01e0a8420f16b24750f10166d5cd56a05b8d3" />
+  <link rel="stylesheet" href="./styles.css?v=1.3.32" data-shell-sha256="f9aae344a99ee669eacab063335404325aa526be6c9cbb6d8c831ed7e14dc9a5" />
   <link rel="stylesheet" href="./import.css?v=1.3.4" data-shell-sha256="ff8d8e9408ad0527df04f0a9f9ed0db65e714f80c544c0953834dbcc042b1689" />
-  <link rel="stylesheet" href="./investment.css?v=1.3.18" data-shell-sha256="83c23bdffdf08ef4bf0e76967fc447cf4dd41f392e024342d24e4b25217e934b" />
+  <link rel="stylesheet" href="./investment.css?v=1.3.25" data-shell-sha256="8cca90fec6d4857a26cd0794d7e018a3e4ca02eb4738acdd22e846efb5017257" />
   <link rel="stylesheet" href="./operation.css?v=operation-1" data-shell-sha256="e8186dc45594f2e31706f0172aa047c4eb08abd3b0d99f0889d187e4444f35d3" />
 </head>
 <body>
@@ -21,6 +21,7 @@
         <i data-lucide="chevron-left"></i>
       </button>
       <h1 id="pageTitle">总览</h1>
+      <a id="workspaceHome" class="header-home" href="../workspace/" hidden>返回首页</a>
     </header>
 
     <main class="page-scroll" id="pageContent" tabindex="-1"></main>
@@ -41,21 +42,28 @@
       <button type="button" data-route="savings"><i data-lucide="wallet"></i><span>储蓄</span></button>
       <button type="button" data-route="profile"><i data-lucide="user-round"></i><span>我的</span></button>
     </nav>
+    <nav class="tabbar workspace-module-nav" id="workspaceTabs" aria-label="工作台导航" hidden>
+      <a id="workspaceTabHome" href="../workspace/">首页</a>
+      <button type="button" id="workspaceTabMy" aria-current="page">我的</button>
+    </nav>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
   </div>
 
+  <script src="../assets/workspace-navigation.js?v=4" data-shell-sha256="64398817d5628a867c74a3b84c4b82c17097d7f85acf8c1c4db200c5a2595e38"></script>
   <script src="../assets/lucide.min.js" data-shell-sha256="5e943127343691a9b640d959bbfbdeb742f4a99e0ebc17a4fa77e94654e5318b"></script>
-  <script src="./investment-data.js?v=1.3.18" data-shell-sha256="d50054a05c9097c6917359618002ced16919d12ada0ea3166a1b26f7173728d0"></script>
-  <script src="./collection-ledger.js?v=1.3.20" data-shell-sha256="b7eb71046b97da938593bf8cdc4f145085d93affa92cca0b50621d9790d20fd6"></script>
+  <script src="./investment-data.js?v=1.3.28" data-shell-sha256="e14dbc3581a54315a953ab940426abb6e467a610856ec0bdfdc7d18caf5dfe05"></script>
+  <script src="./collection-ledger.js?v=1.3.30" data-shell-sha256="5c242bcc9e357c44ff96ab7a6483242f3ca496ccdf5aaec63320227fe11fe3cd"></script>
+  <script src="./buyer-backup.js?v=1.3.32" data-shell-sha256="fe68ffe8a6ebf34d9438fa6e1df42dd0ec00b3a0930b33724dcd07d0beb929d3"></script>
   <script src="./data-utils.js?v=1.3.18" data-shell-sha256="5de0bbefc1e717b9e6c69a4b9250ff708b1f269b2451272708744fbd1e1ce461"></script>
+  <script src="./workspace-business.js?v=1" data-shell-sha256="50e407debf52a561d2a683adf2249ad2b94199d0847122a9fb1067dd4321ef3c"></script>
   <script src="./investment-fixtures.js?v=investment-4" data-shell-sha256="1fedde303bb2eb4a096a0964a8a8f5e9c5fd11c9d5174d138322e3c14b227d15"></script>
-  <script src="./operation-store.js?v=1.3.20" data-shell-sha256="fca63992962300707b87409ec3d38b6bc702dc1ec37ae918739cb9892dfe1673"></script>
-  <script src="./investment-ui.js?v=1.3.20" data-shell-sha256="3cef75416d5a3d04672908bc3b5ab56c07815d0ff7b8932002bb61026918c70a"></script>
-  <script src="./operation-ui.js?v=1.3.12" data-shell-sha256="150fa0f1c0b6d5823400cdbf2629e64a8f8db870a3b7b43120426aa5679babcd"></script>
+  <script src="./operation-store.js?v=1.3.32" data-shell-sha256="e2115c0844b9355498a4717153efff423b478ab651aecf6f9a5ef8ede6d37b74"></script>
+  <script src="./investment-ui.js?v=1.3.25" data-shell-sha256="a64b1e30a22d84a2ffdc91873ce5366f3844e19c29236c1608daed61de5c78a7"></script>
+  <script src="./operation-ui.js?v=1.3.32" data-shell-sha256="a86e9c3887728777d6e64f0da8fac332380f4985b60114fadc74913b2f1d6a28"></script>
   <script src="./antd-date-picker.bundle.js?v=20260907-2" data-shell-sha256="9821275a6aefcd739b3289787b4dcca6f3c5bff9f8c1937016e4a431ed948429"></script>
-  <script src="./import-data.js?v=1.3.20" data-shell-sha256="ab3a6fde80aafebcec5b3ef7a7b97da747d32c03d79dba74162d9b7888645439"></script>
-  <script src="./import-ui.js?v=1.3.20" data-shell-sha256="e77d823e7b872e219e1bdbc083b970910a95318e198b171c973d2cc01ea75185"></script>
-  <script src="./app.js?v=1.3.20" data-shell-sha256="48776578ba6458bdba9a7413e7176e1dacb1b7fd1c54431540ed42b10d4d50f7"></script>
+  <script src="./import-data.js?v=1.3.30" data-shell-sha256="594277ff4af153adf622a9aa37c8e911652b9ce01b19ac8bef14f7df41231f31"></script>
+  <script src="./import-ui.js?v=1.3.30" data-shell-sha256="d97893610f576561583f6d7fc592b06834322cdfa92ef62b3cd7b5deeac233cc"></script>
+  <script src="./app.js?v=1.3.34" data-shell-sha256="dd8314529136b4bef04c95d07c6666b47775f55c6fd72104642de84af5481ee5"></script>
 </body>
 </html>

@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f5f3ef">
+  <title>买手 Buyer</title>
+  <link rel="stylesheet" href="./styles.css">
+  <link rel="modulepreload" href="./records.js">
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="site-bar">
+      <div class="wordmark"><span class="brand-mark" aria-hidden="true">B</span><h1>买手 <span>Buyer</span></h1></div>
+      <div class="site-actions">
+        <a class="button button-light" id="workspaceHome" href="../">返回首页</a>
+        <a class="button button-light" id="workspaceBackup" href="../mini%20program/workspace.html?workspace=1&amp;from=buyer&amp;panel=backup#/profile" hidden>数据与备份</a>
+        <button class="button button-light" type="button" id="openBackup">数据与备份</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="main" id="main">
+    <section class="overview" aria-labelledby="profitLabel">
+      <div class="profit-panel">
+        <span id="profitLabel">已结算净收益</span>
+        <strong id="profitValue">—</strong>
+        <span id="settledCount" class="profit-description"></span>
+      </div>
+      <div class="estimate-panel" aria-live="polite">
+        <span>预计收益</span>
+        <strong id="estimatedProfitValue">—</strong>
+        <span id="estimatedOrderCount" class="profit-description"></span>
+      </div>
+      <div class="overview-actions" aria-label="当前待办">
+        <button data-filter="ship" type="button"><span>待发货</span><strong id="shipCount">0</strong></button>
+        <button data-filter="confirm" type="button"><span>待确认</span><strong id="confirmCount">0</strong></button>
+        <button data-filter="payout" type="button"><span>待到账</span><strong id="payoutCount">0</strong></button>
+      </div>
+    </section>
+
+    <section class="records" aria-labelledby="listTitle">
+      <div class="list-heading">
+        <div><h2 id="listTitle">交易记录</h2><p id="listCount" aria-live="polite"></p></div>
+        <div class="list-heading-actions">
+          <button class="button button-light" type="button" id="toggleOrderSelection" aria-pressed="false" aria-controls="orderSelectionBar">多选订单</button>
+          <button class="button button-primary" type="button" id="newRecord"><span aria-hidden="true">＋</span> 新增商品</button>
+        </div>
+      </div>
+      <div class="list-controls">
+        <label class="search-field"><i aria-hidden="true"></i><span class="visually-hidden">搜索交易</span><input type="search" id="search" placeholder="搜商品、买家、店铺或单号"></label>
+        <label class="channel-field"><span class="visually-hidden">筛选渠道</span><select id="channelFilter"><option value="">全部渠道</option><option value="xianyu">闲鱼</option><option value="wechat">微信</option><option value="both">闲鱼＋微信</option></select></label>
+      </div>
+      <nav class="filters" id="filters" aria-label="交易状态筛选">
+        <button data-filter="all" type="button">全部</button><button data-filter="unsold" type="button">待卖出</button><button data-filter="ship" type="button">待发货</button><button data-filter="confirm" type="button">待确认</button><button data-filter="payout" type="button">待到账</button><button data-filter="review" type="button">待核对</button><button data-filter="settled" type="button">已结算</button><button data-filter="cancelled" type="button">已取消</button><button data-filter="archived" type="button">已归档</button>
+      </nav>
+      <div class="storage-notice" id="storageNotice" hidden><span id="storageNoticeText" role="status"></span><button class="text-button" id="retryRecords" type="button" hidden>重试读取</button></div>
+      <div class="order-selection-bar" id="orderSelectionBar" hidden>
+        <p id="selectedOrderCount" role="status">已选 0 单</p>
+        <div class="order-selection-actions">
+          <button class="button button-light" type="button" id="selectMatchingOrders">全选当前结果</button>
+          <button class="text-button" type="button" id="clearOrderSelection">清空</button>
+          <button class="button button-primary" type="button" id="openProfitBoard">生成收益看板</button>
+        </div>
+      </div>
+      <div id="recordList" class="record-list" aria-busy="true"><p class="loading">正在读取本机记录…</p></div>
+      <div class="record-pagination" id="recordPagination" hidden><button class="button button-light" id="loadMoreRecords" type="button">加载更多</button></div>
+    </section>
+  </main>
+
+  <dialog class="profit-board" id="profitBoard" aria-labelledby="profitBoardTitle">
+    <div class="dialog-header"><h2 id="profitBoardTitle">收益看板</h2><button class="icon-button" type="button" data-close="profitBoard" aria-label="关闭收益看板">×</button></div>
+    <div class="profit-board-body" id="profitBoardBody">
+      <div class="profit-panel profit-board-total" aria-live="polite">
+        <span>所选订单已结算净收益</span><strong id="selectedProfitTotal">—</strong><span id="profitBoardSummary" class="profit-description"></span>
+      </div>
+      <div class="estimate-panel profit-board-estimate" aria-live="polite">
+        <span>预计收益</span><strong id="selectedEstimatedProfit">—</strong><span id="selectedEstimatedCount" class="profit-description"></span>
+      </div>
+      <div class="profit-board-feedback" id="profitBoardFeedback" role="status" hidden><span id="profitBoardMessage"></span><button class="text-button" id="retryProfitBoard" type="button" hidden>重试</button></div>
+      <section class="profit-board-orders" aria-labelledby="profitOrdersTitle">
+        <h3 id="profitOrdersTitle">每单收益</h3>
+        <ul class="profit-order-list" id="profitOrderList" aria-busy="false"></ul>
+      </section>
+    </div>
+  </dialog>
+
+  <dialog class="editor-dialog detail-dialog" id="orderDetail" aria-labelledby="orderDetailTitle">
+    <div class="dialog-header">
+      <div><p class="dialog-kicker">商品详情</p><h2 id="orderDetailTitle"></h2></div>
+      <div class="detail-actions"><button class="button button-primary" id="editRecord" type="button">编辑</button><button class="icon-button" type="button" data-close="orderDetail" aria-label="关闭商品详情" autofocus>×</button></div>
+    </div>
+    <div class="editor-body detail-body" id="orderDetailBody"></div>
+  </dialog>
+
+  <dialog class="editor-dialog" id="editor" aria-labelledby="editorTitle">
+    <div class="dialog-header"><div><p class="dialog-kicker" id="editorKicker">买手 Buyer</p><h2 id="editorTitle">新增商品</h2></div><button class="icon-button" type="button" data-close="editor" aria-label="关闭商品表单">×</button></div>
+    <form id="editorForm" class="editor-form" autocomplete="off" novalidate>
+      <div class="editor-body" id="editorBody">
+        <section class="form-card trade-stage" id="productSection" data-trade-stage>
+          <h3><button type="button" class="stage-toggle" data-open-stage="productSection" aria-controls="productStage" aria-expanded="true"><span>商品与购入</span><span data-stage-summary></span></button></h3>
+          <div class="stage-content" id="productStage">
+          <label class="field">商品名 <span class="required">*</span><input name="name" maxlength="90" placeholder="如 模型 A" required></label>
+          <div class="field-grid purchase-grid">
+            <label class="field">购入店铺<input name="store" maxlength="100" placeholder="店铺名称"></label>
+            <label class="field">购入日期<input name="purchaseDate" type="date"></label>
+            <label class="field">购入费用（元）<input name="cost" inputmode="decimal" placeholder="实际总成本"></label>
+          </div>
+          <div class="receipt-heading"><div><h4>购入小票</h4><p id="receiptCount">0 / 5 张</p></div><label class="button button-light receipt-upload" for="receipts">＋ 上传小票</label><input class="visually-hidden" type="file" id="receipts" accept="image/jpeg,image/png,image/webp" multiple></div>
+          <div class="receipts" id="receiptList"></div>
+          <p class="form-message" id="receiptMessage" role="status"></p>
+          <button class="button button-light stage-action" id="startDeal" type="button" data-next-stage="dealSection">下一步</button>
+          </div>
+        </section>
+
+        <section class="form-card trade-stage" id="dealSection" data-trade-stage hidden>
+          <h3><button type="button" class="stage-toggle" data-open-stage="dealSection" aria-controls="dealStage" aria-expanded="false"><span>买家与成交</span><span data-stage-summary></span></button></h3>
+          <div class="stage-content" id="dealStage" hidden>
+          <label class="compact-check"><input name="sold" type="checkbox"> 已成交</label>
+          <div class="field-grid">
+            <label class="field">买家称呼<input name="buyer" maxlength="80" placeholder="买家昵称"></label>
+            <label class="field">交易渠道<select name="channel"><option value="">选择渠道</option><option value="xianyu">闲鱼</option><option value="wechat">微信</option><option value="both">闲鱼＋微信</option></select></label>
+          </div>
+          <section class="wechat-panel" id="wechatPanel" aria-labelledby="wechatTitle" hidden>
+            <div class="section-heading"><h4 id="wechatTitle">微信收款</h4><span id="wechatBadge" class="badge"></span></div>
+            <label class="field" id="wechatStateField">是否已收钱<select name="wechatState"><option value="pending">未收钱</option><option value="received">已收钱</option></select></label>
+            <div class="field-grid" id="wechatMoney" hidden>
+              <label class="field">微信实收（元）<input name="wechatAmount" inputmode="decimal" placeholder="含实际收到的运费"></label>
+              <label class="field">微信收款日期<input name="wechatDate" type="date"></label>
+            </div>
+            <p id="wechatHint" class="field-hint"></p>
+          </section>
+          <div class="field-grid">
+            <label class="field" id="salePriceField">卖出金额（元）<input name="price" inputmode="decimal" placeholder="整单约定商品价"></label>
+            <label class="field">成交日期<input name="dealDate" type="date"></label>
+            <label class="field" id="platformFeeField" hidden>平台手续费（元）<input name="expectedFee" inputmode="decimal" placeholder="可填写账单上的实际扣费"></label>
+          </div>
+          <p class="field-hint" id="platformFeeHint" aria-live="polite" hidden></p>
+          <button class="text-button" id="usePlatformFeeEstimate" type="button" hidden>采用预估手续费</button>
+          <button class="button button-light stage-action" id="continueShipping" type="button" data-next-stage="shippingSection">下一步</button>
+          </div>
+        </section>
+
+        <section class="form-card trade-stage" id="shippingSection" data-trade-stage hidden>
+          <h3><button type="button" class="stage-toggle" data-open-stage="shippingSection" aria-controls="shippingStage" aria-expanded="false"><span>收货地址与发货</span><span data-stage-summary></span></button></h3>
+          <div class="stage-content" id="shippingStage" hidden>
+          <div class="freight-panel">
+            <div class="field-grid">
+              <label class="field">邮寄方式<select name="mailMode"><option value="">选择方式</option><option value="collect">到付</option><option value="shared">半包</option><option value="included">包邮</option></select></label>
+              <label class="field" id="postageQuoteField" hidden>另收邮费（元）<input name="postageQuote" inputmode="decimal" placeholder="商品价之外另收的邮费"></label>
+            </div>
+            <label class="field" id="shippingPayerField" hidden>半包怎么付<select name="shippingPayer"><option value="">选择付款方式</option><option value="direct">各自付给快递</option><option value="advance">我先垫付快递费</option></select></label>
+            <div class="field-grid">
+              <label class="field" id="courierTotalField" hidden>快递总价（元）<input name="courierTotal" inputmode="decimal" placeholder="填写快递收费"></label>
+              <label class="field" id="buyerPostageField" hidden>买家承担运费（元）<input name="buyerPostage" inputmode="decimal" placeholder="填写买家承担的份额"></label>
+              <label class="field" id="sellerPostageField" hidden>卖家实付运费（元）<input name="sellerPostage" inputmode="decimal" placeholder="填写实际付给快递的金额"></label>
+            </div>
+            <p class="field-hint" id="freightNote" aria-live="polite"></p>
+            <button class="text-button" id="useBuyerPostage" type="button" hidden>把买家份额填入另收邮费</button>
+            <button class="text-button" id="useCollectRule" type="button" hidden>按到付重算卖家运费</button>
+          </div>
+          <div class="address-parse">
+            <label class="field">整段收货信息<textarea id="shippingPaste" maxlength="1500" rows="2" placeholder="粘贴收件人、手机号和地址，支持多行"></textarea></label>
+            <div class="address-parse-actions"><span id="shippingParseMessage" class="field-hint" role="status"></span><button class="button button-light" type="button" id="parseShipping">粘贴识别</button></div>
+          </div>
+          <div class="field-grid">
+            <label class="field">收件人<input name="recipient" maxlength="80" autocomplete="off"></label>
+            <label class="field">手机号<input name="phone" type="tel" maxlength="40" autocomplete="off"></label>
+          </div>
+          <label class="field">买家收货地址<textarea name="address" rows="2" maxlength="500" placeholder="省市区、街道及门牌号"></textarea></label>
+          <button class="text-button" type="button" id="copyAddress">复制寄件信息</button>
+          <div class="field-grid">
+            <label class="field">快递公司<input name="carrier" maxlength="60"></label>
+            <label class="field">运单号<input name="tracking" maxlength="90"></label>
+            <label class="field">发货状态<select id="shippingState"><option value="pending">未发货</option><option value="done">已发货</option></select></label>
+            <label class="field" id="shippedDateField" hidden>发货日期<input name="shippedDate" type="date"></label>
+          </div>
+          <button class="button button-light stage-action" id="continueConfirmation" type="button" data-next-stage="confirmationSection">下一步</button>
+          </div>
+        </section>
+
+        <section class="form-card trade-stage" id="confirmationSection" data-trade-stage hidden>
+          <h3><button type="button" class="stage-toggle" data-open-stage="confirmationSection" aria-controls="confirmationStage" aria-expanded="false"><span>买家确认收货</span><span data-stage-summary></span></button></h3>
+          <div class="stage-content" id="confirmationStage" hidden>
+          <div class="field-grid">
+            <label class="field">买家确认收货<select id="confirmState"><option value="pending">待买家确认</option><option value="done">已确认</option></select></label>
+            <label class="field" id="confirmedDateField" hidden>确认日期<input name="confirmedDate" type="date"></label>
+          </div>
+          <button class="button button-light stage-action" id="continueSettlement" type="button" data-next-stage="settlementSection">下一步</button>
+          </div>
+        </section>
+
+        <section class="form-card trade-stage" id="settlementSection" data-trade-stage hidden>
+          <h3><button type="button" class="stage-toggle" data-open-stage="settlementSection" aria-controls="settlementStage" aria-expanded="false"><span>到账与结算</span><span data-stage-summary></span></button></h3>
+          <div class="stage-content" id="settlementStage" hidden>
+          <div id="payoutFields">
+            <div class="field-grid">
+              <div class="field"><span id="payoutLabel">本单净到账（元）</span><output id="payoutValue" class="computed-field" aria-labelledby="payoutLabel" aria-live="polite">—</output></div>
+              <label class="field" id="payoutDateField">最后到账日期<input name="payoutDate" type="date"></label>
+            </div>
+            <p class="field-hint" id="payoutHint"></p>
+            <button class="text-button" id="recalculatePayout" type="button" hidden>按当前金额重算</button>
+            <button class="text-button" id="reviewPlatformFee" type="button" data-open-stage="dealSection" hidden>核对平台手续费</button>
+            <button class="text-button" id="reviewWechat" type="button" data-open-stage="dealSection" hidden>查看微信收款</button>
+          </div>
+          <div class="profit-line" aria-live="polite"><div><strong id="draftProfitLabel">净收益</strong><p id="draftProfitHint" class="field-hint"></p></div><strong id="draftProfit">—</strong></div>
+          </div>
+        </section>
+        <details class="form-card record-extra">
+          <summary>备注与售后</summary>
+          <label class="field">备注<textarea name="note" rows="2" maxlength="1200" placeholder="邮费约定、待补资料或售后情况"></textarea></label>
+          <label class="compact-check" id="afterSaleLabel" hidden><input name="afterSale" type="checkbox"> 售后待处理</label>
+        </details>
+
+        <details class="form-card record-extra" id="historySection" hidden><summary>交易时间线</summary><ol class="timeline" id="timeline"></ol></details>
+        <div class="record-tools" id="recordTools" hidden><button class="text-button" id="cancelDeal" type="button" hidden>取消这笔成交</button><button class="text-button" id="archiveRecord" type="button" hidden>归档商品</button></div>
+      </div>
+      <div class="dialog-footer"><p class="form-message" id="editorMessage" role="alert"></p><button class="button button-primary" id="saveRecord" type="submit">保存商品</button></div>
+    </form>
+  </dialog>
+
+  <dialog class="backup-dialog" id="backup" aria-labelledby="backupTitle">
+    <div class="dialog-header"><h2 id="backupTitle">旧版买手备份</h2><div class="detail-actions"><a class="button button-light" id="backupReturnMy" href="../mini%20program/workspace.html?workspace=1&amp;panel=backup#/profile" hidden>返回我的</a><button class="icon-button" type="button" data-close="backup" aria-label="关闭备份">×</button></div></div>
+    <div class="backup-body">
+      <p>导出后可在收藏工作台的「我的」合并导入。完整备份包含订单、操作日志和小票。</p>
+      <div class="backup-actions"><button class="button button-primary" type="button" id="downloadBackup">导出完整备份</button><label class="button button-light receipt-upload" for="backupFile" hidden>导入备份</label><input class="visually-hidden" type="file" id="backupFile" accept=".json,application/json" disabled></div>
+      <section id="importPreview" class="backup-preview" aria-label="导入预览" hidden>
+        <h3 id="importFilename">导入预览</h3><p id="importSummary" aria-live="polite"></p><progress id="importProgress" aria-label="读取进度"></progress>
+        <div id="importPreviewRows" class="import-preview-rows"></div>
+        <div class="backup-actions"><button class="button button-primary" type="button" id="confirmImport" hidden>合并导入</button><button class="button button-light" type="button" id="cancelImport">取消导入</button></div>
+      </section>
+      <p class="form-message" id="backupMessage" role="status"></p>
+      <button class="backup-link" type="button" id="openOperations"><span>操作日志</span><span aria-hidden="true">›</span></button>
+      <button class="backup-link" type="button" id="openTransfers"><span>导入导出记录</span><span aria-hidden="true">›</span></button>
+      <button class="backup-link" type="button" id="openVersions"><span>历史版本</span><span aria-hidden="true">›</span></button>
+    </div>
+  </dialog>
+
+  <dialog class="activity-dialog" id="dataActivity" aria-labelledby="activityTitle">
+    <div class="dialog-header">
+      <div class="op-header-title"><button class="icon-button" id="activityBack" type="button" aria-label="返回上一层" hidden>‹</button><h2 id="activityTitle">导入导出记录</h2></div>
+      <button class="icon-button" type="button" data-close="dataActivity" aria-label="关闭导入导出记录">×</button>
+    </div>
+    <div class="op-page activity-body" id="activityBody">
+      <p class="form-message" id="activityMessage" role="status"></p>
+      <div id="activityContent" aria-live="polite"></div>
+    </div>
+  </dialog>
+
+  <dialog class="operation-dialog" id="operationJournal" aria-labelledby="operationTitle">
+    <div class="dialog-header">
+      <div class="op-header-title"><button class="icon-button" type="button" id="operationBack" aria-label="返回操作日志" hidden>‹</button><h2 id="operationTitle">操作日志</h2></div>
+      <button class="icon-button" type="button" data-close="operationJournal" aria-label="关闭操作日志">×</button>
+    </div>
+    <div class="op-page" id="operationBody">
+      <p class="form-message" id="operationMessage" role="status"></p>
+      <section id="operationListView" aria-label="全部操作记录">
+        <form class="op-search" id="operationSearchForm"><label class="search-field"><i aria-hidden="true"></i><span class="visually-hidden">搜索操作日志</span><input id="operationSearch" type="search" maxlength="200" placeholder="搜商品、操作或备注"></label><button type="submit" class="button button-primary">搜索</button></form>
+        <div class="op-toolbar"><span>全部操作记录</span><button class="text-button" type="button" id="operationFilterToggle" aria-controls="operationFilters" aria-expanded="false">筛选</button><button class="text-button" type="button" id="exportOperationLogs">导出日志</button></div>
+        <form id="operationFilters" class="op-panel op-filter-panel" hidden>
+          <label class="field">操作类型<select name="type"><option value="">全部操作</option></select></label>
+          <div class="field-grid"><label class="field">开始日期<input name="from" type="date"></label><label class="field">结束日期<input name="to" type="date"></label></div>
+          <p class="form-message" id="operationFilterError" role="alert"></p>
+          <div class="backup-actions"><button class="button button-primary" type="submit">应用筛选</button><button class="button button-light" type="button" data-op-reset>清除筛选</button></div>
+        </form>
+        <div class="op-active-filters" id="operationActive" hidden><span id="operationFilterSummary"></span><button class="text-button" type="button" data-op-reset>重置</button></div>
+        <div id="operationList" aria-live="polite"></div>
+      </section>
+      <section id="operationDetail" aria-label="操作详情" hidden></section>
+    </div>
+  </dialog>
+
+  <dialog class="image-dialog" id="imageViewer" aria-labelledby="imageTitle"><div class="dialog-header"><h2 id="imageTitle">购入小票</h2><button class="icon-button" type="button" data-close="imageViewer" aria-label="关闭小票查看">×</button></div><div class="receipt-preview"><img id="largeReceipt" alt="购入小票"></div></dialog>
+  <p id="toast" class="toast" role="status" hidden></p>
+</body>
+</html>

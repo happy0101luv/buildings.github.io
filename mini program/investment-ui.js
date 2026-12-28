@@ -34,24 +34,23 @@
     return image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" data-inv-cover />` : `<i data-lucide="package-open"></i>`;
   }
   const refundPending = I.pendingPreorderRefund;
-  const preorderTask = record => refundPending(record) || !record.archived && Boolean(I.stage(record) || I.pendingPreorderSale(record));
+  const preorderTask = record => refundPending(record) || Boolean(I.pendingPreorderSale(record) || I.stage(record));
   function preorderCards() {
     const scheduled = I.previewPreorders(state.records);
     const scheduledIds = new Set(scheduled.map(record => record.id));
     return [...scheduled, ...state.records.filter(record => !scheduledIds.has(record.id) && preorderTask(record))];
   }
   function preorderTaskTotal(records) {
-    const active = records.filter(record => !record.archived);
-    const payments = active.filter(record => I.stage(record) === "payment").length;
-    const arrivals = active.filter(record => I.stage(record) === "arrival").length;
+    const payments = records.filter(record => I.stage(record) === "payment").length;
+    const arrivals = records.filter(record => I.stage(record) === "arrival").length;
     const tasks = { buyer: 0, receipt: 0, settlement: 0 };
-    for (const record of active) {
+    for (const record of records) {
       const { buyerTask } = collectionLedger.salePaymentState(record);
       if (buyerTask) tasks[buyerTask] += 1;
     }
     const refunds = records.filter(refundPending).length;
     const { buyer: buyers, receipt: awaitingReceipt, settlement: awaitingSettlement } = tasks;
-    return { payments, arrivals, buyers, awaitingReceipt, awaitingSettlement, refunds,
+    return { payments, arrivals, buyers, awaitingReceipt, awaitingSettlement, refunds, collections: records.filter(preorderTask).length,
       total: payments + arrivals + buyers + awaitingReceipt + awaitingSettlement + refunds };
   }
   function preorderTaskCounts(records) {
@@ -61,10 +60,10 @@
   }
   function recordCard(record, kind = "preorder") {
     const isSale = kind === "sale";
-    const stage = record.archived ? "" : I.stage(record);
+    const stage = I.stage(record);
     const sale = record.sale || {};
     const payment = isSale ? null : collectionLedger.salePaymentState(record);
-    const buyer = record.archived ? null : payment?.buyer;
+    const buyer = payment?.buyer;
     const status = isSale ? labels[sale.status] || "待上架" : preorderStageLabel(record);
     const arrivalLabel = record.status === "已卖出" ? "商家待到货" : "已付清";
     const value = isSale ? sale.targetPrice == null ? "售价待填写" : amount(I.cents(sale.targetPrice))
@@ -75,29 +74,32 @@
       ["预计待到账", payment.remaining > 0 || payment.received == null ? payment.remaining : null],
     ].filter(([, cents]) => cents != null) : [];
     const canConfirmBuyer = buyer && !I.preorderBuyerConfirmationProblem(record);
-    const action = isSale ? record.archived ? "" : "sale" : stage === "payment" ? "payment"
-      : canConfirmBuyer ? payment.received != null && !buyer.buyerConfirmedDate ? "buyer-received" : "buyer-confirm"
-        : refundPending(record) ? "refund" : stage === "arrival" ? "arrival" : "";
+    const buyerAction = canConfirmBuyer ? payment.received != null && !buyer.buyerConfirmedDate ? "buyer-received" : "buyer-confirm" : "";
+    const merchantAction = stage === "payment" ? "payment" : stage === "arrival" ? "arrival" : refundPending(record) ? "refund" : "";
+    const actions = (isSale ? [!record.archived && "sale"] : [merchantAction, buyerAction]).filter(Boolean);
     const actionLabel = { sale: "管理待卖", payment: "登记补款", "buyer-received": "确认买家收货",
       "buyer-confirm": payment?.received != null ? "确认全部结清" : buyer?.buyerConfirmedDate ? "确认实际到账" : "确认买家收货",
       refund: "登记退款", arrival: "确认到货" };
+    const actionButtons = actions.map(action => `<button type="button" class="inv-small-button" data-inv-action="${action}" data-id="${escapeHtml(record.id)}">${actionLabel[action]}</button>`).join("");
+    const actionMarkup = actions.length > 1 ? `<div class="inv-note-actions">${actionButtons}</div>` : actionButtons;
     const preorderInfo = [
       record.archived ? "已归档" : "",
       record.preorderChannel || "渠道待补充",
       record.preorderShop || "店铺待补充",
-      record.preorderCancellation ? "预定已取消" : stage === "payment" ? "商家待补款" : "商家已结清",
+      record.preorderCancellation ? "预定已取消" : stage === "payment" ? "商家待补款" : stage === "arrival" && buyer ? "商家待到货" : "商家已结清",
     ].filter(Boolean).join(" · ");
     const buyerStatus = ({ buyer: "待买家确认", receipt: "待到账", settlement: "待结清" })[payment?.buyerTask];
     const primaryValue = buyer && stage !== "payment" ? "" : `<strong>${value}</strong>`;
     const noteValues = buyer ? `<div class="inv-note-values">${primaryValue}<span class="inv-buyer-status">${buyerStatus}</span>
       ${receiptDetails.map(([label, cents]) => `<span>${label}</span><strong class="inv-receipt-value">${fittedMoney(amount(cents))}</strong>`).join("")}</div>` : primaryValue;
-    const description = [buyer ? buyerStatus : status, ...receiptDetails.map(([label, cents]) => `${label} ${amount(cents)}`), !buyer || stage === "payment" ? value : ""].filter(Boolean).join("，");
+    const description = [buyer ? buyerStatus : status, ...receiptDetails.map(([label, cents]) => `${label} ${amount(cents)}`),
+      buyer && stage === "arrival" ? "商家待到货" : !buyer || stage === "payment" ? value : ""].filter(Boolean).join("，");
     return `<article class="inv-note ${isSale ? "sale-note" : stage === "arrival" ? "arrival-note" : "payment-note"}${buyer ? " inv-note-buyer" : ""}" data-inv-detail="${escapeHtml(record.id)}" data-detail-kind="${kind}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(record.name)} 详情，${escapeHtml(description)}">
-      <div class="inv-note-cover">${imageMarkup(record)}</div><div class="inv-note-main"><h3 title="${escapeHtml(record.name || "未命名藏品")}">${escapeHtml(record.name || "未命名藏品")}</h3>${isSale ? record.archived ? '<p class="inv-preorder-meta">已归档</p>' : "" : `<p class="inv-preorder-meta" title="${escapeHtml(preorderInfo)}">${escapeHtml(preorderInfo)}</p>`}<div class="inv-note-bottom">${noteValues}${action ? `<button type="button" class="inv-small-button" data-inv-action="${action}" data-id="${escapeHtml(record.id)}">${actionLabel[action]}</button>` : ""}</div></div></article>`;
+      <div class="inv-note-cover">${imageMarkup(record)}</div><div class="inv-note-main"><h3 title="${escapeHtml(record.name || "未命名藏品")}">${escapeHtml(record.name || "未命名藏品")}</h3>${isSale ? record.archived ? '<p class="inv-preorder-meta">已归档</p>' : "" : `<p class="inv-preorder-meta" title="${escapeHtml(preorderInfo)}">${escapeHtml(preorderInfo)}</p>`}<div class="inv-note-bottom">${noteValues}${actionMarkup}</div></div></article>`;
   }
   function recentPrompt() {
     const records = preorderCards();
-    return `<section class="inv-panel inv-recent"><header class="inv-panel-head"><div><h2>近期要处理</h2><p>${preorderTaskCounts(records)}</p></div><button class="text-action" type="button" data-inv-more="calendar-dashboard">查看全部 ›</button></header>${records.length ? records.slice(0, 3).map((record) => recordCard(record)).join("") : empty("近期没有待处理事项")}</section>`;
+    return `<section class="inv-panel inv-recent"><header class="inv-panel-head"><div><h2>近期要处理</h2><p>${preorderTaskCounts(records)}</p></div><button class="text-action" type="button" data-inv-more="preorder">查看全部 ›</button></header>${records.length ? records.slice(0, 3).map((record) => recordCard(record)).join("") : empty("近期没有待处理事项")}</section>`;
   }
   function boardView() {
     const preorders = preorderCards();
@@ -291,17 +293,19 @@
     const activeSales = activeSaleFilter ? new Set(I.activeSales(state.records).map(record => record.id)) : null;
     let records = state.records.filter(record => isSale ? record.sale : I.isPreorder(record));
     records = records.filter((record) => {
-      const stage = record.archived ? "" : I.stage(record);
+      const stage = I.stage(record);
       const matches = isSale ? filter === "all" || (activeSaleFilter ? activeSales.has(record.id) && (filter === "active" || record.sale?.status === filter) : record.sale?.status === filter)
         : filter === "active" ? preorderTask(record) : filter === "completed" ? !preorderTask(record) && !record.preorderCancellation
           : filter === "cancelled" ? Boolean(record.preorderCancellation)
             : filter === "refund" ? refundPending(record)
-              : ["buyer", "receipt", "settlement"].includes(filter) ? !record.archived && collectionLedger.salePaymentState(record).buyerTask === filter : stage === filter;
+              : ["buyer", "receipt", "settlement"].includes(filter) ? collectionLedger.salePaymentState(record).buyerTask === filter : stage === filter;
       return matches && (view().noteCategory === "全部分类" || sameCategory(record.category, view().noteCategory)) && (!search || `${record.name} ${record.series || ""} ${record.sale?.note || ""}`.toLocaleLowerCase().includes(search));
     }).sort((a, b) => (isSale ? a.sale?.plannedDate || a.sale?.listedDate || "9999" : I.schedule(a).sort).localeCompare(isSale ? b.sale?.plannedDate || b.sale?.listedDate || "9999" : I.schedule(b).sort));
     const emptyMessage = !isSale && filter === "active" && !search && view().noteCategory === "全部分类" ? "预定待办已全部处理。" : "没有符合条件的记录，可重置筛选查看";
+    const count = !isSale && filter === "active"
+      ? `${preorderTaskTotal(records).total} 个待办 · 涉及 ${records.length} 件藏品` : `${records.length} 件藏品`;
     const options = isSale ? [["active", "全部待卖"], ["planned", "待上架"], ["listed", "已上架"], ["paused", "暂停出售"], ["sold", "已售出"], ["all", "全部记录"]] : [["active", "全部待办"], ["payment", "待补款"], ["arrival", "待到货"], ["buyer", "待买家确认"], ["receipt", "待到账"], ["settlement", "待结清"], ["refund", "待退款"], ["completed", "已完成"], ["cancelled", "预定已取消"]];
-    return `<section class="page inv-page inv-secondary"><div class="inv-intro"><p class="eyebrow">${isSale ? "RESALE NOTES" : "PREORDER NOTES"}</p><h2>${isSale ? "闲鱼待卖" : "预定待办"} <small>${records.length} 项</small></h2><p>${isSale ? "为准备出手的藏品记好价格与进度。" : "补款和到货，每一项都有着落。"}</p></div>${isSale ? `<button class="inv-outline-button" type="button" data-inv-add-sale>＋ 添加待卖藏品</button>` : ""}<form class="inv-filter-form" data-inv-filter="${kind}"><label class="search-box"><i data-lucide="search"></i><input name="search" value="${escapeHtml(view().noteSearch)}" placeholder="搜索名称、系列" aria-label="搜索${isSale ? "闲鱼待卖" : "预定待办"}" /></label><div class="inv-filter-row"><select name="status" aria-label="便签状态">${options.map(([value, title]) => `<option value="${value}" ${filter === value ? "selected" : ""}>${title}</option>`).join("")}</select><select name="category" aria-label="便签分类">${categoryOptions(view().noteCategory)}</select><button class="inv-small-button" type="submit">筛选</button><button type="button" data-inv-reset="notes">重置</button></div></form><div class="inv-notes-list">${records.length ? records.slice(0, view().noteLimit).map((record) => recordCard(record, kind)).join("") : empty(emptyMessage)}</div>${records.length > view().noteLimit ? `<button type="button" class="inv-load-more" data-inv-load="notes">加载更多（已显示${view().noteLimit}/${records.length}）</button>` : ""}</section>`;
+    return `<section class="page inv-page inv-secondary"><div class="inv-intro"><p class="eyebrow">${isSale ? "RESALE NOTES" : "PREORDER NOTES"}</p><h2>${isSale ? "闲鱼待卖" : "预定待办"} <small>${count}</small></h2><p>${isSale ? "为准备出手的藏品记好价格与进度。" : "补款和到货，每一项都有着落。"}</p></div>${isSale ? `<button class="inv-outline-button" type="button" data-inv-add-sale>＋ 添加待卖藏品</button>` : ""}<form class="inv-filter-form" data-inv-filter="${kind}"><label class="search-box"><i data-lucide="search"></i><input name="search" value="${escapeHtml(view().noteSearch)}" placeholder="搜索名称、系列" aria-label="搜索${isSale ? "闲鱼待卖" : "预定待办"}" /></label><div class="inv-filter-row"><select name="status" aria-label="便签状态">${options.map(([value, title]) => `<option value="${value}" ${filter === value ? "selected" : ""}>${title}</option>`).join("")}</select><select name="category" aria-label="便签分类">${categoryOptions(view().noteCategory)}</select><button class="inv-small-button" type="submit">筛选</button><button type="button" data-inv-reset="notes">重置</button></div></form><div class="inv-notes-list">${records.length ? records.slice(0, view().noteLimit).map((record) => recordCard(record, kind)).join("") : empty(emptyMessage)}</div>${records.length > view().noteLimit ? `<button type="button" class="inv-load-more" data-inv-load="notes">加载更多（已显示${view().noteLimit}/${records.length}）</button>` : ""}</section>`;
   }
   function preorderLifecycleMarkup(record) {
     const cancellation = record.preorderCancellation;
@@ -540,7 +544,8 @@
       showDialog("确认到货", `${name}<p>填写实际到货日期，已登记的付款和售出资料会保留。</p><label>实际到货日期<input name="date" type="date" required max="${I.today()}" value="${I.today()}" /></label>`, async (data) => {
         const arrived = I.completeArrival(state.records.find(item => String(item.id) === String(record.id)), data.get("date"));
         if (!await commitRecord(arrived, "确认预定到货")) throw new Error("保存失败，请重试");
-        showToast(I.stage(arrived) === "payment" ? "已确认到货，款项待结清" : record.status === "已卖出" ? "已补记实际到货日期" : "已确认到货，藏品正式入库");
+        showToast(I.stage(arrived) === "payment" ? "已确认到货，款项待结清" : arrived.status === "已卖出" ? "已补记实际到货日期"
+          : I.pendingPreorderSale(arrived) ? "已确认商家到货，买家待办仍可处理" : "已确认到货，藏品正式入库");
       });
     } else if (action === "sale") {
       const sale = record.sale || {};
@@ -640,16 +645,8 @@
     const preorders = I.activePreorders(normal);
     return `<section class="page inv-page inv-secondary"><div class="inv-intro"><p class="eyebrow">TEST DATA PLAN</p><h2>投资看板测试数据方案</h2><p>基准日 ${I.today()} · ${fixture.records.length} 条完整样本</p></div><section class="inv-panel"><h3>使用顺序</h3><ol class="inv-guide-steps"><li>在资料保险箱点击“写入测试数据”。</li><li>选择完整场景与基准日期。精确核对数量时，选择隔离测试。</li><li>依次验证总览提示、看板三块、两个更多列表及共享日历。</li><li>登记补款并结清，再检查到货、待卖和售出时的日期与金额。</li><li>切换空状态、三条、四条、跨年和压力场景。</li><li>结束后清理测试样本，或恢复写入前的原始数据。</li></ol><p>仅写入收藏样本；生活记账和储蓄原数据继续保留。隔离测试可隐藏原收藏，独立备份不会随普通历史版本轮换。</p></section><section class="inv-panel"><h3>初始核对值</h3><p>${preorders.filter((record) => I.stage(record) === "payment").length} 待补款 · ${preorders.filter((record) => I.stage(record) === "arrival").length} 待到货 · ${I.activeSales(normal).length} 活跃待卖</p><p>P02 待补 ¥1,330；P10 补 ¥0.01 后付清；P12 包含两笔历史补款，合计 ¥50，预计还需结算 ¥40。C01 今日购买实付 ¥320。</p><p>所有便签预览最多3条；完整列表按20条加载。实际付款不能填未来日期，预计日期允许未来或待定。</p></section><section class="inv-panel"><h3>场景套餐</h3>${F.suites.map((suite) => `<div class="inv-guide-case"><b>${suite.name}</b><p>${suite.description}</p></div>`).join("")}</section><section class="inv-panel"><h3>逐条样本与预期</h3>${fixture.manifest.map((item) => `<div class="inv-guide-case"><b>${escapeHtml(item.code)} · ${escapeHtml(item.name.replace(/^【测试 .*?】/, ""))}</b><p>${escapeHtml(item.expected)}</p></div>`).join("")}</section><section class="inv-panel"><h3>手工错误输入与保存失败</h3><p>补款分别输入负数、三位小数、非数字、未来日期、早于购买日期；售出遗漏成交价、填未来日期、链接使用非HTTP协议。应给出提示并保留原数据。分别按高于和低于预计待补的金额结清，确认实际付款计入投入、原待补款归零，结算差额和选填备注进入付款记录。</p><p>在浏览器测试环境模拟存储空间不足，确认写入失败不会提示成功，也不会丢失原记录。重复提交、重复写入、重复导入都应保持编号唯一。</p></section></section>`;
   }
-  function openCalendar(origin) {
-    let date = view().boardDate;
-    let scheduleType = "payment";
-    if (origin === "dashboard") {
-      const records = I.activePreorders(state.records);
-      const first = records[0];
-      date = first && I.schedule(first).date || I.today();
-      scheduleType = first ? I.stage(first) : "payment";
-    }
-    enterRecords({ monthlyMonth: origin === "board" ? view().boardMonth : date.slice(0, 7), monthlyMode: "calendar", monthlyDate: date, monthlyScope: "month", monthlyRangeDate: "", monthlySearch: "", monthlyCategory: "全部分类", monthlyType: "all", monthlyLimit: 20, monthlyDayLimit: 20, monthlyScroll: { list: 0, calendar: 0 }, scheduleType, scheduleLimit: 20 }, origin === "dashboard" ? scheduleType : "");
+  function openCalendar() {
+    enterRecords({ monthlyMonth: view().boardMonth, monthlyMode: "calendar", monthlyDate: view().boardDate, monthlyScope: "month", monthlyRangeDate: "", monthlySearch: "", monthlyCategory: "全部分类", monthlyType: "all", monthlyLimit: 20, monthlyDayLimit: 20, monthlyScroll: { list: 0, calendar: 0 }, scheduleType: "payment", scheduleLimit: 20 });
   }
   function openNotes(kind) {
     Object.assign(view(), { noteLimit: 20, noteSearch: "", noteCategory: "全部分类", preorderFilter: "active", saleFilter: "active" });
@@ -680,7 +677,7 @@
     content.querySelectorAll("[data-inv-edit]").forEach((button) => button.addEventListener("click", () => navigate("add", { editingId: button.dataset.invEdit })));
     content.querySelectorAll("[data-inv-more]").forEach((button) => button.addEventListener("click", () => {
       const action = button.dataset.invMore;
-      if (action.startsWith("calendar-")) openCalendar(action === "calendar-dashboard" ? "dashboard" : "board");
+      if (action === "calendar-board") openCalendar();
       else openNotes(action);
     }));
     function setMonth(key, month, date = `${month}-01`) { if (!I.dateValue(`${month}-01`)) return; if (key === "calendar") return setRecordsMonth(month, { date, keepScroll: true }); view().boardMonth = month; view().boardDate = date; refresh(); }

@@ -1,0 +1,29 @@
+#workspaceReleaseNotice {
+  position: fixed;
+  z-index: 30;
+  bottom: calc(70px + env(safe-area-inset-bottom, 0px));
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px;
+  background: #fffdf8;
+  border: 1px solid #dedbd3;
+  border-radius: 10px;
+  box-shadow: 0 4px 18px #211e1a19;
+  color: #211e1a;
+  font-size: 13px;
+}
+
+#workspaceReleaseNotice button {
+  flex: none;
+  min-height: 34px;
+  padding: 4px 9px;
+  background: #ba2b2d;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: #fff;
+  font: inherit;
+  cursor: pointer;
+}

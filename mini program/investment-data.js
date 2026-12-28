@@ -134,7 +134,6 @@
     if (record.status === "已卖出" && !buyerConfirmed) return "";
     const due = dueCents(record);
     if (due == null || due > 0) return "payment";
-    if (pendingPreorderSale(record)) return "";
     return (record.status === "预定中" || buyerConfirmed) && merchantDeliveryOpen(record) ? "arrival" : "";
   }
   function quarterValue(value) {
@@ -493,7 +492,8 @@
     const date = actionDate(input.date, sale.date, currentDate, cancelled ? "取消日期" : "买家确认日期");
     const updatedAt = new Date(Math.max(Date.now(), (Date.parse(record.updatedAt) || 0) + 1)).toISOString();
     if (!cancelled && input.waitForReceipt === true) {
-      record.preorderSales = [...record.preorderSales.slice(0, -1), { ...sale, buyerConfirmedDate: date }];
+      record.preorderSales = [...record.preorderSales.slice(0, -1), { ...sale, buyerConfirmedDate: date,
+        ...(date !== sale.buyerConfirmedDate ? { buyerConfirmedDateEditedAt: updatedAt } : {}) }];
       return normalizeRecord({ ...record, updatedAt });
     }
     if (!cancelled) {
@@ -509,7 +509,7 @@
     const receiptDate = cancelled ? "" : alreadyRecorded ? sale.actualDate || "" : receiptDateValue(input.actualDate || sale.actualDate || date, sale.date, currentDate);
     const finished = cancelled
       ? { ...sale, status: "cancelled", cancelDate: date, cancelNote: actionNote(input.note) }
-      : { ...sale, status: "confirmed", confirmedDate: date, actualDate: receiptDate,
+      : { ...sale, status: "confirmed", confirmedDate: date, confirmedDateEditedAt: updatedAt, actualDate: receiptDate,
         ...(alreadyRecorded ? {} : { receiptReviewedAt: new Date().toISOString(), dateSource: receiptDate ? "actual" : "unknown", actualAmount: moneyInput(input.amount, "实际入账金额", true) / 100, receiptCleared: false }),
         merchantPaymentChecked: true };
     record.preorderSales = [...record.preorderSales.slice(0, -1), finished];
@@ -536,8 +536,10 @@
     if (refunds.reduce((sum, refund) => sum + refund.amountCents, 0) > refundCap
       || refunds.some(refund => refund.date < sale.date || actualDate && refund.date < actualDate)) throw new Error("实收金额或日期与已登记的买家退款冲突");
     const fields = sale.receipts ? {} : { actualAmount, actualDate, receiptReviewedAt: new Date().toISOString(), dateSource: actualDate ? "actual" : "unknown" };
-    record.preorderSales = [...record.preorderSales.slice(0, -1), { ...sale, confirmedDate, ...fields, merchantPaymentChecked: true }];
-    return normalizeRecord({ ...record, updatedAt: new Date().toISOString() });
+    const updatedAt = new Date(Math.max(Date.now(), (Date.parse(record.updatedAt) || 0) + 1)).toISOString();
+    record.preorderSales = [...record.preorderSales.slice(0, -1), { ...sale, confirmedDate, ...fields, merchantPaymentChecked: true,
+      ...(confirmedDate !== sale.confirmedDate ? { confirmedDateEditedAt: updatedAt } : {}) }];
+    return normalizeRecord({ ...record, updatedAt });
   }
   function cancelPreorder(source, input, currentDate = today()) {
     const record = ensureLedger(source);
@@ -576,6 +578,7 @@
       && Boolean(record.preorderCancellation.awaitingMoreRefund) === waiting) throw new Error("退款资料没有变化");
     const timestamp = new Date().toISOString();
     const refund = { ...prior, id: input.id, type: "refund", date, amount: amount / 100, explanation, createdAt: prior?.createdAt ?? timestamp };
+    if (typeof input.awaitingMoreRefund === "boolean") refund.completesMerchantRefund = !waiting;
     record.payments = prior ? record.payments.map(entry => entry.id === prior.id ? refund : entry) : [...record.payments, refund];
     record.preorderCancellation = { ...record.preorderCancellation, refundStatus: "received" };
     if (waiting) record.preorderCancellation.awaitingMoreRefund = true;
@@ -701,8 +704,15 @@
     const firstIds = new Set(first.map(entry => entry.id));
     const secondIds = new Set(second.map(entry => entry.id));
     const key = entry => entry.date + ":" + cents(entry.amount);
-    const unmatchedRefunds = new Set(first.filter(entry => entry.type === "refund" && !secondIds.has(entry.id)).map(key));
-    return second.some(entry => entry.type === "refund" && !firstIds.has(entry.id) && unmatchedRefunds.has(key(entry)));
+    const unmatchedRefunds = new Map();
+    for (const entry of first) {
+      if (entry.type !== "refund" || secondIds.has(entry.id)) continue;
+      const signature = key(entry);
+      if (!unmatchedRefunds.has(signature)) unmatchedRefunds.set(signature, []);
+      unmatchedRefunds.get(signature).push(entry);
+    }
+    return second.some(entry => entry.type === "refund" && !firstIds.has(entry.id) && unmatchedRefunds.get(key(entry))?.some(other =>
+      !entry.merchantRefundPeers?.includes(String(other.id)) && !other.merchantRefundPeers?.includes(String(entry.id))));
   }
   function mergeRecordDetails(primary, secondary, primarySource = primary) {
     const primaryPriceTime = Date.parse(primarySource.fieldUpdatedAt?.purchasePrice) || 0;
@@ -720,6 +730,7 @@
     const newer = { ...primary, paymentLedgerVersion: 1, legacyPaid: sourceLedger.legacyPaid, payments: sourceLedger.payments };
     const older = ensureLedger(secondary);
     const collectionLedger = scope.MiniCollectionLedger;
+    const refundReview = collectionLedger?.merchantRefundReview(sourceLedger, older);
     if (collectionLedger) {
       const current = collectionLedger.suppressMatchedPayments(newer.payments, older.payments);
       older.payments = collectionLedger.suppressMatchedPayments(older.payments, newer.payments);
@@ -730,7 +741,11 @@
       const prior = entries.get(entry.id);
       const aliases = [...new Set([...(prior?.legacyAliases || []), ...(entry.legacyAliases || [])])];
       const paymentAliases = collectionLedger?.mergePaymentAliases(prior?.paymentAliases || [], entry.paymentAliases || []) || [];
-      entries.set(entry.id, { ...entry, ...(aliases.length ? { legacyAliases: aliases } : {}), ...(paymentAliases.length ? { paymentAliases } : {}) });
+      const merchantRefundPeers = [...new Set([...(prior?.merchantRefundPeers || []), ...(entry.merchantRefundPeers || [])])];
+      const completesMerchantRefund = entry.completesMerchantRefund ?? prior?.completesMerchantRefund;
+      entries.set(entry.id, { ...entry, ...(aliases.length ? { legacyAliases: aliases } : {}), ...(paymentAliases.length ? { paymentAliases } : {}),
+        ...(entry.type === "refund" && completesMerchantRefund != null ? { completesMerchantRefund } : {}),
+        ...(merchantRefundPeers.length ? { merchantRefundPeers } : {}) });
     });
     const merged = { ...newer, payments: [...entries.values()] };
     if (ordinary && secondaryPriceTime > primaryPriceTime) {
@@ -766,6 +781,9 @@
     const refundIssue = refundLedgerProblem(merged) || (possibleDuplicateRefund(newer.payments, older.payments)
       ? "两份备份有同日同金额的独立退款，请确认是否为同一笔" : "");
     if (refundIssue) throw Object.assign(Error(refundIssue), { code: "MERGE_PAYMENT_CONFLICT", requiresDecision: true });
+    if (refundReview) throw Object.assign(Error("两份备份都将商家退款标为已完成，请核对最后一笔退款是否重复"), {
+      code: "MERGE_PAYMENT_CONFLICT", requiresDecision: true, kind: "collection-merchant-refund-overlap",
+    });
     const logs = new Map(operationEntries(older).map((entry) => [entry.id, entry]));
     operationEntries(newer).forEach((entry) => logs.set(entry.id, entry));
     if (logs.size) merged.operationLogs = [...logs.values()];

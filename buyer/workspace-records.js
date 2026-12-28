@@ -1,0 +1,134 @@
+import '../mini%20program/investment-data.js?v=1.3.28';
+import '../mini%20program/collection-ledger.js?v=1.3.30';
+import '../mini%20program/data-utils.js?v=1.3.18';
+import '../mini%20program/workspace-business.js?v=1';
+import '../mini%20program/buyer-backup.js?v=1.3.32';
+import '../mini%20program/operation-store.js?v=1.3.32';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js';
+
+const business = globalThis.MiniWorkspaceBusiness;
+const data = globalThis.MiniBuyerBackup;
+const store = new globalThis.MiniOperation.Store();
+const changed = new EventTarget();
+const thumbnails = new Map();
+let opening;
+let cached;
+let generation = 0;
+
+function invalidate(notify = true) {
+  generation++;
+  cached = undefined;
+  if (notify) changed.dispatchEvent(new Event('change'));
+}
+
+business.subscribe(() => invalidate());
+addEventListener('pageshow', event => { if (event.persisted) invalidate(); });
+export const observeOrders = listener => changed.addEventListener('change', listener);
+
+function ready() {
+  opening ??= store.open(business.loadLegacy).catch(error => {
+    opening = undefined;
+    throw error;
+  });
+  return opening;
+}
+
+async function readCurrent() {
+  await ready();
+  return store.getState();
+}
+
+export function accounting(order) {
+  const facts = data.summary(order);
+  const stage = tradeStatus(order);
+  return { ...facts, stage: facts.posted ? 'settled' : stage === 'settled' ? 'review' : stage };
+}
+
+export const statusOf = order => accounting(order).stage;
+
+async function orderIndex(signal) {
+  signal?.throwIfAborted();
+  const version = generation;
+  const request = cached ??= readCurrent().then(({ snapshot, revision }) => indexOrderCards(snapshot.buyerOrders ?? [], revision, accounting));
+  try {
+    const index = await request;
+    signal?.throwIfAborted();
+    return version === generation ? index : orderIndex(signal);
+  } catch (error) {
+    if (cached === request && !signal?.aborted) cached = undefined;
+    throw error;
+  }
+}
+
+export async function getDashboard({ limit = 30, signal, ...filter } = {}) {
+  const { overview, cards } = await orderIndex(signal);
+  const matches = searchOrderCards(cards, filter);
+  return { overview, items: matches.slice(0, limit), total: matches.length, more: matches.length > limit };
+}
+
+export async function getMatchingOrderIds({ signal, ...filter } = {}) {
+  const { cards } = await orderIndex(signal);
+  return searchOrderCards(cards, filter).map(({ id }) => id);
+}
+
+export async function getSelectedOrderCards(ids, signal) {
+  const { byId } = await orderIndex(signal);
+  return ids.map(id => byId.get(id)).filter(Boolean);
+}
+
+export async function getRecordDetail(id) {
+  const { snapshot } = await readCurrent();
+  return snapshot.buyerOrders?.find(order => order.id === id) ?? null;
+}
+
+export async function readReceiptOriginal(photo) {
+  if (photo.blob) return photo.blob;
+  await ready();
+  const asset = await store.asset(photo.assetId);
+  if (!asset || !data.isReceipt(asset) || !data.validPhoto(asset.src)) throw Error('这张小票的原图无法读取。');
+  return restorePhoto({ name: photo.name, dataUrl: asset.src }).blob;
+}
+
+export function readReceiptThumbnail(photo) {
+  if (!photo.assetId) return makeThumbnail(photo.blob);
+  if (thumbnails.has(photo.assetId)) return thumbnails.get(photo.assetId);
+  const request = readReceiptOriginal(photo).then(makeThumbnail).catch(error => {
+    thumbnails.delete(photo.assetId);
+    throw error;
+  });
+  thumbnails.set(photo.assetId, request);
+  if (thumbnails.size > 80) thumbnails.delete(thumbnails.keys().next().value);
+  return request;
+}
+
+export async function saveRecord(record) {
+  await ready();
+  const assets = new Map();
+  const photos = await Promise.all(record.photos.map(async photo => {
+    if (photo.assetId) return { name: photo.name, assetId: photo.assetId };
+    const { name, dataUrl } = await photoToData(photo);
+    const asset = await data.receiptAsset(dataUrl);
+    assets.set(asset.id, asset);
+    return { name, assetId: asset.id };
+  }));
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const current = await store.getState();
+    const before = current.snapshot.buyerOrders?.find(order => order.id === record.id);
+    if ((before?.revision ?? 0) !== record.revision) throw Error('这件商品已在其他页面更新，请关闭详情后重新打开。');
+    if (photos.some(({ assetId }) => !assets.has(assetId) && !before?.photos.some(photo => photo.assetId === assetId))) {
+      throw Error('小票来源已变化，请重新打开订单。');
+    }
+    const next = data.liveOrder({ ...record, updatedAt: Date.now() }, photos, before, current.snapshot);
+    if (next === before) return before;
+    next.revision = Math.max(current.revision + 1, record.revision + 1);
+    store.adopt(current);
+    try {
+      await store.commit(data.withOrder(current.snapshot, next), { actor: '买手', reason: '保存买手订单', importedAssets: [...assets.values()] });
+      invalidate(false);
+      business.announce('buyer');
+      return next;
+    } catch (error) {
+      if (error.code !== 'STALE_REVISION' || attempt === 3) throw error;
+    }
+  }
+}

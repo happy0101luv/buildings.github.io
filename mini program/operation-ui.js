@@ -7,7 +7,9 @@
   const esc = value => escapeHtml(value ?? '');
   const date = MiniOperation.formatOperationDate;
   const money = value => value == null ? '' : `${value > 0 ? '+' : value < 0 ? '−' : ''}¥${(Math.abs(value) / 100).toFixed(2)}`;
-  const moneyFields = new Set(['总价', '实际已付', '剩余待补', '挂价', '成交价', '支出金额', '工资收入', '实际储蓄', '预计储蓄', '当前存款', '付款金额']);
+  const moneyFields = new Set(['总价', '实际已付', '剩余待补', '挂价', '成交价', '支出金额', '工资收入', '实际储蓄', '预计储蓄', '当前存款', '付款金额',
+    '本机到账金额', '备份到账金额', '最终入账金额', '本机退款金额', '备份退款金额', '最终退款金额',
+    '购入费用', '另收邮费', '预计自付运费', '平台手续费', '快递总价', '卖家实付运费', '买家承担运费', '微信实收', '实际净到账', '买手支出', '净到账', '盈亏']);
   const fieldValue = (value, field) => typeof value === 'number' && moneyFields.has(field) ? `¥${value.toFixed(2)}` : jsonValue(value);
   const jsonValue = value => value == null || value === '' ? '未填写' : typeof value === 'boolean' ? value ? '是' : '否' : Array.isArray(value) ? value.map(item => typeof item === 'object' ? Object.entries(item).map(([key, child]) => `${key}：${jsonValue(child)}`).join(' · ') : jsonValue(item)).join('\n') : typeof value === 'object' ? Object.entries(value).map(([key, child]) => `${key}：${jsonValue(child)}`).join('\n') : String(value);
   const source = value => ({ manual: '手动操作', legacy: '历史迁入', import: '合并导入', restore: '恢复上版', clear: '清空数据', fixture: '开发测试' })[value] || '手动操作';
@@ -59,6 +61,9 @@
       const exists = event.module === 'collection' ? state.records.some(record => String(record.id) === event.entityId) : event.module === 'life' ? state.lifeRecords.some(record => String(record.id) === event.entityId) : event.module === 'savings';
       target.innerHTML = `<div class="op-detail-head"><span class="op-detail-icon"><i data-lucide="${icon(event.type)}"></i></span><p>${esc(MiniOperation.modules[event.module])} · ${esc(MiniOperation.types[event.type])}</p><h2>${esc(event.title)}</h2>${event.amountCents != null ? `<strong class="op-detail-money ${event.amountCents > 0 ? 'op-positive' : 'op-negative'}">${money(event.amountCents)}</strong>` : ''}<h3>${esc(event.entityName)}</h3></div><section class="op-panel"><h3>操作信息</h3><dl class="op-info"><div><dt>操作时间</dt><dd>${esc(date(event.occurredAt))}</dd></div>${event.businessDate ? `<div><dt>业务日期</dt><dd>${esc(event.businessDate)}</dd></div>` : ''}<div><dt>操作人</dt><dd>${esc(event.actor)}</dd></div><div><dt>来源</dt><dd>${esc(source(event.source))}</dd></div>${event.note ? `<div><dt>说明</dt><dd>${esc(event.note)}</dd></div>` : ''}</dl>${event.historical ? '<p class="op-hint">这条记录由已有历史迁入；缺少的历史信息保持为空。</p>' : ''}</section><section class="op-panel"><h3>${event.childCount ? '变更汇总' : event.type === 'create' ? '新增时的资料' : event.type === 'delete' ? '删除前的资料' : '变更明细'}</h3>${event.changes.map(change => `<article class="op-change"><h4>${esc(change.field)}</h4><div class="op-change-values"><div><small>变更前</small>${valueMarkup(change.before, assets, change.field)}</div><i data-lucide="arrow-right"></i><div><small>变更后</small>${valueMarkup(change.after, assets, change.field)}</div></div></article>`).join('')}</section>${event.childCount ? `<section class="op-panel op-batch"><h3>逐项变更 · ${event.childCount} 项</h3>${children.rows.map(row).join('')}${children.more ? '<button type="button" class="op-load" data-op-children>加载更多明细</button>' : ''}</section>` : ''}<p class="op-hint">这里保留操作当时的内容，后续资料修改不会改写这条日志。</p>${['collection', 'life', 'savings'].includes(event.module) ? exists ? `<button class="op-related" type="button" data-op-related="${esc(event.id)}">查看当前${event.module === 'collection' ? '藏品' : event.module === 'life' ? '支出' : '储蓄'}<i data-lucide="arrow-up-right"></i></button>` : '<div class="op-deleted">关联资料已删除，历史变更仍保留。</div>' : ''}${event.parentId ? `<button class="op-related" type="button" data-op-open="${esc(event.parentId)}">查看所属批量操作</button>` : ''}`;
       window.lucide?.createIcons?.();
+      if (event.module === 'buyer' && state.buyerOrders?.some(order => order.id === event.entityId)) {
+        target.insertAdjacentHTML('beforeend', `<button class="op-related" type="button" data-op-related="${esc(event.id)}">查看买手订单</button>`);
+      }
       if (history.state?.scrollTop) content.scrollTo({ top: history.state.scrollTop, behavior: 'instant' });
     } catch (error) { if (token === generation && content.querySelector('#operationDetail')) content.querySelector('#operationDetail').innerHTML = `<div class="op-empty">${esc(error.message)}<button type="button" data-op-retry>重新读取</button></div>`; }
   }
@@ -91,6 +96,7 @@
         const entry = await operationStore.get(button.dataset.opRelated);
         if (entry.module === 'collection') return navigate('record-detail', { id: entry.entityId, kind: 'collection' });
         if (entry.module === 'life') return navigate('life-add', { editingId: entry.entityId });
+        if (entry.module === 'buyer') return navigate('buyer-order-detail', { id: entry.entityId });
         if (entry.module === 'savings') { if (/^\d{4}-\d{2}$/.test(entry.entityId)) state.savingsMonth = entry.entityId; return navigate('savings'); }
       }
     } catch (error) { showToast(error.message || '日志操作失败，请重试'); }

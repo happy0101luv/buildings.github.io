@@ -1,0 +1,17 @@
+{
+  "name": "buyer-tracker",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "antd": "6.6.3",
+    "dayjs": "1.11.23",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@ant-design/cssinjs": "2.2.0",
+    "esbuild": "0.28.2"
+  }
+}

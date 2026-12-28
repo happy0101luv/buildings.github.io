@@ -2,6 +2,7 @@
   "use strict";
 
   const data = scope.MiniImportData;
+  const buyerData = scope.MiniBuyerBackup;
   const outcomes = { added: "新增", updated: "更新", deleted: "已删除", duplicate: "重复", retained: "保留本机", pending: "待处理", discarded: "已丢弃" };
   const known = Object.keys(data.sections);
   const visibleCount = new Map();
@@ -75,6 +76,14 @@
 
   function checkCancelled(job) {
     if (job.cancelled) throw Error("已取消导入");
+  }
+
+  function cancelImport(job) {
+    job.cancelled = true;
+    job.reader?.abort();
+    job.finishPreview?.();
+    job.stage = "cancelled";
+    job.file = null;
   }
 
   function parseBackup(bytes) {
@@ -152,10 +161,27 @@
       if (openPendingImport(job, existing)) return;
       const local = await operationStore.archive({ includeRecoveredCovers: true });
       if (local.revision !== operationStore.revision) throw Object.assign(Error("其他页面已更新资料，请刷新后再保存；本次导入未提交"), { code: "STALE_REVISION" });
+      let buyerInput, buyerEntries;
+      if (buyerData.hasOrders(archive)) {
+        buyerInput = await buyerData.read(archive, local.operationAssets, (done, total) => {
+          checkCancelled(job);
+          setStage(job, "checking", "正在核对买手订单与小票", done, total);
+        });
+        buyerEntries = buyerData.preview(buyerInput, local.snapshot);
+        if (buyerData.isBuyer(archive)) archive = { operationLogs: buyerInput.events };
+        else archive = { ...archive, operationAssets: (archive.operationAssets ?? []).filter(asset => !buyerData.isReceipt(asset)) };
+        job.buyerEntries = buyerEntries;
+        job.buyerLimit = 20;
+        job.stage = "buyer-preview";
+        await new Promise(resolve => { job.finishPreview = resolve; repaint(); });
+        job.finishPreview = null;
+        checkCancelled(job);
+      }
       const planned = await data.plan(archive, local, { name: job.name, size: job.size, fingerprint: job.fingerprint, rawFingerprint: job.rawFingerprint }, (done, total) => {
         checkCancelled(job);
         setStage(job, "checking", "正在校验历史图片", done, total);
       }, existing?.receipt);
+      if (buyerInput) buyerData.apply(buyerInput, buyerEntries, planned);
       checkCancelled(job);
       job.pending = planned.receipt.conflicts.map(({ name, section, reason }) => ({ name, section, reason }));
       Object.assign(job, { stage: "preview", text: "校验完成，准备保存无冲突记录", total: 0 });
@@ -205,7 +231,7 @@
     state.failedCovers.clear();
     state.coverRetries.clear();
     state.selectedYear = state.records.length ? "all" : businessYear();
-    state.lifeYear = state.lifeRecords.length ? "all" : businessYear();
+    state.lifeYear = state.lifeRecords.length || state.buyerOrders?.length ? "all" : businessYear();
   }
 
   function details(rows) {
@@ -225,14 +251,37 @@
 
   function summaryFor(receipt, name) {
     const counts = { added: 0, updated: 0, deleted: 0, duplicate: 0, retained: 0, pending: 0, discarded: 0 };
-    for (const row of receipt.rows[name]) counts[row.status]++;
+    for (const row of receipt.rows[name] || []) counts[row.status]++;
     for (const item of receipt.conflicts) if (item.section === name && item.status !== "resolved") counts[item.status]++;
     return counts;
+  }
+
+  function buyerTotalsText(totals) {
+    return `新增 ${totals.added} 单 · 更新 ${totals.updated} 单 · 重复 ${totals.duplicate} 单 · 保留本机 ${totals.retained} 单 · ${totals.photos} 张小票。` +
+      `本次新增或更新的 ${totals.posted} 笔已结算订单，支出 ${ledgerMoney(totals.expense)}，收入 ${ledgerMoney(totals.income)}，盈利 ${ledgerMoney(totals.profit)}。${totals.pending} 笔保留订单进度或待核对。`;
+  }
+
+  function buyerPreview(entry, index) {
+    const { order, before, overlaps } = entry;
+    const facts = buyerData.summary(order);
+    const values = row => `支出 ${row.expense == null ? "待核对" : ledgerMoney(row.expense)} · 收入 ${row.receipt == null ? "待核对" : ledgerMoney(row.receipt)} · 结算日期 ${row.settledDate || "待补"}`;
+    return `<div class="import-block buyer-import-item" data-buyer-preview-row="${index}"><h3>${e(order.name)}</h3><p>${e(values(facts))} · ${order.photos.length} 张小票</p>
+      ${before && !entry.same ? `<p>本机版 ${e(values(buyerData.summary(before)))}</p><label><input type="checkbox" data-buyer-use ${entry.useIncoming ? "checked" : ""}> 采用备份版本</label>` : `<p>${before ? "已有相同订单" : "新增订单"} · ${e(facts.status)}</p>`}
+      ${facts.needsReceipt ? `<label><input type="checkbox" data-buyer-confirm-receipt ${entry.confirmReceipt ? "checked" : ""}> 我已核对，按备份的净到账金额入账</label>` : ""}
+      ${overlaps.length ? `<p>可能重复的原账单</p>${overlaps.map(row => `<label><input type="checkbox" data-buyer-link="${e(row.id)}" ${entry.selectedLinks.includes(row.id) ? "checked" : ""}> ${e(`${row.label} ${row.date} ${ledgerMoney(row.cents)}`)}</label>`).join("")}
+        <label>重复核对 <select data-buyer-overlap><option value="">暂缓该单入账</option><option value="link" ${entry.resolveOverlap === "link" ? "selected" : ""}>关联以上账单，只计买手一行</option><option value="separate" ${entry.resolveOverlap === "separate" ? "selected" : ""}>确认是独立订单</option></select></label>` : ""}</div>`;
   }
 
   function resultView() {
     const id = pathId();
     if (!id && run && run.stage !== "done") {
+      if (run.stage === "buyer-preview") {
+        const visible = run.buyerEntries.slice(0, run.buyerLimit);
+        return `<section class="page import-page" id="importPage"><h2>买手备份导入预览</h2><p>${e(run.name)} · ${run.buyerEntries.length} 笔订单</p>
+          <p id="buyerImportTotals" class="import-block" role="status">${e(buyerTotalsText(buyerData.totals(run.buyerEntries)))}</p>
+          <div class="import-actions"><button type="button" class="import-primary" data-buyer-import-confirm>确认导入</button><button type="button" data-import-cancel>取消导入</button></div>
+          ${visible.map(buyerPreview).join("")}${visible.length < run.buyerEntries.length ? '<button type="button" data-buyer-import-more>显示更多订单</button>' : ""}</section>`;
+      }
       if (run.stage === "failed" || run.stage === "cancelled") {
         return `<section class="page import-page" id="importPage"><h2>${run.stage === "failed" ? "导入失败" : "已取消导入"}</h2><p>${e(run.error || run.name)}</p><p>本次导入未写入数据。</p>
           <div class="import-actions">${run.stage === "failed" ? '<button type="button" data-import-retry>重试此文件</button>' : ""}<button type="button" data-go="profile">返回资料保险箱</button></div></section>`;
@@ -248,13 +297,15 @@
     const rolledBack = (result.restoreEpoch || 0) < operationStore.restoreEpoch;
     const legacyReceipts = result.legacyReceipts || [];
     const legacyLimit = visibleCount.get("legacy-receipts") || 20;
-    const hasWrites = legacyReceipts.length > 0 || known.some(section => result.rows[section].some(row => ["added", "updated", "deleted"].includes(row.status)));
+    const voucherWarning = rolledBack ? "" : voucherNotices(result);
+    const hasWrites = legacyReceipts.length > 0 || known.some(section => (result.rows[section] || []).some(row => ["added", "updated", "deleted"].includes(row.status)));
     const blocks = known.map(section => {
-      const rows = result.rows[section].filter(row => !["duplicate", "retained"].includes(row.status));
-      const skipped = result.rows[section].filter(row => ["duplicate", "retained"].includes(row.status));
+      const entries = result.rows[section] || [];
+      const rows = entries.filter(row => !["duplicate", "retained"].includes(row.status));
+      const skipped = entries.filter(row => ["duplicate", "retained"].includes(row.status));
       const discarded = result.conflicts.filter(item => item.section === section && item.status === "discarded").map(item => ({ name: item.name, status: "discarded", detail: item.reason }));
       const limit = visibleCount.get(section) || 20;
-      const hasSource = result.present[section] || result.rows[section].length || result.conflicts.some(item => item.section === section);
+      const hasSource = result.present[section] || entries.length || result.conflicts.some(item => item.section === section);
       return `<section class="import-block" id="import-section-${section}"><h3>${data.sections[section]}</h3>
         ${rows.length ? details(rows.slice(0, limit)) : `<p>${hasSource ? "本组暂无已新增或更新的记录" : "文件未包含"}</p>`}
         ${rows.length > limit ? `<button class="import-link" type="button" data-import-more="${section}">展开更多（${limit} / ${rows.length}）</button>` : ""}
@@ -271,6 +322,8 @@
         <dl class="import-legacy-receipts">${legacyReceipts.slice(0, legacyLimit).map(row => `<div><dt>${e(row.name)}</dt><dd>¥${formatMoney(row.amountCents / 100)}<small>${e(row.year)} 年到账</small></dd></div>`).join("")}</dl>
         ${legacyReceipts.length > legacyLimit ? `<button type="button" class="import-link" data-import-more="legacy-receipts">展开更多（${legacyLimit} / ${legacyReceipts.length}）</button>` : ""}
       </details></section>` : ""}
+      ${voucherWarning}
+      ${result.buyerSummary ? `<p class="import-block">${e(buyerTotalsText(result.buyerSummary))}</p><div class="import-actions"><button type="button" data-go="buyer-orders">查看买手订单</button></div>` : ""}
       ${blocks}
       ${pending.length ? `<section class="import-block"><h3>待处理冲突</h3>${conflictsTable(pending.slice(0, visibleCount.get("conflicts") || 20), !rolledBack)}
         ${pending.length > (visibleCount.get("conflicts") || 20) ? '<button class="import-link" type="button" data-import-more="conflicts">展开更多冲突</button>' : ""}</section>` : ""}
@@ -282,6 +335,38 @@
         <p>本机储蓄入账 ${result.savingsDelta < 0 ? "-" : "+"}¥${(Math.abs(result.savingsDelta) / 100).toLocaleString("zh-CN", { minimumFractionDigits: 2 })}</p>
       </section><div class="import-actions">${pending.length && !rolledBack ? '<button type="button" data-import-review="" class="import-primary">处理冲突</button>' : ""}
         <button type="button" data-go="profile">${pending.length ? "稍后处理" : "返回资料保险箱"}</button></div></section>`;
+  }
+
+  function voucherNotices(receipt) {
+    if (!receipt.linkedVoucherIds?.length) return "";
+    const pending = new Set(receipt.conflicts.filter(row => row.section === "life" && row.status !== "resolved").map(row => row.key));
+    const ids = new Set(receipt.linkedVoucherIds);
+    const vouchers = state.lifeRecords.filter(row => ids.has(String(row.id)) && !pending.has(String(row.id))
+      && row.category === "收藏" && row.collectionPaymentRef);
+    if (!vouchers.length) return "";
+    const ledger = scope.MiniCollectionLedger;
+    const payments = ledger.paymentAssociations(state.records.flatMap(ledger.paymentRows));
+    const differences = vouchers.flatMap(row => {
+      const payment = payments.get(row.collectionPaymentRef);
+      const issue = data.voucherPaymentReview(row, payment);
+      return issue ? [{ row, payment, issue }] : [];
+    });
+    const notice = (id, rows, title, description, details) => {
+      if (!rows.length) return "";
+      const limit = visibleCount.get(id) || 20;
+      return `<section class="import-block" id="${id}"><details open>
+        <summary>${rows.length} 笔${title}</summary><p>${description}</p>
+        <ul>${rows.slice(0, limit).map(entry => `<li><button type="button" class="import-link" data-import-voucher="${e(entry.row.id)}">核对 ${e(entry.row.name)}</button>
+          <div>${details(entry)}</div></li>`).join("")}</ul>
+        ${rows.length > limit ? `<button type="button" class="import-link" data-import-more="${id}">展开更多（${limit} / ${rows.length}）</button>` : ""}
+        </details></section>`;
+    };
+    const amount = notice("importVoucherMismatches", differences.filter(entry => entry.issue !== "period"), "关联凭证待核对",
+      "点开凭证核对金额或修改关联。", ({ row, payment }) => `凭证金额 ¥${formatMoney(row.amount)} · ${payment ? `收藏付款金额 ¥${formatMoney(-payment.cents / 100)}` : "原收藏付款无法找到"}`);
+    const period = notice("importCrossPeriodVouchers", differences.filter(entry => entry.issue === "period"), "关联凭证跨期入账",
+      "这些凭证按收藏付款日期统计。点开凭证可以核对或修改关联。",
+      ({ row, payment }) => `凭证日期 ${e(ledgerDate(row.date))} · 收藏付款日期 ${payment.dates.map(date => e(ledgerDate(date))).join("、")}`);
+    return amount + period;
   }
 
   const cell = value => e(value == null || value === "" ? "未填写" : value);
@@ -309,6 +394,10 @@
     }
     const choice = view.sourceChoices?.find(item => `source-${item.field}` === name);
     if (choice) return [choice.label, choice.labels.map(label => choice.local[label]), choice.labels.map(label => choice.incoming[label])];
+    if (name === "source-merchant-refund" && view.merchantRefundGroup) {
+      const { local, incoming } = view.merchantRefundGroup;
+      return ["商家退款", local, incoming];
+    }
     const refundGroup = /^source-buyer-refund-(\d+)$/.exec(name);
     if (refundGroup) {
       const group = view.buyerRefundGroups[Number(refundGroup[1])];
@@ -318,6 +407,11 @@
     if (receiptGroup) {
       const group = view.receiptGroups[Number(receiptGroup[1])];
       if (group) return ["售出到账", group.key, group.local, group.incoming];
+    }
+    const dateGroup = /^source-preorder-date-(\d+)$/.exec(name);
+    if (dateGroup) {
+      const group = view.preorderDateGroups[Number(dateGroup[1])];
+      if (group) return [preorderDateLabel(group), group.key, group.local, group.incoming];
     }
     if (name === "coverSource" && view.coverChoice) {
       const { label, local, incoming } = view.coverChoice;
@@ -504,26 +598,50 @@
   function buyerRefundComparison(groups, editing, saleMatch) {
     const info = refund => `${e(refund.date)} · ¥${formatMoney(refund.amountCents / 100)}${refund.voided ? " · 已撤回" : refund.returned ? " · 已收回藏品" : ""}${refund.reference ? ` · ${e(refund.reference)}` : ""}`;
     return groups.map((group, i) => {
-      const title = group.sameId ? "同编号退款有冲突" : group.sameReference ? "同凭证退款有冲突"
+      const title = group.closing ? "两端都登记了整单退款" : group.sameId ? "同编号退款有冲突" : group.sameReference ? "同凭证退款有冲突"
         : group.changed ? "已核对的退款有更新" : `${e(group.date)} · ¥${formatMoney(group.amountCents / 100)}`;
-      const label = group.sameId ? "核对同编号退款" : group.sameReference ? "核对同凭证退款"
+      const label = group.closing ? "核对两端的整单退款" : group.sameId ? "核对同编号退款" : group.sameReference ? "核对同凭证退款"
         : group.changed ? "核对更正后的退款" : `核对退款 ${e(group.date)}`;
       const required = group.changed || saleMatch;
       return `<tr><th scope="row">${title}</th><td>${group.changed ? info(group.local) : `${group.local.length} 笔可能重复`}</td>
         <td>${group.changed ? info(group.incoming) : `${group.incoming.length} 笔可能重复`}</td>
         <td>${editing ? `<select name="source-buyer-refund-${i}" aria-label="${label}" ${required ? "required" : ""}>
           <option value="">${required ? "选择核对结果" : "沿用上方选择"}</option><option value="local">保留本机这笔</option>
-          <option value="incoming">保留备份这笔</option>${group.changed ? "" : '<option value="both">确认是独立退款</option>'}</select>` : "本机和备份的其他退款会保留"}</td></tr>`;
+          <option value="incoming">保留备份这笔</option>${!group.changed || group.closing ? '<option value="both">确认是独立退款</option>' : ""}</select>${group.closing ? "<small>两笔都发生时，只冲回一次藏品成本。</small>" : ""}` : "本机和备份的其他退款会保留"}</td></tr>`;
+    }).join("");
+  }
+
+  function merchantRefundComparison(group, editing) {
+    if (!group) return "";
+    const info = refund => `${e(refund.date)} · ¥${formatMoney(Number(refund.amount))}${refund.explanation ? `<small>${e(refund.explanation)}</small>` : ""}`;
+    return `<tr><th scope="row">两端均已完成商家退款</th><td>${info(group.local)}</td><td>${info(group.incoming)}</td>
+      <td>${editing ? '<select name="source-merchant-refund" aria-label="核对两端的商家退款" required><option value="">选择核对结果</option><option value="local">保留本机这笔</option><option value="incoming">保留备份这笔</option><option value="both">确认是两笔独立到账</option></select>' : "其他商家退款会保留"}</td></tr>`;
+  }
+
+  const preorderDateLabel = group => group.field === "buyerConfirmedDate" ? "买家收货日期" : "结清日期";
+  function preorderDateComparison(groups, editing) {
+    return groups.map((group, i) => {
+      const label = preorderDateLabel(group);
+      return `<tr><th scope="row">${label}</th><td>${e(group.local)}</td><td>${e(group.incoming)}</td>
+        <td>${editing ? `<select name="source-preorder-date-${i}" aria-label="核对${label}" required>
+          <option value="">选择实际日期</option><option value="local">用本机日期</option><option value="incoming">用备份日期</option></select>` : "待核对"}</td></tr>`;
     }).join("");
   }
 
   function receiptComparison(groups, editing) {
-    const info = entry => `${e(entry.date || "日期待补")} · ¥${formatMoney(entry.amountCents / 100)}${entry.voided ? " · 已撤回" : ""}`;
+    const info = entry => entry.amountCents == null ? "已撤回，原金额和日期未保留"
+      : `${e(entry.date || "日期待补")} · ¥${formatMoney(entry.amountCents / 100)}${entry.voided ? " · 已撤回" : ""}`;
     return groups.map((group, i) => {
-      const label = group.sameId ? "核对同编号到账" : group.changed ? "核对更正后的到账" : `核对到账 ${group.date || "日期待补"} ${formatMoney(group.amountCents / 100)}`;
-      const title = group.sameId ? "同编号到账有冲突" : group.changed ? "已核对的到账有更新" : `售出到账 · ${info(group.local)}`;
-      return `<tr><th scope="row">${title}</th><td>${group.changed ? info(group.local) : "本机 1 笔"}</td><td>${group.changed ? info(group.incoming) : "备份 1 笔"}</td>
-        <td>${editing ? `<select name="source-receipt-${i}" aria-label="${e(label)}" required><option value="">选择核对结果</option><option value="local">同一笔，保留本机资料</option><option value="incoming">同一笔，保留备份资料</option>${group.changed ? "" : '<option value="both">两笔独立到账，全部保留</option>'}</select>` : "其他到账保留"}</td></tr>`;
+      const label = group.finalReceiptPair ? "核对两端的末次到账" : group.linkedRefunds ? "核对撤回到账及买家退款" : group.withdrawal ? "核对历史到账撤回" : group.summary ? "核对历史到账" : group.sameId ? "核对同编号到账" : group.changed ? "核对更正后的到账" : `核对到账 ${group.date || "日期待补"} ${formatMoney(group.amountCents / 100)}`;
+      const title = group.finalReceiptPair ? "两端均已标记到账结清" : group.linkedRefunds ? "撤回到账后仍有退款" : group.withdrawal ? "历史撤回与到账明细" : group.summary ? "历史到账资料有差异" : group.sameId ? "同编号到账有冲突" : group.changed ? "已核对的到账有更新"
+        : group.differentAmount ? "同一天的到账金额不同"
+        : group.unknownDate ? "同金额到账有日期待补" : group.partialDate ? "同金额到账的日期范围重叠" : `售出到账 · ${info(group.local)}`;
+      const showDetails = group.finalReceiptPair || group.changed || group.partialDate || group.unknownDate || group.differentAmount;
+      const option = (entry, source) => group.linkedRefunds ? entry.voided ? "撤回到账，确认退款按扣款日入账" : `保留${source}的实际到账`
+        : group.withdrawal ? entry.voided ? "这笔已撤回" : "保留这笔实际到账" : `同一笔，保留${source}资料`;
+      const refunds = group.linkedRefunds?.map(refund => `${e(refund.date)} · ¥${formatMoney(refund.amountCents / 100)}`).join("<br>");
+      return `<tr><th scope="row">${title}${refunds ? `<small>已有退款<br>${refunds}</small>` : ""}</th><td>${showDetails ? info(group.local) : "本机 1 笔"}</td><td>${showDetails ? info(group.incoming) : "备份 1 笔"}</td>
+        <td>${editing ? `<select name="source-receipt-${i}" aria-label="${e(label)}" required><option value="">选择核对结果</option><option value="local">${option(group.local, "本机")}</option><option value="incoming">${option(group.incoming, "备份")}</option>${group.changed ? "" : '<option value="both">两笔独立到账，全部保留</option>'}</select>` : "其他到账保留"}</td></tr>`;
     }).join("");
   }
 
@@ -566,6 +684,8 @@
       <form id="importConflictForm"><p class="import-error" role="alert">${e(reviewError || draft.error || "")}</p>
       ${draft.deletion ? `<p>备份删除时间 ${e(deletionTime || "未知")}</p>
         ${draft.deletion.archive ? "<p>归档后仍可在收藏账单查看收付款。</p>" : ""}
+        ${draft.deletion.merchantTask === "payment" ? "<p>商家尾款仍可在预定待办登记。</p>"
+          : draft.deletion.merchantTask === "arrival" ? "<p>尚未到货，可在预定待办继续跟进。</p>" : ""}
         ${draft.deletion.exists ? "" : "<p>本机记录已删除。</p>"}
         <table class="import-table import-compare"><thead><tr><th scope="col">字段</th><th scope="col">本机记录</th><th scope="col">备份删除前</th></tr></thead><tbody>
           ${draft.deletion.fields.map(item => `<tr><th scope="row">${e(item.label)}</th><td>${cell(data.display(item.label, item.local))}</td><td>${cell(data.display(item.label, item.source))}</td></tr>`).join("")}
@@ -574,7 +694,9 @@
         ${coverComparison(draft.coverChoice, editMode)}
         ${draft.sourceChoices?.map(item => sourceComparison(item, editMode)).join("") || ""}
         ${saleMatchComparison(draft.saleMatch, editMode)}
+        ${preorderDateComparison(draft.preorderDateGroups, editMode)}
         ${buyerRefundComparison(draft.buyerRefundGroups, editMode, draft.saleMatch)}
+        ${merchantRefundComparison(draft.merchantRefundGroup, editMode)}
         ${receiptComparison(draft.receiptGroups, editMode)}
         ${draft.payments.map(item => paymentEditor(item, editMode, finalPayments.get(item.id))).join("")}</tbody></table>
         ${editMode && pending.kind === "collection-legacy-overlap" ? '<label class="import-check"><input type="checkbox" name="confirm-distinct-legacy-payments">我已确认所选付款明细与历史已付汇总互不重复</label>' : ""}
@@ -621,11 +743,17 @@
       if (action === "delete" && !draft.deletion) throw Error("请重新打开待确认的删除操作");
       const value = action === "discard" || action === "delete" ? null : data.candidate(active, draft, form);
       const planned = data.resolve(saved, active, value, action === "discard", action === "restore");
+      const receiptReviews = active.section === "collection" && value && draft.mergeSaleHistory ? draft.receiptGroups.flatMap((group, i) => {
+        const selected = form?.get(`source-receipt-${i}`);
+        return ["local", "incoming"].includes(selected) || selected === "both" && group.finalReceiptPair
+          ? [{ recordId: value.id, recordName: value.name, local: group.local, incoming: group.incoming, selected }] : [];
+      }) : [];
+      const buyerRefundReviews = data.buyerRefundReviews(draft, form, value);
       // A different tab may have committed unrelated changes before this review was opened.
       syncImportedSnapshot(saved);
       await persistBusiness(planned.snapshot, "处理导入冲突", {
         mode: "import", note: `处理备份中的「${active.name}」`, importedEvents: planned.importedEvents, importedAssets: planned.importedAssets,
-        importResult: planned.receipt, importDeletionDecision: planned.importDeletionDecision,
+        importResult: planned.receipt, importDeletionDecision: planned.importDeletionDecision, receiptReviews, buyerRefundReviews,
       });
       result = planned.receipt;
       review = { revision: operationStore.revision, snapshot: operationStore.snapshot, receipt: result,
@@ -681,6 +809,7 @@
   }
 
   function bind() {
+    if (state.route !== "import-result" && run?.stage === "buyer-preview") cancelImport(run);
     if (state.route === "profile") {
       for (const button of content.querySelectorAll("[data-import-result]")) {
         button.addEventListener("click", () => goToResult(button.dataset.importResult));
@@ -692,17 +821,41 @@
     const id = pathId();
     const inReview = state.route === "import-conflicts";
     if (id && (inReview ? review?.receipt.id !== id : result?.id !== id)) readView(id, inReview);
+    root.addEventListener("change", event => {
+      const row = event.target.closest("[data-buyer-preview-row]");
+      if (!row || run?.stage !== "buyer-preview") return;
+      const entry = run.buyerEntries[Number(row.dataset.buyerPreviewRow)];
+      if (event.target.matches("[data-buyer-use]")) entry.useIncoming = event.target.checked;
+      if (event.target.matches("[data-buyer-confirm-receipt]")) entry.confirmReceipt = event.target.checked;
+      if (event.target.matches("[data-buyer-link]")) {
+        const links = new Set(entry.selectedLinks);
+        const id = event.target.dataset.buyerLink;
+        if (event.target.checked) links.add(id);
+        else links.delete(id);
+        entry.selectedLinks = [...links];
+      }
+      if (event.target.matches("[data-buyer-overlap]")) entry.resolveOverlap = event.target.value;
+      root.querySelector("#buyerImportTotals").textContent = buyerTotalsText(buyerData.totals(run.buyerEntries));
+    });
     root.addEventListener("click", event => {
       const button = event.target.closest("button");
       if (!button) return;
       const key = button.dataset;
       if (Object.hasOwn(key, "importCancel")) {
         if (!usable() || run.stage === "saving") return;
-        run.cancelled = true;
-        run.reader?.abort();
-        run.stage = "cancelled";
-        run.file = null;
+        cancelImport(run);
         repaint();
+      } else if (Object.hasOwn(key, "buyerImportConfirm")) {
+        if (run?.stage === "buyer-preview") {
+          run.stage = "checking";
+          run.finishPreview?.();
+          repaint();
+        }
+      } else if (Object.hasOwn(key, "buyerImportMore")) {
+        const top = content.scrollTop;
+        run.buyerLimit += 20;
+        repaint();
+        content.scrollTop = top;
       } else if (Object.hasOwn(key, "importRetry")) runImport(run.file);
       else if (Object.hasOwn(key, "importReselect")) {
         navigate("profile");
@@ -717,6 +870,8 @@
         repaint();
         content.scrollTop = top;
         if (section?.id && foldIndex >= 0) document.getElementById(section.id)?.querySelectorAll(":scope > details")[foldIndex]?.setAttribute("open", "");
+      } else if (key.importVoucher) {
+        if (state.lifeRecords.some(row => String(row.id) === key.importVoucher)) navigate("life-add", { editingId: key.importVoucher });
       } else if (key.importJump) document.getElementById(`import-section-${key.importJump}`)?.scrollIntoView({ block: "start" });
       else if (Object.hasOwn(key, "importReview")) {
         selected = key.importReview;
@@ -808,10 +963,11 @@
         }
         const paidLabel = (record) => `¥${formatMoney(scope.MiniInvestment.paidCents(record) / 100)}`;
         label.textContent = `${draft.local ? `本机累计实付 ${paidLabel(draft.local)} · ` : ""}合并后累计实付 ${paidLabel(next)}`;
-        if (draft.saleMatch || item.kind === "collection-buyer-refund-overlap") {
+        if (draft.merchantRefundGroup) label.textContent += ` · 合并后商家退款 ¥${formatMoney(scope.MiniInvestment.refundCents(next) / 100)}`;
+        if (draft.saleMatch || draft.preorderDateGroups.length || ["collection-buyer-refund-overlap", "collection-receipt-overlap"].includes(item.kind)) {
           const ledger = scope.MiniCollectionLedger;
           const totals = ledger.totals(ledger.recordRows(next));
-          if (draft.saleMatch) label.textContent += ` · 合并后到账 ¥${formatMoney(totals.revenue / 100)}`;
+          if (draft.saleMatch || draft.preorderDateGroups.length || draft.receiptGroups.length) label.textContent += ` · 合并后到账 ¥${formatMoney(totals.revenue / 100)}`;
           label.textContent += ` · 合并后已退买家 ¥${formatMoney(totals.buyerRefund / 100)}`;
         }
       }

@@ -34,6 +34,7 @@
 .inv-badge.paused, .inv-badge.sold { color: var(--muted); background: #eeeae4; }
 .inv-note h3 { display: block; min-width: 0; margin: 0; font-size: 13px; font-weight: 650; line-height: 20px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inv-note-bottom { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; min-width: 0; }
+.inv-note-actions { display: grid; gap: 4px; justify-items: end; justify-self: end; }
 .inv-note-bottom strong { display: block; min-width: 0; font-size: 14px; line-height: 22px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inv-note-buyer .inv-note-main { container-type: inline-size; }
 .inv-note-values { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 1px 6px; }

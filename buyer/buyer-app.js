@@ -1,0 +1,1984 @@
+import {
+  actualProfit, calculatedPayout, cancelSale, cardFinanceLane, channels, commitImport, createBackup, dateFields, dealPrice, estimatedProfit, estimateXianyuFee, findOperationTransfer,
+  formatMoney, getImportConflict, getOperation, getTransfer, getVersionReview, hasWechat, hasXianyu, imageBytes,
+  imageLimit, imageTypes, isEstimatedOrder, isWechatPaid, listOperations, listTransfers, listVersions, localDate, logExport, mailModes, migrateStorage, moneyFields,
+  normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
+  prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
+  sharedSellerPostage, shippingPayers, statusLabels, textFields,
+} from './records.js';
+import * as legacyRecords from './records.js';
+import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
+import { parseShippingDetails } from './shipping-address.mjs';
+
+const byId = (id) => document.getElementById(id);
+const editor = byId('editor');
+const editorForm = byId('editorForm');
+const orderDetail = byId('orderDetail');
+const orderDetailBody = byId('orderDetailBody');
+const newButton = byId('newRecord');
+const backup = byId('backup');
+const activity = byId('dataActivity');
+const profitBoard = byId('profitBoard');
+const list = byId('recordList');
+const search = byId('search');
+const channelFilter = byId('channelFilter');
+const workspaceParams = new URLSearchParams(location.search);
+const sharedBuyer = new URL('.', import.meta.url).pathname.endsWith('/buyer/');
+const backupHandoff = !sharedBuyer && workspaceParams.get('panel') === 'backup' && workspaceParams.get('from') === 'my';
+const legacyBuyer = !sharedBuyer && (workspaceParams.get('legacy') === '1' || backupHandoff);
+if (!sharedBuyer && !legacyBuyer) {
+  location.replace(`http://127.0.0.1:4322/workspace/buyer/${location.search}`);
+  await new Promise(() => {});
+}
+const inWorkspace = sharedBuyer || backupHandoff;
+if (sharedBuyer) await import(new URL('../assets/workspace-navigation.js?v=4', location.href).href);
+const records = sharedBuyer ? await import('./workspace-records.js') : legacyRecords;
+const workspace = window.WanwuWorkspace;
+const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
+const phoneViewport = matchMedia('(max-width: 660px)');
+const viewPreferenceKey = 'buyer-view-mode';
+const workspaceListKey = 'buyer-workspace-list';
+const field = (name) => editorForm.elements.namedItem(name);
+const editableMoneyFields = moneyFields.filter((key) => !['payoutAmount', 'expectedPostage'].includes(key));
+const payoutInputs = ['price', 'postageQuote', 'expectedFee'];
+const tradeStages = [...editorForm.querySelectorAll('[data-trade-stage]')];
+const broadcast = new BroadcastChannel('buyer-tracker');
+const actionLabels = {
+  unsold: ['登记成交', 'dealSection'], cancelled: ['登记成交', 'dealSection'], ship: ['登记发货', 'shippingSection'],
+  confirm: ['确认收货', 'confirmationSection'], payout: ['登记到账', 'settlementSection'],
+  review: ['核对资料', 'settlementSection'], settled: ['查看收益', 'settlementSection'], archived: ['查看详情', 'productSection'],
+};
+const escaping = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const dashboardCacheKey = 'buyer-dashboard-v1';
+const pageSize = 30;
+let pageLimit = pageSize;
+let readController;
+let readTimer;
+let listRetry;
+let detailGeneration = 0;
+let openedDetail;
+let detailPhotoUrls = [];
+let dataState = 'opening';
+let readError = '';
+let waitingForList = true;
+let slowRead = false;
+let migrationError = '';
+let migrationDone = false;
+let migrationRunning = false;
+let migrationRefresh;
+let listMarkup = '';
+let currentFilter = 'all';
+let editing;
+let recalculateLegacyPayout = false;
+let platformFeeInputMode = 'initial';
+let recalculateLegacyFreight = false;
+let postageFromShare = false;
+let activeStage = 'productSection';
+let dealAccessible = false;
+let photos = [];
+let photoUrls = [];
+let thumbnailGeneration = 0;
+let receiptGeneration = 0;
+let originalReceiptUrl;
+let dirty = false;
+let saving = false;
+let confirmingExit = false;
+let addingPhotos = false;
+let importJob = null;
+let activityBusy = false;
+let toastTime;
+let editorGeneration = 0;
+const chosenView = readViewPreference();
+if (inWorkspace) restoreWorkspaceList();
+let dashboard = readDashboardCache();
+let dashboardKey = dashboard ? JSON.stringify(['all', '', '']) : '';
+let fromCache = Boolean(dashboard);
+const selectedOrderIds = new Set();
+let selectingOrders = false;
+let bulkSelection;
+let profitBoardRead;
+let profitBoardMarkup = '';
+
+function readDashboardCache() {
+  try {
+    const raw = localStorage.getItem(dashboardCacheKey);
+    if (!raw || raw.length > 48000) return null;
+    const saved = JSON.parse(raw);
+    if (!saved.overview?.complete || !Number.isSafeInteger(saved.overview.revision) || !Array.isArray(saved.items)
+      || saved.items.length > pageSize || saved.items.some((item) => !Object.hasOwn(statusLabels, item.status))) return null;
+    return saved;
+  } catch { return null; }
+}
+
+function writeDashboardCache(data) {
+  if (!data.overview.complete) return;
+  const items = data.items.slice(0, pageSize).map(({ id, name, channel, mailMode, wechatState, cost, price, status, actual, profit, breakdown }) =>
+    ({ id, name, channel, mailMode, wechatState, cost, price, status, actual, profit, breakdown }));
+  try {
+    localStorage.setItem(dashboardCacheKey, JSON.stringify({ overview: data.overview, items, total: data.total, more: data.total > items.length }));
+  } catch { /* The committed database can be read without a local mirror. */ }
+}
+
+function readViewPreference() {
+  const requested = workspaceParams.get('view');
+  if (requested === 'web' || requested === 'mini') {
+    try { localStorage.setItem(viewPreferenceKey, requested); } catch {}
+    return requested;
+  }
+  try {
+    const stored = localStorage.getItem(viewPreferenceKey);
+    return stored === 'web' || stored === 'mini' ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function restoreWorkspaceList() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(workspaceListKey));
+    if (!saved) return;
+    if (Object.hasOwn(statusLabels, saved.filter) || saved.filter === 'all') currentFilter = saved.filter;
+    if (typeof saved.query === 'string') search.value = saved.query;
+    if (Object.hasOwn(channels, saved.channel)) channelFilter.value = saved.channel;
+  } catch {}
+}
+
+function saveWorkspaceList() {
+  if (!inWorkspace) return;
+  try { sessionStorage.setItem(workspaceListKey, JSON.stringify({ filter: currentFilter, query: search.value, channel: channelFilter.value })); } catch {}
+}
+
+function showView() {
+  const view = chosenView ?? (phoneViewport.matches ? 'mini' : 'web');
+  document.documentElement.dataset.view = view;
+  const home = new URL(workspace?.url('home') ?? byId('workspaceHome').href);
+  home.searchParams.set('view', view);
+  byId('workspaceHome').href = home.href;
+  for (const id of ['workspaceBackup', 'backupReturnMy']) {
+    const anchor = byId(id);
+    const my = new URL(workspace?.url('my', { from: 'buyer', panel: 'backup' }) ?? anchor.href);
+    my.searchParams.set('view', view);
+    anchor.href = my.href;
+  }
+  byId('workspaceBackup').hidden = !sharedBuyer;
+  byId('openBackup').hidden = sharedBuyer;
+  byId('backupReturnMy').hidden = !backupHandoff;
+  newButton.hidden = legacyBuyer;
+  byId('editRecord').hidden = legacyBuyer;
+  if (inWorkspace) document.title = `买手 Buyer · ${view === 'mini' ? '小程序版' : '网页版'}`;
+}
+
+phoneViewport.addEventListener('change', showView);
+workspace?.watch(showView);
+window.addEventListener('pagehide', saveWorkspaceList);
+showView();
+
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (character) => escaping[character]);
+}
+
+function moneyClass(amount) {
+  if (amount > 0) return 'is-profit';
+  if (amount < 0) return 'is-loss';
+  return '';
+}
+
+function notify(message) {
+  const toast = byId('toast');
+  toast.textContent = message;
+  toast.hidden = false;
+  clearTimeout(toastTime);
+  toastTime = setTimeout(() => { toast.hidden = true; }, 3200);
+}
+
+function downloadJson(content, filename) {
+  const blob = new Blob([content], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  return blob.size;
+}
+
+function exportFilename(prefix) {
+  const timestamp = new Date().toTimeString().slice(0, 8).replaceAll(':', '-');
+  return `${prefix}-${localDate()}-${timestamp}.json`;
+}
+
+async function exportJson(title, filename, build, versionId) {
+  let bytes;
+  try {
+    bytes = downloadJson(await build(), filename);
+  } catch (error) {
+    await recordTransferAttempt({ kind: 'export', status: 'failed', filename, bytes: null, note: error.message }).catch(() => {});
+    throw error;
+  }
+  try {
+    await logExport(title, filename, bytes, versionId);
+  } catch {
+    throw new Error('已发起下载，导出记录保存失败。');
+  }
+}
+
+function listCriteria() {
+  const channel = channelFilter.value;
+  const query = search.value.trim();
+  return { filter: currentFilter, channel, query, key: JSON.stringify([currentFilter, channel, query]), home: currentFilter === 'all' && !channel && !query };
+}
+
+function profitBreakdownMarkup(items) {
+  return items.map(({ label, amount, signed }) => `<div><dt>${escapeHtml(label)}</dt><dd>${formatMoney(amount, signed)}</dd></div>`).join('');
+}
+
+function renderCard(record) {
+  const { status, actual, profit } = record;
+  const meta = [record.buyer && `买家 ${record.buyer}`, channels[record.channel], mailModes[record.mailMode]].filter(Boolean).join(' · ')
+    || (record.store ? `购入店铺 ${record.store}` : '购入资料可随时补录');
+  const [action, section] = actionLabels[status];
+  const wechatBadge = record.channel === 'wechat' && record.wechatState !== 'none'
+    ? `<span class="badge ${record.wechatState}">微信${paymentStates[record.wechatState]}</span>` : '';
+  const profitLabel = actual ? '净收益' : '预计收益';
+  const breakdown = profitBreakdownMarkup(record.breakdown ?? []);
+  const id = escapeHtml(record.id);
+  return `<article class="record-card">
+    <div class="card-heading"><div class="card-name">
+    ${selectingOrders ? `<label class="card-checkbox"><input type="checkbox" data-select-order="${id}" aria-label="选择 ${escapeHtml(record.name)}"></label>` : ''}
+    <h3><button class="card-title" type="button" data-record="${id}">${escapeHtml(record.name)}</button></h3></div>
+    <div class="card-badges"><span class="badge ${status}">${statusLabels[status]}</span>${wechatBadge}</div></div>
+    <p class="card-meta">${escapeHtml(meta)}</p>
+    <div class="card-bottom"><dl class="card-money">
+      <div><dt>购入</dt><dd>${formatMoney(record.cost)}</dd></div>
+      <div><dt>成交</dt><dd>${formatMoney(record.price)}</dd></div>
+      <div><dt>${profitLabel}</dt><dd class="${moneyClass(profit)}">${formatMoney(profit, true)}</dd></div>
+    </dl><button type="button" class="button button-light card-action" data-record="${id}" data-section="${section}">${action}</button></div>
+    <div class="card-finance">${breakdown ? `<dl class="card-money" aria-label="收益明细">${breakdown}</dl>` : ''}</div>
+  </article>`;
+}
+
+function renderStorageNotice() {
+  let text = '';
+  if (dataState === 'blocked') text = '正在等待其他买手页面释放本机存储，释放后会自动继续。';
+  else if (dataState === 'newer') text = '本机存储已升级，请刷新页面。';
+  else if (readError) text = readError;
+  else if (migrationError) text = `旧资料整理暂缓。${migrationError}`;
+  else if (fromCache) text = '已显示上次保存的交易，正在更新。';
+  else if (dashboard && !dashboard.overview.complete) text = `正在整理旧记录，已整理 ${dashboard.overview.total} 件。`;
+  else if (slowRead) text = '本机记录仍在读取，可先新增商品或打开数据与备份。';
+  byId('storageNotice').hidden = !text;
+  byId('storageNoticeText').textContent = text;
+  byId('retryRecords').hidden = !(readError || migrationError || slowRead || ['blocked', 'newer'].includes(dataState));
+}
+
+function renderEstimatedTotal(amountId, countId, amount, count) {
+  const total = byId(amountId);
+  const description = byId(countId);
+  const formatted = formatMoney(amount, true);
+  const countLabel = count == null ? '' : `${count} 笔可预估`;
+  if (total.textContent !== formatted) total.textContent = formatted;
+  if (description.textContent !== countLabel) description.textContent = countLabel;
+  total.className = moneyClass(amount);
+}
+
+function renderList() {
+  for (const button of document.querySelectorAll('[data-filter]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.filter === currentFilter));
+  }
+  const overview = dashboard?.overview;
+  const totals = overview?.complete ? overview : null;
+  for (const status of ['ship', 'confirm', 'payout']) byId(`${status}Count`).textContent = totals?.[status] ?? '—';
+  byId('profitValue').textContent = formatMoney(totals?.netProfit, true);
+  byId('profitValue').className = moneyClass(totals?.netProfit);
+  byId('settledCount').textContent = totals ? `${totals.settled} 笔已结算交易` : '';
+  const estimates = totals?.estimatesReady ? totals : null;
+  renderEstimatedTotal('estimatedProfitValue', 'estimatedOrderCount', estimates?.estimatedProfit, estimates?.estimatedCount);
+  const criteria = listCriteria();
+  const view = dashboardKey === criteria.key ? dashboard : null;
+  const visible = view?.items ?? [];
+  byId('listCount').textContent = view ? `${view.overview.complete ? '' : '已整理 '}${view.total} 件商品` : '';
+  let markup;
+  if (visible.length) markup = visible.map(renderCard).join('');
+  else if (readError || migrationError && !waitingForList) markup = '';
+  else if (waitingForList || view && !view.overview.complete || !view) {
+    markup = '<p class="loading">正在读取本机记录…</p>';
+  }
+  else if (view?.overview.total === 0 && criteria.home) {
+    markup = legacyBuyer ? '<div class="empty-state"><h3>旧版买手没有交易记录</h3></div>'
+      : '<div class="empty-state"><span class="empty-mark" aria-hidden="true"></span><h3>还没有交易记录</h3><p>先记下商品和购入费用，成交后再补买家与发货信息。</p><button class="text-button" type="button" data-new>新增第一件商品</button></div>';
+  } else {
+    markup = '<div class="empty-state"><h3>没有符合条件的商品</h3><button class="text-button" type="button" data-reset>清除筛选</button></div>';
+  }
+  if (markup !== listMarkup) { listMarkup = markup; list.innerHTML = markup; }
+  list.setAttribute('aria-busy', String(waitingForList));
+  byId('recordPagination').hidden = !view?.more || fromCache;
+  byId('loadMoreRecords').disabled = waitingForList;
+  byId('loadMoreRecords').textContent = waitingForList ? '正在加载…' : `加载更多（已显示 ${visible.length} 件）`;
+  renderStorageNotice();
+  renderOrderSelection();
+}
+
+function renderOrderSelection() {
+  const toggle = byId('toggleOrderSelection');
+  toggle.textContent = selectingOrders ? '结束多选' : '多选订单';
+  toggle.setAttribute('aria-pressed', String(selectingOrders));
+  byId('orderSelectionBar').hidden = !selectingOrders;
+  if (!selectingOrders) return;
+  const count = selectedOrderIds.size;
+  byId('selectedOrderCount').textContent = `已选 ${count} 单`;
+  byId('selectMatchingOrders').textContent = bulkSelection ? '正在全选…' : '全选当前结果';
+  byId('selectMatchingOrders').disabled = Boolean(bulkSelection) || fromCache || waitingForList
+    || dashboardKey !== listCriteria().key || !dashboard?.overview.complete || !dashboard.total;
+  byId('clearOrderSelection').disabled = !count && !bulkSelection;
+  byId('openProfitBoard').disabled = !count || Boolean(bulkSelection);
+  for (const checkbox of list.querySelectorAll('[data-select-order]')) {
+    const checked = selectedOrderIds.has(checkbox.dataset.selectOrder);
+    checkbox.checked = checked;
+    checkbox.closest('.record-card').classList.toggle('is-selected', checked);
+  }
+}
+
+function cancelBulkSelection() {
+  bulkSelection?.abort();
+  bulkSelection = undefined;
+}
+
+async function selectMatchingOrders() {
+  const controller = new AbortController();
+  cancelBulkSelection();
+  bulkSelection = controller;
+  const criteria = listCriteria();
+  renderOrderSelection();
+  try {
+    const ids = await getMatchingOrderIds({ ...criteria, signal: controller.signal });
+    if (bulkSelection !== controller || criteria.key !== listCriteria().key || !selectingOrders) return;
+    for (const id of ids) selectedOrderIds.add(id);
+  } catch (error) {
+    if (bulkSelection === controller && error.name !== 'AbortError') notify(error.message);
+  } finally {
+    if (bulkSelection === controller) {
+      bulkSelection = undefined;
+      renderOrderSelection();
+    }
+  }
+}
+
+function orderProfitRow(record) {
+  const settled = record.actual && record.profit != null;
+  const label = settled ? '净收益' : record.profit != null ? '预计收益' : '收益待定';
+  const details = [statusLabels[record.status], channels[record.channel]].filter(Boolean).join(' · ');
+  return `<li><button class="profit-order" type="button" data-profit-record="${escapeHtml(record.id)}">
+    <span class="profit-order-name"><strong>${escapeHtml(record.name)}</strong><small>${escapeHtml(details)}</small></span>
+    <span class="profit-order-amount"><strong class="${moneyClass(record.profit)}">${formatMoney(record.profit, true)}</strong><small>${label}</small></span>
+    <span class="op-chevron" aria-hidden="true">›</span></button></li>`;
+}
+
+function profitBoardNotice(message, retry = false) {
+  byId('profitBoardFeedback').hidden = !message;
+  byId('profitBoardMessage').textContent = message;
+  byId('retryProfitBoard').hidden = !retry;
+}
+
+async function renderProfitBoard() {
+  profitBoardRead?.abort();
+  const controller = new AbortController();
+  const ids = [...selectedOrderIds];
+  profitBoardRead = controller;
+  const summary = byId('profitBoardSummary');
+  const total = byId('selectedProfitTotal');
+  const orderList = byId('profitOrderList');
+  orderList.setAttribute('aria-busy', 'true');
+  if (!orderList.children.length) profitBoardNotice('正在读取所选订单…');
+  try {
+    const rows = await getSelectedOrderCards(ids, controller.signal);
+    if (!profitBoard.open || profitBoardRead !== controller) return;
+    const settled = rows.filter((row) => row.actual && row.profit != null);
+    const estimated = rows.filter(isEstimatedOrder);
+    const profit = settled.reduce((sum, row) => sum + row.profit, 0);
+    renderEstimatedTotal('selectedEstimatedProfit', 'selectedEstimatedCount', estimated.reduce((sum, row) => sum + row.profit, 0), estimated.length);
+    total.textContent = formatMoney(settled.length ? profit : null, true);
+    total.className = moneyClass(profit);
+    const pending = rows.length - settled.length - estimated.length;
+    summary.textContent = `已选 ${ids.length} 单 · ${settled.length} 单已结算${pending ? ` · ${pending} 单收益待定` : ''}`;
+    const markup = rows.map(orderProfitRow).join('');
+    if (profitBoardMarkup !== markup) {
+      orderList.innerHTML = markup;
+      profitBoardMarkup = markup;
+    }
+    profitBoardNotice(rows.length < ids.length ? `${ids.length - rows.length} 单暂时无法读取，可以重试。` : '', rows.length < ids.length);
+  } catch (error) {
+    if (profitBoard.open && profitBoardRead === controller && error.name !== 'AbortError') profitBoardNotice(error.message, true);
+  } finally {
+    if (profitBoardRead === controller) orderList.setAttribute('aria-busy', 'false');
+  }
+}
+
+async function refreshRecords(quiet = false) {
+  clearTimeout(readTimer);
+  clearTimeout(listRetry);
+  readController?.abort();
+  const controller = new AbortController();
+  readController = controller;
+  const criteria = listCriteria();
+  waitingForList = true;
+  slowRead = false;
+  if (!quiet) readError = '';
+  renderList();
+  const slowTimer = setTimeout(() => { if (controller === readController) { slowRead = true; renderStorageNotice(); } }, 550);
+  try {
+    const stored = await getDashboard({ ...criteria, limit: pageLimit, signal: controller.signal });
+    if (controller !== readController) return;
+    dashboard = stored;
+    if (sharedBuyer) dataState = 'ready';
+    dashboardKey = criteria.key;
+    fromCache = false;
+    readError = '';
+    if (criteria.home) writeDashboardCache(stored);
+  } catch (error) {
+    if (controller === readController && error.name !== 'AbortError') {
+      readError = `读取本机记录暂缓。${error.message}`;
+      if (error.code === 'STORAGE_WAIT' && dataState === 'ready') {
+        listRetry = setTimeout(() => { void refreshRecords(true); }, 2000);
+      }
+    }
+  } finally {
+    clearTimeout(slowTimer);
+    if (controller === readController) {
+      waitingForList = false;
+      slowRead = false;
+      renderList();
+    }
+  }
+}
+
+function filterRecords() {
+  cancelBulkSelection();
+  pageLimit = pageSize;
+  readController?.abort();
+  readController = undefined;
+  clearTimeout(readTimer);
+  clearTimeout(listRetry);
+  waitingForList = true;
+  renderList();
+  readTimer = setTimeout(() => { void refreshRecords(); }, 90);
+}
+
+function setFilter(value) {
+  currentFilter = value;
+  filterRecords();
+  const selected = byId('filters').querySelector('[aria-pressed="true"]');
+  if (selected && byId('filters').scrollWidth > byId('filters').clientWidth) {
+    selected.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+}
+
+function loadMoreRecords() {
+  if (waitingForList || dashboardKey !== listCriteria().key || !dashboard?.more) return;
+  pageLimit += pageSize;
+  void refreshRecords();
+}
+
+function amountFromInput(value) {
+  const text = value.trim();
+  if (!text) return null;
+  if (!/^(?:\d{1,8}(?:\.\d{0,2})?|\.\d{1,2})$/.test(text)) return NaN;
+  const [whole, fraction = ''] = text.split('.');
+  return Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
+}
+
+function draftRecord(validate = false) {
+  const value = { ...editing, photos, sold: field('sold').checked, afterSale: field('afterSale').checked };
+  for (const key of [...Object.keys(textFields), ...dateFields, 'channel', 'mailMode', 'wechatState', 'shippingPayer']) value[key] = field(key).value.trim();
+  const hasSavedPayout = Boolean(editing.payoutDate) && editing.payoutAmount != null;
+  const keepSettledPostage = value.mailMode === editing.mailMode && hasSavedPayout && !recalculateLegacyPayout;
+  for (const key of editableMoneyFields) {
+    const control = field(key);
+    if (control.disabled && key !== 'price') {
+      if (!['courierTotal', 'sellerPostage'].includes(key) && !(key === 'postageQuote' && keepSettledPostage)) value[key] = null;
+      continue;
+    }
+    const input = key === 'expectedFee' && platformFeeInputMode === 'estimate' ? '' : control.value;
+    const amount = amountFromInput(input);
+    if (validate && !control.disabled && Number.isNaN(amount)) failField(key, '请输入有效金额，最多八位整数和两位小数。');
+    value[key] = control.disabled && Number.isNaN(amount) ? editing.price : amount;
+  }
+  applyFreightDraft(value);
+  if (value.channel === 'both') {
+    const legacyReceipt = editing.channel === 'both' && editing.wechatState === 'received' && editing.wechatAmount == null && !editing.wechatDate;
+    value.wechatState = value.wechatAmount != null || value.wechatDate || legacyReceipt ? 'received' : 'none';
+  } else if (value.channel !== 'wechat') value.wechatState = 'pending';
+  if (value.wechatState !== 'received') value.wechatDate = '';
+  const useFeeEstimate = hasXianyu(value.channel) && value.expectedFee == null
+    && (!hasSavedPayout || editing.feeBasis === 'xianyu-estimate' || platformFeeInputMode !== 'initial' || recalculateLegacyPayout || value.channel !== editing.channel);
+  value.feeBasis = useFeeEstimate ? 'xianyu-estimate' : undefined;
+  if (value.channel === 'wechat' || !value.channel) {
+    value.payoutDate = '';
+    value.payoutAmount = null;
+    delete value.payoutBasis;
+  } else if (editing.payoutBasis === 'calculated' || editing.payoutAmount == null || recalculateLegacyPayout
+    || editing.feeBasis !== value.feeBasis || payoutInputs.some((key) => editing[key] !== value[key])) {
+    value.payoutBasis = 'calculated';
+  }
+  if (byId('shippingState').value === 'pending') value.shippedDate = '';
+  if (byId('confirmState').value === 'pending' || !value.shippedDate) value.confirmedDate = '';
+  if (!value.sold) value.afterSale = false;
+  return normalizeRecord(value);
+}
+
+function keepsLegacyCollectFreight(value) {
+  return value.mailMode === 'collect' && editing.mailMode === 'collect' && editing.shippingBasis !== 'by-method'
+    && editing.sellerPostage > 0 && !recalculateLegacyFreight;
+}
+
+function applyFreightDraft(value) {
+  const sameMethod = value.mailMode === editing.mailMode;
+  if (value.mailMode !== 'shared') {
+    value.shippingPayer = '';
+    value.buyerPostage = null;
+  }
+  value.postageFromShare = postageFromShare;
+  if (!sameMethod) {
+    delete value.shippingBasis;
+    value.expectedPostage = null;
+    if (value.mailMode !== 'included') value.sellerPostage = null;
+    if (value.mailMode !== 'collect' && (value.mailMode !== 'shared' || !value.shippingPayer)) value.courierTotal = null;
+  }
+  if (value.mailMode === 'collect' && !keepsLegacyCollectFreight(value) || value.mailMode === 'shared' && value.shippingPayer) {
+    value.shippingBasis = 'by-method';
+  }
+  if (value.mailMode === 'included' && (!sameMethod || value.sellerPostage !== editing.sellerPostage)) {
+    value.shippingBasis = 'by-method';
+    value.courierTotal = value.sellerPostage;
+  }
+}
+
+function failField(name, message) {
+  const control = field(name);
+  const stage = control?.closest('[data-trade-stage]');
+  if (stage) {
+    if (stage.id === 'dealSection') dealAccessible = true;
+    activeStage = stage.id;
+    renderStages(draftRecord());
+  }
+  control?.setAttribute('aria-invalid', 'true');
+  if (control) syncBuyerControls(control);
+  focusBuyerControl(control);
+  throw new Error(message);
+}
+
+function validateDeal(record) {
+  if (!record.buyer) failField('buyer', '登记成交时请填写买家称呼。');
+  if (!record.channel) failField('channel', '登记成交时请选择交易渠道。');
+  if (dealPrice(record) == null) {
+    if (isWechatPaid(record)) failField('wechatAmount', '请填写微信实收金额。');
+    failField('price', '登记成交时请填写卖出金额。零元转出可填 0。');
+  }
+  if (!record.dealDate) failField('dealDate', '请填写成交日期。');
+}
+
+function validateShippingMethod(record) {
+  if (!record.mailMode && (!editing.shippedDate || editing.mailMode)) failField('mailMode', '请先选择邮寄方式。');
+}
+
+function validateDraft(record) {
+  if (!record.name) failField('name', '请填写商品名。');
+  if (record.sold) validateDeal(record);
+  if (byId('shippingState').value === 'done') {
+    validateShippingMethod(record);
+    if (!record.shippedDate) failField('shippedDate', '请填写发货日期。');
+  }
+  if (record.shippedDate && byId('confirmState').value === 'done' && !record.confirmedDate) failField('confirmedDate', '请填写买家确认日期。');
+  if (record.shippedDate && !record.sold) failField('sold', '请先勾选已成交，再保存发货信息。');
+  if (record.confirmedDate && (!record.shippedDate || record.confirmedDate < record.shippedDate)) {
+    failField('confirmedDate', '确认日期需在发货当天或之后。');
+  }
+  if (record.payoutBasis === 'calculated' && record.payoutDate && record.payoutAmount == null) {
+    if (record.price == null) failField('price', '请填写卖出金额后再确认到账。');
+    failField('expectedFee', '请核对平台手续费和另收邮费，到账净额需在有效金额范围内。');
+  }
+  if (record.channel === 'both' && record.wechatAmount != null && record.payoutAmount != null && record.payoutAmount < record.wechatAmount) {
+    failField('wechatAmount', '微信实收属于本单实收，请核对它是否超过整单净到账。');
+  }
+  if (record.mailMode === 'shared' && record.shippingPayer && record.buyerPostage != null && record.courierTotal != null && record.buyerPostage > record.courierTotal) {
+    failField('buyerPostage', '买家承担的运费应小于或等于快递总价。');
+  }
+}
+
+function renderDraft() {
+  const channel = field('channel').value;
+  const wechat = channel === 'wechat';
+  const mixed = channel === 'both';
+  const state = field('wechatState');
+  if (wechat && !state.value) state.value = 'pending';
+  const wechatPaid = isWechatPaid({ channel, wechatState: state.value });
+  const showWechatMoney = mixed || wechatPaid;
+  byId('wechatPanel').hidden = !hasWechat(channel);
+  byId('wechatTitle').textContent = mixed ? '微信收款明细（选填）' : '微信收款';
+  byId('wechatStateField').hidden = !wechat;
+  state.disabled = !wechat;
+  byId('wechatBadge').hidden = !wechat;
+  byId('wechatMoney').hidden = !showWechatMoney;
+  field('wechatAmount').disabled = !showWechatMoney;
+  field('wechatDate').disabled = !showWechatMoney;
+  byId('wechatBadge').textContent = wechat ? paymentStates[state.value] : '';
+  byId('wechatBadge').className = `badge ${state.value}`;
+  byId('wechatHint').textContent = mixed ? '可记本单里通过微信收到的部分，总额按整单成交资料计算。'
+    : wechatPaid ? '填写微信实际收到的总金额，包含已收到的邮费。' : '核实转账后标记，收款可以早于发货。';
+  setFormField('salePriceField', 'price', !wechatPaid);
+  byId('payoutDateField').hidden = wechat;
+  field('payoutDate').disabled = wechat;
+  setFormField('platformFeeField', 'expectedFee', hasXianyu(channel));
+  byId('reviewPlatformFee').hidden = !hasXianyu(channel);
+  byId('reviewWechat').hidden = !wechat;
+  setFormField('shippedDateField', 'shippedDate', byId('shippingState').value === 'done');
+  setFormField('confirmedDateField', 'confirmedDate', byId('confirmState').value === 'done');
+  byId('afterSaleLabel').hidden = !field('sold').checked;
+  const method = field('mailMode').value;
+  const payerSelected = method === 'shared' && Boolean(field('shippingPayer').value);
+  setFormField('postageQuoteField', 'postageQuote', method === 'shared');
+  setFormField('shippingPayerField', 'shippingPayer', method === 'shared');
+  setFormField('courierTotalField', 'courierTotal', method === 'collect' || payerSelected);
+  setFormField('buyerPostageField', 'buyerPostage', payerSelected);
+  setFormField('sellerPostageField', 'sellerPostage', method === 'included');
+  syncSharePostage();
+
+  const draft = draftRecord();
+  renderStages(draft);
+  renderFreight(draft);
+  renderPlatformFee(draft);
+  renderPayout(draft);
+  const final = statusOf(draft) === 'settled';
+  const profit = draft.afterSale ? null : final ? actualProfit(draft) : estimatedProfit(draft);
+  byId('draftProfitLabel').textContent = final ? '实际净收益' : '预计净收益';
+  byId('draftProfit').textContent = formatMoney(profit, true);
+  byId('draftProfit').className = moneyClass(profit);
+  let hint = '填写购入成本、成交价和运费后可预估。';
+  if (draft.afterSale) hint = '售后处理期间暂停计入收益。';
+  else if (final) hint = '实际净到账减去购入成本和自己实付的快递费。';
+  else if (statusOf(draft) === 'review') hint = '请核对实收金额、日期、购入成本和自付运费。';
+  else if (profit != null) hint = draft.expectedFee == null && hasXianyu(channel) ? '预计金额未计平台手续费。' : '收货确认、到账与成本核对齐全后结算。';
+  byId('draftProfitHint').textContent = hint;
+  syncBuyerControls(editorForm);
+}
+
+function setFormField(id, name, visible) {
+  byId(id).hidden = !visible;
+  field(name).disabled = !visible;
+}
+
+function renderPlatformFee(record) {
+  const estimate = estimateXianyuFee(record);
+  const usesEstimate = record.feeBasis === 'xianyu-estimate';
+  const control = field('expectedFee');
+  if (usesEstimate && platformFeeInputMode !== 'manual') {
+    platformFeeInputMode = 'estimate';
+    control.value = record.expectedFee == null ? '' : (record.expectedFee / 100).toFixed(2);
+  }
+  const canApply = estimate != null && !control.value.trim();
+  const hint = byId('platformFeeHint');
+  hint.hidden = !usesEstimate && !canApply;
+  const mixedWithoutSplit = record.channel === 'both' && record.wechatAmount == null;
+  const base = mixedWithoutSplit ? '整单金额' : '闲鱼部分';
+  hint.textContent = estimate ? `按${base} ${formatMoney(estimate.base)} 的 0.6% 预估，单笔最高 ¥60.00。${canApply ? `可采用预估 ${formatMoney(estimate.fee)}。` : ''}`
+    : '填写卖出金额后会预估平台手续费。';
+  byId('usePlatformFeeEstimate').hidden = !canApply;
+}
+
+function syncSharePostage() {
+  if (!postageFromShare) return;
+  if (field('mailMode').value === 'shared' && field('shippingPayer').value === 'advance') {
+    const raw = field('buyerPostage').value;
+    field('postageQuote').value = Number.isSafeInteger(amountFromInput(raw)) ? raw : '';
+  } else {
+    postageFromShare = false;
+    field('postageQuote').value = '';
+  }
+}
+
+function renderFreight(draft) {
+  const { mailMode, shippingPayer, buyerPostage, courierTotal, sellerPostage } = draft;
+  const legacyCollect = keepsLegacyCollectFreight(draft);
+  byId('useCollectRule').hidden = !legacyCollect;
+  byId('useBuyerPostage').hidden = !(shippingPayer === 'advance' && buyerPostage > 0 && buyerPostage <= courierTotal && draft.postageQuote !== buyerPostage);
+  let note = '';
+  if (legacyCollect) note = `这笔旧单原来记了卖家实付 ${formatMoney(sellerPostage)}，核对后可按到付重算。`;
+  else if (mailMode === 'collect') note = '买家向快递付运费，卖家自付 ¥0.00。快递总价可选填。';
+  else if (mailMode === 'included') note = '填一次实际付给快递的金额，结算时会计入成本。';
+  else if (mailMode === 'shared' && !shippingPayer) note = sellerPostage == null ? '先选怎么付，再填两边的运费。' : `这笔旧单原来记了卖家实付 ${formatMoney(sellerPostage)}，选好怎么付后可重算。`;
+  else if (mailMode === 'shared' && sellerPostage != null) {
+    note = `买家承担 ${formatMoney(buyerPostage)}，卖家承担 ${formatMoney(courierTotal - buyerPostage)}，卖家付给快递 ${formatMoney(sellerPostage)}。`;
+  } else if (mailMode === 'shared') note = '根据快递总价和买家份额计算卖家应付与实付。';
+  byId('freightNote').textContent = note;
+}
+
+function renderStages(draft) {
+  const price = dealPrice(draft);
+  const hasDeal = draft.sold && Boolean(draft.buyer && draft.channel && draft.dealDate) && price != null;
+  const arrived = Boolean(draft.payoutDate && editing.payoutDate && draft.sold);
+  const shown = {
+    productSection: true, dealSection: dealAccessible,
+    shippingSection: Boolean(draft.shippedDate || hasDeal),
+    confirmationSection: Boolean(draft.shippedDate), settlementSection: Boolean(draft.confirmedDate || arrived),
+  };
+  if (activeStage && !shown[activeStage]) activeStage = tradeStages.filter(({ id }) => shown[id]).at(-1).id;
+  const payout = realPayout(draft);
+  const summaries = {
+    productSection: draft.name ? draft.cost == null ? '已填写商品' : `购入 ${formatMoney(draft.cost)}` : '待建档',
+    dealSection: hasDeal ? `已成交 · ${formatMoney(price)}` : '待登记成交',
+    shippingSection: draft.shippedDate ? `已发货 · ${draft.shippedDate}` : `${mailModes[draft.mailMode] || ''}${draft.mailMode ? ' · ' : ''}待发货`,
+    confirmationSection: draft.confirmedDate ? `已确认 · ${draft.confirmedDate}` : '待买家确认',
+    settlementSection: draft.afterSale ? '售后待处理' : statusOf(draft) === 'settled' ? `已结算 · ${formatMoney(actualProfit(draft), true)}`
+      : payout?.amount != null && payout.date ? '待核对成本' : '待到账',
+  };
+  for (const stage of tradeStages) {
+    stage.hidden = !shown[stage.id];
+    const open = !stage.hidden && activeStage === stage.id;
+    const button = stage.querySelector('.stage-toggle');
+    button.setAttribute('aria-expanded', String(open));
+    stage.querySelector('.stage-content').hidden = !open;
+    stage.querySelector('[data-stage-summary]').textContent = summaries[stage.id];
+  }
+}
+
+function renderPayout(draft) {
+  const wechat = draft.channel === 'wechat';
+  const payout = realPayout(draft);
+  const legacy = !wechat && draft.payoutBasis !== 'calculated' && draft.payoutAmount != null;
+  const actual = payout?.amount != null && Boolean(payout.date);
+  const amount = payout?.amount ?? calculatedPayout(draft);
+  byId('payoutLabel').textContent = actual ? '本单实际净到账（元）' : '本单预计净到账（元）';
+  byId('payoutValue').textContent = formatMoney(amount);
+  byId('recalculatePayout').hidden = !legacy;
+  if (legacy) byId('payoutHint').textContent = '沿用这笔交易原来保存的到账金额。';
+  else if (wechat) byId('payoutHint').textContent = '以「微信收款」里的实收金额和日期结算。';
+  else {
+    const postage = draft.mailMode === 'shared' || draft.postageQuote > 0 ? '＋另收邮费' : '';
+    const fee = draft.feeBasis === 'xianyu-estimate' ? '预计平台手续费' : '平台手续费';
+    const formula = `卖出金额${postage}－${fee}。`;
+    byId('payoutHint').textContent = actual ? formula : `${formula}款项收齐后填写最后到账日期。`;
+  }
+}
+
+function timelineMarkup(record) {
+  const payout = realPayout(record);
+  const timeline = [
+    [record.purchaseDate, `购入 ${formatMoney(record.cost)}`],
+    [record.sold && record.dealDate, `成交 ${formatMoney(dealPrice(record))}`],
+    [record.shippedDate, '已发货'],
+    [record.confirmedDate, '买家已确认'],
+    [record.channel === 'both' && record.wechatState === 'received' && record.wechatDate, `微信收款 ${formatMoney(record.wechatAmount)}`],
+    [payout?.date, `实际到账 ${formatMoney(payout?.amount)}`],
+    ...record.history.map((item) => [item.date, `取消成交 · ${item.buyer} · ${channels[item.channel] ?? ''}`]),
+  ].filter(([date]) => date).sort(([first], [second]) => first.localeCompare(second));
+  return timeline.map(([date, event]) => `<li><time datetime="${date}">${date}</time>${escapeHtml(event)}</li>`).join('');
+}
+
+function receiptThumbnail(photo, index) {
+  return `<button class="receipt-thumb" type="button" data-photo="${index}" aria-label="查看小票 ${index + 1}"><span aria-hidden="true">小票 ${index + 1}</span><img loading="lazy" decoding="async" alt="${escapeHtml(photo.name)}" hidden></button>`;
+}
+
+function loadReceiptThumbnails(container, receipts, urls, isCurrent) {
+  receipts.forEach((photo, index) => {
+    void readReceiptThumbnail(photo).then((blob) => {
+      if (!blob || !isCurrent()) return;
+      const thumb = container.querySelector(`[data-photo="${index}"]`);
+      if (!thumb) return;
+      urls[index] = URL.createObjectURL(blob);
+      const image = thumb.querySelector('img');
+      image.src = urls[index];
+      image.hidden = false;
+      thumb.querySelector('span').hidden = true;
+    }).catch(() => {});
+  });
+}
+
+function renderReceipts() {
+  const generation = ++thumbnailGeneration;
+  photoUrls.forEach((url) => URL.revokeObjectURL(url));
+  photoUrls = [];
+  const receiptList = byId('receiptList');
+  byId('receiptCount').textContent = `${photos.length} / ${imageLimit} 张`;
+  receiptList.innerHTML = photos.map((photo, index) => `<div class="receipt-item">${receiptThumbnail(photo, index)}
+    <button class="receipt-remove" type="button" data-remove-photo="${index}" aria-label="移除小票 ${index + 1}">×</button>
+  </div>`).join('');
+  loadReceiptThumbnails(receiptList, photos, photoUrls, () => generation === thumbnailGeneration);
+}
+
+function detailSection(id, title, items, extra = '') {
+  const rows = items.filter(([, value]) => value != null && value !== '' && value !== '—').map(([label, value, wide]) =>
+    `<div${wide ? ' class="detail-wide"' : ''}><dt>${label}</dt><dd>${escapeHtml(value)}</dd></div>`).join('');
+  return `<section class="form-card detail-section" id="view-${id}"><h3>${title}</h3>${rows ? `<dl class="detail-grid">${rows}</dl>` : ''}${extra}</section>`;
+}
+
+function renderOrderDetail(record, section) {
+  const view = { record, section };
+  openedDetail = view;
+  detailPhotoUrls.forEach((url) => URL.revokeObjectURL(url));
+  detailPhotoUrls = [];
+  byId('orderDetailTitle').textContent = record.name;
+  const stage = statusOf(record);
+  const status = record.archived ? 'archived' : stage;
+  const actual = stage === 'settled';
+  const facts = records.accounting?.(record);
+  const profit = !record.sold || record.afterSale ? null
+    : facts ? (actual ? facts.profit : facts.estimatedProfit) : actual ? actualProfit(record) : estimatedProfit(record);
+  const payout = realPayout(record);
+  const hasPayout = Boolean(payout?.date) && payout.amount != null;
+  const hasAddress = record.recipient || record.phone || record.address;
+  const timeline = timelineMarkup(record);
+  const breakdown = profitBreakdownMarkup(profitBreakdown(record, actual).filter(({ signed }) => signed));
+  const receipts = record.photos.length ? `<div class="detail-receipts"><h4>购入小票</h4><div class="receipts">${record.photos.map(receiptThumbnail).join('')}</div><p class="form-message" id="detailReceiptMessage" role="status"></p></div>` : '';
+  const dealItems = [
+    ['成交状态', record.sold ? '已成交' : statusLabels[stage]], ['买家', record.buyer],
+    ['交易渠道', channels[record.channel]], ['成交日期', record.dealDate],
+    ['成交价', formatMoney(record.price)],
+  ];
+  if (hasXianyu(record.channel)) dealItems.push([record.feeBasis === 'xianyu-estimate' ? '预计平台手续费' : '平台手续费', formatMoney(record.expectedFee)]);
+  if (record.channel === 'wechat') dealItems.push(['微信收款', paymentStates[record.wechatState]]);
+  if (hasWechat(record.channel) && record.wechatState === 'received') {
+    dealItems.push(['微信实收', formatMoney(record.wechatAmount)], ['微信收款日期', record.wechatDate]);
+  }
+  const copyAddress = hasAddress ? '<button class="text-button detail-copy" type="button" data-copy-address>复制寄件信息</button><p class="form-message" id="detailAddressMessage" role="status"></p>' : '';
+  const reviewLink = workspace ? new URL(workspace.url('wanwu')) : null;
+  if (reviewLink) reviewLink.hash = `/buyer-order-detail?id=${encodeURIComponent(record.id)}`;
+  orderDetailBody.innerHTML = `
+    <div class="profit-line detail-profit"><div><span class="badge ${status}">${statusLabels[status]}</span><p>${actual ? '实际净收益' : '预计净收益'}</p></div><strong class="${moneyClass(profit)}">${formatMoney(profit, true)}</strong></div>
+    ${detailSection('productSection', '商品与购入', [['购入店铺', record.store], ['购入日期', record.purchaseDate], ['购入费用', formatMoney(record.cost)]], receipts || (record.cost == null && !record.store && !record.purchaseDate ? '<p class="field-hint">待补购入资料</p>' : ''))}
+    ${detailSection('dealSection', '买家与成交', dealItems)}
+    ${record.sold || record.mailMode ? detailSection('shippingSection', '收货地址与发货', [
+      ['邮寄方式', mailModes[record.mailMode]],
+      ['另收邮费', record.mailMode === 'shared' ? formatMoney(record.postageQuote) : ''],
+      ['发货状态', record.shippedDate ? '已发货' : '未发货'], ['发货日期', record.shippedDate],
+      ['收件人', record.recipient], ['手机号', record.phone], ['买家收货地址', record.address, true],
+      ['快递公司', record.carrier], ['运单号', record.tracking], ['半包付费方式', shippingPayers[record.shippingPayer]],
+      ['快递总价', formatMoney(record.courierTotal)], ['买家承担运费', formatMoney(record.buyerPostage)],
+      ['自付运费', record.sellerPostage ? formatMoney(record.sellerPostage) : ''],
+    ], copyAddress) : ''}
+    ${record.shippedDate ? detailSection('confirmationSection', '买家确认收货', [['确认状态', record.confirmedDate ? '已确认' : '待买家确认'], ['确认日期', record.confirmedDate]]) : ''}
+    ${record.sold ? detailSection('settlementSection', '到账与结算', [
+      ['到账状态', hasPayout ? '已到账' : '待到账'], ['最后到账日期', payout?.date],
+      ['实际净到账', hasPayout ? formatMoney(payout.amount) : ''],
+      [actual ? '实际净收益' : '预计净收益', formatMoney(profit, true)],
+    ], breakdown ? `<dl class="card-money card-finance detail-finance" aria-label="收益明细">${breakdown}</dl>` : '') : ''}
+    ${reviewLink && (facts?.needsOverlap || facts?.needsReceipt) ? `<a class="button button-light" href="${escapeHtml(reviewLink.href)}">核对收藏账单</a>` : ''}
+    ${record.note || record.afterSale ? detailSection('note', '备注与售后', [['备注', record.note, true], ['售后状态', record.afterSale ? '售后待处理' : '']]) : ''}
+    ${timeline ? detailSection('timeline', '交易时间线', [], `<ol class="timeline">${timeline}</ol>`) : ''}`;
+  loadReceiptThumbnails(orderDetailBody, record.photos, detailPhotoUrls, () => openedDetail === view);
+}
+
+function openOrderDetail(record, section) {
+  renderOrderDetail(record, section);
+  orderDetail.showModal();
+  orderDetailBody.scrollTop = 0;
+  if (section) byId(`view-${section}`)?.scrollIntoView({ block: 'start' });
+}
+
+function openEditor(record, section) {
+  if (legacyBuyer) return;
+  detailGeneration += 1;
+  editing = record ?? normalizeRecord({ id: crypto.randomUUID() });
+  recalculateLegacyPayout = false;
+  platformFeeInputMode = editing.feeBasis === 'xianyu-estimate' ? 'estimate' : 'initial';
+  recalculateLegacyFreight = false;
+  postageFromShare = Boolean(editing.postageFromShare);
+  dealAccessible = Boolean(record);
+  activeStage = section || (record ? actionLabels[statusOf(editing)]?.[1] : '') || 'productSection';
+  editorGeneration += 1;
+  photos = [...editing.photos];
+  dirty = false;
+  addingPhotos = false;
+  byId('saveRecord').disabled = false;
+  editorForm.reset();
+  editorForm.querySelectorAll('[aria-invalid="true"]').forEach((control) => control.removeAttribute('aria-invalid'));
+  byId('editorKicker').textContent = record ? '编辑商品' : '买手 Buyer';
+  byId('editorTitle').textContent = record?.name || '新增商品';
+  byId('editorMessage').textContent = '';
+  byId('receiptMessage').textContent = '';
+  byId('shippingParseMessage').textContent = '';
+  editorForm.querySelectorAll('.record-extra').forEach((section) => { section.open = false; });
+  for (const key of [...Object.keys(textFields), ...dateFields, 'channel', 'mailMode', 'wechatState', 'shippingPayer']) field(key).value = editing[key];
+  for (const key of editableMoneyFields) {
+    const value = key === 'sellerPostage' && editing.mailMode !== 'included' ? null : editing[key];
+    field(key).value = value == null ? '' : (value / 100).toFixed(2);
+  }
+  field('sold').checked = editing.sold;
+  field('afterSale').checked = editing.afterSale;
+  byId('shippingState').value = editing.shippedDate ? 'done' : 'pending';
+  byId('confirmState').value = editing.confirmedDate ? 'done' : 'pending';
+  const cancelable = editing.sold && !editing.shippedDate && editing.payoutAmount == null && editing.wechatState !== 'received' && !editing.afterSale;
+  const archivable = ['settled', 'cancelled'].includes(statusOf(editing));
+  byId('cancelDeal').hidden = !cancelable;
+  byId('archiveRecord').hidden = !archivable && !editing.archived;
+  byId('archiveRecord').textContent = editing.archived ? '恢复归档' : '归档商品';
+  byId('recordTools').hidden = !record || (!cancelable && !archivable && !editing.archived);
+  renderReceipts();
+  renderDraft();
+  const timeline = timelineMarkup(editing);
+  byId('historySection').hidden = !timeline;
+  byId('timeline').innerHTML = timeline;
+  editor.showModal();
+  byId('editorBody').scrollTop = 0;
+  if (record && activeStage !== 'productSection') byId(activeStage).scrollIntoView({ block: 'nearest' });
+}
+
+function showStage(stage, { collapse = false } = {}) {
+  if (stage === 'dealSection') dealAccessible = true;
+  activeStage = collapse && activeStage === stage ? '' : stage;
+  renderDraft();
+  if (activeStage) byId(activeStage).scrollIntoView({ block: 'nearest' });
+}
+
+function advanceStage(target) {
+  const draft = draftRecord(true);
+  if (!draft.name) failField('name', '请先填写商品名。');
+  if (target === 'shippingSection') {
+    const date = draft.dealDate || localDate();
+    validateDeal({ ...draft, dealDate: date });
+    if (!field('sold').checked || !field('dealDate').value) dirty = true;
+    field('sold').checked = true;
+    field('dealDate').value = date;
+  } else if (target === 'confirmationSection') {
+    validateShippingMethod(draft);
+    if (byId('shippingState').value !== 'done' || !field('shippedDate').value) dirty = true;
+    byId('shippingState').value = 'done';
+    field('shippedDate').value ||= localDate();
+    renderDraft();
+    validateDraft(draftRecord(true));
+  } else if (target === 'settlementSection') {
+    if (!draft.shippedDate) failField('shippingState', '请先登记发货。');
+    if (byId('confirmState').value !== 'done' || !field('confirmedDate').value) dirty = true;
+    byId('confirmState').value = 'done';
+    field('confirmedDate').value ||= localDate();
+    renderDraft();
+    validateDraft(draftRecord(true));
+  }
+  showStage(target);
+}
+
+async function openStoredRecord(id, section, beforeOpen) {
+  const generation = ++detailGeneration;
+  const record = await getRecordDetail(id);
+  if (generation !== detailGeneration || editor.open || orderDetail.open) return false;
+  if (!record) throw new Error('本机找不到这件商品。');
+  if (beforeOpen?.() === false) return false;
+  openOrderDetail(record, section);
+  return true;
+}
+
+async function closeEditor() {
+  if (saving || confirmingExit) return;
+  if (dirty) {
+    confirmingExit = true;
+    try {
+      if (!await confirmDiscardEdits(editor)) return;
+    } finally { confirmingExit = false; }
+  }
+  if (editor.open) editor.close();
+}
+
+async function persistDraft(record, message) {
+  saving = true;
+  byId('saveRecord').disabled = true;
+  const slow = setTimeout(() => { byId('editorMessage').textContent = '正在等待本机存储，表单资料已保留。'; }, 550);
+  try {
+    const saved = await records.saveRecord(record);
+    dirty = false;
+    editor.close();
+    if (orderDetail.open && openedDetail?.record.id === saved.id) {
+      const scroll = orderDetailBody.scrollTop;
+      renderOrderDetail(saved, openedDetail.section);
+      orderDetailBody.scrollTop = scroll;
+    }
+    notify(message);
+    broadcast.postMessage('changed');
+    refreshAfterWrite();
+  } catch (error) {
+    byId('editorMessage').textContent = error.message || '保存失败，请重试。';
+  } finally {
+    clearTimeout(slow);
+    saving = false;
+    byId('saveRecord').disabled = false;
+  }
+}
+
+async function addReceipts(fileList) {
+  const generation = editorGeneration;
+  addingPhotos = true;
+  byId('saveRecord').disabled = true;
+  byId('receipts').disabled = true;
+  byId('receiptMessage').textContent = '正在读取小票…';
+  const issues = [];
+  const added = [];
+  for (const file of fileList) {
+    if (photos.length + added.length >= imageLimit) {
+      issues.push(`每件商品最多上传 ${imageLimit} 张小票。`);
+      break;
+    }
+    if (!imageTypes.includes(file.type) || file.size === 0) {
+      issues.push('请选择 JPEG、PNG 或 WebP 图片。');
+      continue;
+    }
+    try {
+      const bitmap = await createImageBitmap(file);
+      try {
+        let blob = file;
+        if (file.size > imageBytes) {
+          const canvas = document.createElement('canvas');
+          const scale = Math.min(1, 3200 / Math.max(bitmap.width, bitmap.height));
+          canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+          canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+          canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+          blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/webp', .88));
+        }
+        if (!blob || blob.size > imageBytes) issues.push('有小票处理后仍超过 5 MB，请改用较小的图片。');
+        else added.push({ name: file.name.slice(0, 120), blob });
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      issues.push('有图片无法打开，请重新选择。');
+    }
+  }
+  if (generation !== editorGeneration || !editor.open) return;
+  addingPhotos = false;
+  byId('saveRecord').disabled = false;
+  byId('receipts').disabled = false;
+  photos.push(...added.slice(0, imageLimit - photos.length));
+  if (added.length) dirty = true;
+  byId('receiptMessage').textContent = [...new Set(issues)].join(' ');
+  renderReceipts();
+}
+
+function closeBackup() {
+  if (!importJob?.committing) backup.close();
+}
+
+document.querySelectorAll('[data-filter]').forEach((button) => {
+  button.addEventListener('click', () => setFilter(button.dataset.filter));
+});
+search.addEventListener('input', filterRecords);
+channelFilter.addEventListener('change', filterRecords);
+newButton.addEventListener('click', () => openEditor());
+byId('toggleOrderSelection').addEventListener('click', () => {
+  selectingOrders = !selectingOrders;
+  if (!selectingOrders) {
+    cancelBulkSelection();
+    selectedOrderIds.clear();
+  }
+  renderList();
+});
+byId('selectMatchingOrders').addEventListener('click', selectMatchingOrders);
+byId('clearOrderSelection').addEventListener('click', () => {
+  cancelBulkSelection();
+  selectedOrderIds.clear();
+  renderOrderSelection();
+});
+list.addEventListener('change', (event) => {
+  const id = event.target.dataset.selectOrder;
+  if (!selectingOrders || !id) return;
+  if (event.target.checked) selectedOrderIds.add(id);
+  else selectedOrderIds.delete(id);
+  renderOrderSelection();
+});
+byId('openProfitBoard').addEventListener('click', () => {
+  if (!selectedOrderIds.size) return;
+  byId('selectedProfitTotal').textContent = '—';
+  byId('selectedProfitTotal').className = '';
+  renderEstimatedTotal('selectedEstimatedProfit', 'selectedEstimatedCount');
+  byId('profitBoardSummary').textContent = `已选 ${selectedOrderIds.size} 单`;
+  byId('profitOrderList').replaceChildren();
+  profitBoardMarkup = '';
+  profitBoard.showModal();
+  byId('profitBoardBody').scrollTop = 0;
+  void renderProfitBoard();
+});
+byId('retryProfitBoard').addEventListener('click', renderProfitBoard);
+profitBoard.addEventListener('close', () => { if (!profitBoard.open) profitBoardRead?.abort(); });
+byId('profitOrderList').addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-profit-record]');
+  if (!button) return;
+  button.disabled = true;
+  try { await openStoredRecord(button.dataset.profitRecord, undefined, () => profitBoard.open); }
+  catch (error) { profitBoardNotice(error.message); }
+  finally { button.disabled = false; }
+});
+list.addEventListener('click', async (event) => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (button.hasAttribute('data-new')) openEditor();
+  if (button.hasAttribute('data-reset')) {
+    search.value = '';
+    channelFilter.value = '';
+    syncBuyerControls(byId('main'));
+    setFilter('all');
+  }
+  if (button.dataset.record) {
+    button.disabled = true;
+    try { await openStoredRecord(button.dataset.record, button.dataset.section); }
+    catch (error) { notify(error.message); }
+    finally { button.disabled = false; }
+  }
+});
+
+editorForm.addEventListener('input', (event) => {
+  if (event.target.closest('.buyer-control')) return;
+  if (event.target.id === 'shippingPaste') {
+    byId('shippingParseMessage').textContent = '';
+    return;
+  }
+  dirty = true;
+  if (event.target === field('postageQuote')) postageFromShare = false;
+  if (event.target === field('expectedFee')) platformFeeInputMode = 'manual';
+  event.target.removeAttribute('aria-invalid');
+  byId('editorMessage').textContent = '';
+  if (event.target === field('wechatState') && event.target.value === 'received') field('sold').checked = true;
+  if (field('sold').checked && !field('dealDate').value) field('dealDate').value = localDate();
+  if (event.target.id === 'shippingState' && event.target.value === 'done' && !field('shippedDate').value) field('shippedDate').value = localDate();
+  if (event.target.id === 'confirmState' && event.target.value === 'done' && !field('confirmedDate').value) field('confirmedDate').value = localDate();
+  renderDraft();
+});
+
+byId('editRecord').addEventListener('click', () => {
+  if (openedDetail && orderDetail.open && !editor.open) openEditor(openedDetail.record, openedDetail.section);
+});
+
+orderDetail.addEventListener('close', () => {
+  if (orderDetail.open) return;
+  openedDetail = undefined;
+  detailPhotoUrls.forEach((url) => URL.revokeObjectURL(url));
+  detailPhotoUrls = [];
+  orderDetailBody.replaceChildren();
+});
+
+editorForm.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-open-stage], [data-next-stage]');
+  if (!button) return;
+  if (button.dataset.openStage) {
+    showStage(button.dataset.openStage, { collapse: button.classList.contains('stage-toggle') });
+    return;
+  }
+  try {
+    byId('editorMessage').textContent = '';
+    advanceStage(button.dataset.nextStage);
+  } catch (error) {
+    byId('editorMessage').textContent = error.message;
+  }
+});
+
+byId('useBuyerPostage').addEventListener('click', () => {
+  postageFromShare = true;
+  dirty = true;
+  renderDraft();
+});
+
+byId('useCollectRule').addEventListener('click', () => {
+  recalculateLegacyFreight = true;
+  dirty = true;
+  renderDraft();
+});
+
+byId('recalculatePayout').addEventListener('click', () => {
+  recalculateLegacyPayout = true;
+  dirty = true;
+  renderDraft();
+});
+
+byId('usePlatformFeeEstimate').addEventListener('click', () => {
+  platformFeeInputMode = 'estimate';
+  dirty = true;
+  renderDraft();
+});
+
+editorForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (saving || addingPhotos) return;
+  try {
+    const record = draftRecord(true);
+    validateDraft(record);
+    void persistDraft(record, '商品已保存');
+  } catch (error) {
+    byId('editorMessage').textContent = error.message;
+  }
+});
+
+async function copyShippingAddress(parts, message) {
+  const address = parts.map((part) => part.trim()).filter(Boolean).join('\n');
+  if (!address) {
+    message.textContent = '请先填写寄件信息。';
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(address);
+    message.textContent = '寄件信息已复制。';
+  } catch {
+    message.textContent = '浏览器未能复制，请手动复制寄件信息。';
+  }
+}
+
+byId('copyAddress').addEventListener('click', () => {
+  void copyShippingAddress(['recipient', 'phone', 'address'].map((key) => field(key).value), byId('editorMessage'));
+});
+
+byId('parseShipping').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  const generation = editorGeneration;
+  const input = byId('shippingPaste');
+  const message = byId('shippingParseMessage');
+  let raw = input.value.trim();
+  if (!raw) {
+    button.disabled = true;
+    try { raw = (await navigator.clipboard.readText()).trim().slice(0, input.maxLength); }
+    catch { /* The textarea also accepts a manual paste. */ }
+    finally { button.disabled = false; }
+    if (generation !== editorGeneration || !editor.open) return;
+    if (input.value.trim()) raw = input.value.trim();
+    else if (raw) input.value = raw;
+  }
+  if (!raw) {
+    message.textContent = '先将收货信息粘贴到上方。';
+    focusBuyerControl(input);
+    return;
+  }
+
+  const parsed = parseShippingDetails(raw);
+  const labels = { recipient: '收件人', phone: '手机号', address: '地址' };
+  const filled = [];
+  const missed = [];
+  for (const [key, label] of Object.entries(labels)) {
+    if (!parsed[key]) { missed.push(label); continue; }
+    const control = field(key);
+    const value = parsed[key].slice(0, textFields[key]);
+    if (control.value !== value) dirty = true;
+    control.value = value;
+    filled.push(label);
+  }
+  syncBuyerControls(editorForm);
+  message.textContent = filled.length ? `已填${filled.join('、')}。${missed.length ? `请核对${missed.join('、')}。` : ''}` : '请核对原文中的收件人、手机号和地址，再试一次。';
+});
+
+byId('cancelDeal').addEventListener('click', () => {
+  if (saving) return;
+  if (dirty) {
+    byId('editorMessage').textContent = '请先保存当前修改。';
+    return;
+  }
+  if (window.confirm(`取消「${editing.buyer}」的成交？购入资料与小票会保留。`)) {
+    setFilter('cancelled');
+    void persistDraft(cancelSale(editing), '成交已取消');
+  }
+});
+
+byId('archiveRecord').addEventListener('click', () => {
+  if (saving) return;
+  if (dirty) {
+    byId('editorMessage').textContent = '请先保存当前修改。';
+    return;
+  }
+  const archived = !editing.archived;
+  void persistDraft({ ...editing, archived }, archived ? '商品已归档' : '商品已恢复');
+});
+
+byId('receipts').addEventListener('change', (event) => {
+  const files = [...event.target.files];
+  event.target.value = '';
+  void addReceipts(files);
+});
+async function previewReceipt(photo, button, message, isCurrent) {
+  const generation = ++receiptGeneration;
+  button.disabled = true;
+  message.textContent = '';
+  try {
+    const blob = await readReceiptOriginal(photo);
+    if (generation !== receiptGeneration || !isCurrent()) return;
+    originalReceiptUrl = URL.createObjectURL(blob);
+    byId('largeReceipt').src = originalReceiptUrl;
+    byId('imageViewer').showModal();
+  } catch (error) {
+    if (generation === receiptGeneration && isCurrent()) message.textContent = error.message;
+  } finally { button.disabled = false; }
+}
+
+byId('receiptList').addEventListener('click', (event) => {
+  const target = event.target.closest('button');
+  if (!target) return;
+  if (target.dataset.photo != null) {
+    const index = Number(target.dataset.photo);
+    const photo = photos[index];
+    void previewReceipt(photo, target, byId('receiptMessage'), () => editor.open && photos[index] === photo);
+  } else if (target.dataset.removePhoto != null) {
+    photos.splice(Number(target.dataset.removePhoto), 1);
+    dirty = true;
+    renderReceipts();
+  }
+});
+
+orderDetailBody.addEventListener('click', (event) => {
+  if (!openedDetail) return;
+  const view = openedDetail;
+  const photo = event.target.closest('[data-photo]');
+  if (photo) {
+    void previewReceipt(view.record.photos[Number(photo.dataset.photo)], photo, byId('detailReceiptMessage'),
+      () => orderDetail.open && !editor.open && openedDetail === view);
+  } else if (event.target.closest('[data-copy-address]')) {
+    const { recipient, phone, address } = view.record;
+    void copyShippingAddress([recipient, phone, address], byId('detailAddressMessage'));
+  }
+});
+
+document.querySelectorAll('[data-close]').forEach((button) => button.addEventListener('click', () => {
+  if (button.dataset.close === 'editor') void closeEditor();
+  else if (button.dataset.close === 'backup') closeBackup();
+  else if (button.dataset.close === 'dataActivity' && activityBusy) return;
+  else byId(button.dataset.close).close();
+}));
+editor.addEventListener('cancel', (event) => { event.preventDefault(); void closeEditor(); });
+editor.addEventListener('close', () => {
+  photoUrls.forEach((url) => URL.revokeObjectURL(url));
+  photoUrls = [];
+  photos = [];
+  byId('receipts').disabled = false;
+  editorGeneration += 1;
+  thumbnailGeneration += 1;
+  receiptGeneration += 1;
+});
+byId('imageViewer').addEventListener('close', () => {
+  byId('largeReceipt').removeAttribute('src');
+  if (originalReceiptUrl) URL.revokeObjectURL(originalReceiptUrl);
+  originalReceiptUrl = undefined;
+});
+
+function openLocalBackup() {
+  byId('importPreview').hidden = true;
+  byId('backupMessage').textContent = '';
+  backup.showModal();
+}
+byId('openBackup').addEventListener('click', openLocalBackup);
+backup.addEventListener('cancel', (event) => { if (importJob?.committing) event.preventDefault(); });
+
+// 日志列表、日期分组和前后对照沿用「玩物不丧志」小程序版的交互。
+const marks = { create: '+', edit: '改', sale: '售', ship: '寄', confirm: '收', wechat: '微', payout: '款', cancel: '撤', archive: '档', afterSale: '后', import: '入', export: '出', restore: '复', remove: '移' };
+const currencies = new Set(moneyFields);
+
+function fieldValue(value, field) {
+  if (value == null || value === '') return '未填写';
+  if (typeof value === 'number' && currencies.has(field)) return formatMoney(value);
+  if (typeof value === 'boolean') return value ? '是' : '否';
+  return String(value);
+}
+
+function operationRow(event) {
+  const summary = event.changes.slice(0, 2).map(({ field, before, after }) => event.type === 'create' || event.module === 'data'
+    ? `${operationField(field)} ${fieldValue(after, field)}`
+    : `${operationField(field)} ${fieldValue(before, field)} → ${fieldValue(after, field)}`).join(' · ');
+  const display = event.module === 'data' ? '数据与备份' : '商品与交易';
+  return `<button class="op-row" type="button" data-op-open="${escapeHtml(event.id)}">
+    <span class="op-row-icon ${event.type === 'cancel' ? 'op-danger' : ''}" aria-hidden="true">${marks[event.type]}</span>
+    <span class="op-row-main"><span class="op-row-title"><b>${escapeHtml(event.title)}</b></span>
+    <span class="op-row-name">${escapeHtml(event.entityName)}</span><span class="op-row-summary">${escapeHtml(summary)}</span>
+    <span class="op-row-meta">${display} · ${operationClock(event)}${event.parentId ? ' · 批量明细' : ''}</span></span>
+    <span class="op-chevron" aria-hidden="true">›</span></button>`;
+}
+
+function bindOperationJournal({ openRecord, openTransfer }) {
+  const byId = (id) => document.getElementById(id);
+  const dialog = byId('operationJournal');
+  const body = byId('operationBody');
+  const index = byId('operationListView');
+  const rows = byId('operationList');
+  const detail = byId('operationDetail');
+  const notice = byId('operationMessage');
+  const filterForm = byId('operationFilters');
+  const back = byId('operationBack');
+  const typeSelect = filterForm.elements.namedItem('type');
+  for (const [type, label] of Object.entries(operationTypes)) typeSelect.add(new Option(label, type));
+  const filter = { query: '', type: '', from: '', to: '', limit: 30 };
+  let generation = 0;
+  let positions = 0;
+  let stack = [];
+  let childLimit = 30;
+
+  async function loadList() {
+    const token = ++generation;
+    back.hidden = true;
+    detail.hidden = true;
+    index.hidden = false;
+    byId('operationTitle').textContent = '操作日志';
+    const active = [operationTypes[filter.type], filter.from && `${filter.from} 起`, filter.to && `至 ${filter.to}`].filter(Boolean).join(' · ');
+    byId('operationActive').hidden = !active;
+    byId('operationFilterSummary').textContent = active;
+    byId('operationFilterToggle').setAttribute('aria-pressed', String(Boolean(active)));
+    try {
+      const result = await listOperations(filter);
+      if (!dialog.open || generation !== token) return;
+      let previousDay = '';
+      const bodyRows = result.rows.map((event) => {
+        const day = operationDay(event);
+        const heading = day === previousDay ? '' : `<h3 class="op-day">${day}</h3>`;
+        previousDay = day;
+        return heading + operationRow(event);
+      }).join('');
+      if (bodyRows) {
+        rows.innerHTML = `${bodyRows}<footer class="op-list-footer"><span>已显示 ${result.rows.length} 条</span>${result.more ? '<button type="button" class="button button-light" data-op-more>加载更早记录</button>' : ''}</footer>`;
+      } else {
+        rows.innerHTML = filter.query || active
+          ? '<div class="op-empty"><h3>没有匹配的操作</h3><button type="button" class="text-button" data-op-reset>清除筛选</button></div>'
+          : '<div class="op-empty"><h3>还没有操作日志</h3><p>保存商品变更后，操作会在这里显示。</p></div>';
+      }
+      body.scrollTop = positions;
+    } catch (error) {
+      if (generation === token) rows.innerHTML = `<div class="op-empty">${escapeHtml(error.message)} <button type="button" class="text-button" data-op-retry>重新读取</button></div>`;
+    }
+  }
+
+  async function loadDetail(id, keepScroll = false) {
+    const token = ++generation;
+    const previousScroll = keepScroll ? body.scrollTop : 0;
+    back.hidden = false;
+    index.hidden = true;
+    detail.hidden = false;
+    byId('operationTitle').textContent = '变更详情';
+    detail.innerHTML = '<p class="op-empty">正在读取变更详情…</p>';
+    try {
+      const event = await getOperation(id);
+      const [children, transferId] = await Promise.all([
+        ['import', 'restore'].includes(event?.type) ? operationChildren(id, childLimit) : null,
+        event?.module === 'data' ? findOperationTransfer(event.parentId || id) : null,
+      ]);
+      if (!dialog.open || generation !== token) return;
+      if (!event) {
+        detail.innerHTML = '<p class="op-empty">没有找到这条操作。</p>';
+        return;
+      }
+      const values = event.changes.map(({ field, before, after }) => `<article class="op-change">
+        <h4>${escapeHtml(operationField(field))}</h4><div class="op-change-values">
+        <div><small>变更前</small>${escapeHtml(fieldValue(before, field))}</div><span aria-hidden="true">→</span>
+        <div><small>变更后</small>${escapeHtml(fieldValue(after, field))}</div></div></article>`).join('');
+      detail.innerHTML = `<div class="op-detail-head"><span class="op-detail-icon" aria-hidden="true">${marks[event.type]}</span>
+        <p>${operationTypes[event.type]}</p><h3>${escapeHtml(event.title)}</h3><p>${escapeHtml(event.entityName)}</p></div>
+        <section class="op-panel"><h3>操作信息</h3><dl class="op-info">
+        <div><dt>操作时间</dt><dd>${operationDay(event)} ${operationClock(event)}</dd></div>
+        ${event.businessDate ? `<div><dt>业务日期</dt><dd>${escapeHtml(event.businessDate)}</dd></div>` : ''}
+        <div><dt>操作人</dt><dd>本机用户</dd></div><div><dt>来源</dt><dd>${event.source === 'import' ? '合并导入' : '本机操作'}</dd></div></dl></section>
+        <section class="op-panel"><h3>${event.module === 'data' ? '操作结果' : '变更明细'}</h3>${values}</section>
+        ${children?.rows.length ? `<section class="op-panel op-batch"><h3>逐项变更</h3>${children.rows.map(operationRow).join('')}
+        ${children.more ? '<button type="button" class="button button-light" data-op-more-children>加载更多明细</button>' : ''}</section>` : ''}
+        ${event.entityId ? `<button type="button" class="button button-light op-related" data-op-record="${escapeHtml(event.entityId)}">查看当前商品</button>` : ''}
+        ${transferId ? `<button type="button" class="button button-light op-related" data-op-transfer="${escapeHtml(transferId)}">查看导入导出记录</button>` : ''}
+        ${event.parentId ? `<button type="button" class="button button-light op-related" data-op-open="${escapeHtml(event.parentId)}">查看所属批量操作</button>` : ''}`;
+      body.scrollTop = previousScroll;
+    } catch (error) {
+      if (generation === token) detail.innerHTML = `<p class="op-empty">${escapeHtml(error.message)}</p>`;
+    }
+  }
+
+  function resetFilters() {
+    Object.assign(filter, { query: '', type: '', from: '', to: '', limit: 30 });
+    filterForm.reset();
+    byId('operationSearch').value = '';
+    byId('operationFilterError').textContent = '';
+    filterForm.hidden = true;
+    byId('operationFilterToggle').setAttribute('aria-expanded', 'false');
+    syncBuyerControls(dialog);
+    positions = 0;
+    void loadList();
+  }
+
+  byId('operationSearchForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    filter.query = byId('operationSearch').value.trim().toLocaleLowerCase();
+    filter.limit = 30;
+    positions = 0;
+    void loadList();
+  });
+  byId('operationFilterToggle').addEventListener('click', (event) => {
+    filterForm.hidden = !filterForm.hidden;
+    event.currentTarget.setAttribute('aria-expanded', String(!filterForm.hidden));
+  });
+  filterForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const { type, from, to } = Object.fromEntries(new FormData(filterForm));
+    if (from && to && from > to) {
+      byId('operationFilterError').textContent = '开始日期不能晚于结束日期。';
+      return;
+    }
+    byId('operationFilterError').textContent = '';
+    Object.assign(filter, { type, from, to, limit: 30 });
+    filterForm.hidden = true;
+    byId('operationFilterToggle').setAttribute('aria-expanded', 'false');
+    positions = 0;
+    void loadList();
+  });
+
+  back.addEventListener('click', () => {
+    stack.pop();
+    childLimit = 30;
+    if (stack.length) void loadDetail(stack.at(-1));
+    else void loadList();
+  });
+
+  dialog.addEventListener('click', async (event) => {
+    const button = event.target.closest('button');
+    if (!button) return;
+    if (button.dataset.opOpen) {
+      if (!stack.length) positions = body.scrollTop;
+      const prior = stack.indexOf(button.dataset.opOpen);
+      if (prior >= 0) stack = stack.slice(0, prior + 1);
+      else stack.push(button.dataset.opOpen);
+      childLimit = 30;
+      void loadDetail(stack.at(-1));
+    }
+    if (button.hasAttribute('data-op-more')) {
+      positions = body.scrollTop;
+      filter.limit += 30;
+      void loadList();
+    }
+    if (button.hasAttribute('data-op-more-children')) {
+      childLimit += 30;
+      void loadDetail(stack.at(-1), true);
+    }
+    if (button.hasAttribute('data-op-reset')) resetFilters();
+    if (button.hasAttribute('data-op-retry')) void loadList();
+    if (button.dataset.opRecord) {
+      button.disabled = true;
+      try { await openRecord(button.dataset.opRecord); }
+      catch (error) { notice.textContent = error.message; }
+      finally { button.disabled = false; }
+    }
+    if (button.dataset.opTransfer) openTransfer(button.dataset.opTransfer);
+    if (button.id === 'exportOperationLogs') {
+      button.disabled = true;
+      try {
+        const filename = exportFilename('buyer-operation-logs');
+        await exportJson('导出操作日志', filename, async () => JSON.stringify({
+          format: 'buyer-operation-logs', version: 1, exportedAt: new Date().toISOString(), operationLogs: await readOperationLogs(),
+        }, null, 2));
+        notice.textContent = '已发起日志下载。';
+        if (dialog.open && !stack.length) void loadList();
+      } catch (error) {
+        notice.textContent = `日志导出操作未完成。${error.message}`;
+      } finally {
+        button.disabled = false;
+      }
+    }
+  });
+
+  dialog.addEventListener('close', () => { generation += 1; });
+  return {
+    open(id) {
+      positions = 0;
+      stack = id ? [id] : [];
+      notice.textContent = '';
+      dialog.showModal();
+      if (id) void loadDetail(id);
+      else void loadList();
+    },
+  };
+}
+
+const operationJournal = bindOperationJournal({
+  openRecord(id) {
+    return openStoredRecord(id, 'productSection', () => {
+      byId('operationJournal').close();
+      closeBackup();
+    });
+  },
+  openTransfer(id) {
+    byId('operationJournal').close();
+    showActivity('transfer', id);
+  },
+});
+byId('openOperations').addEventListener('click', () => operationJournal.open());
+
+byId('downloadBackup').addEventListener('click', async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await exportJson('导出完整备份', exportFilename('buyer-backup'), async () => createBackup(await readArchive()));
+    byId('backupMessage').textContent = '已发起完整备份下载。';
+  } catch (error) {
+    byId('backupMessage').textContent = `备份失败。${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+const transferKind = { import: '导入备份', export: '导出文件', restore: '恢复版本' };
+const transferStatus = { completed: '已完成', pending: '待处理', failed: '失败', cancelled: '已取消', downloaded: '已发起下载', rolledBack: '已随版本恢复' };
+const itemStatus = { added: '已新增', updated: '采用备份', skipped: '重复跳过', retained: '保留本机', pending: '待核对' };
+const countLabels = { added: '新增', updated: '更新', skipped: '重复跳过', retained: '保留本机', pending: '待处理', removed: '移出', logs: '恢复日志', transfers: '恢复传输记录' };
+let activityDepth = [];
+let activityGeneration = 0;
+let activityLimit = 30;
+let activeReview;
+
+function byteSize(bytes) {
+  if (bytes == null) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function operationTimestamp(entry) {
+  return `${operationDay(entry)} ${operationClock(entry)}`;
+}
+
+function countMarkup(counts) {
+  const content = Object.entries(counts ?? {}).filter(([key]) => Object.hasOwn(countLabels, key))
+    .map(([key, value]) => `<span>${countLabels[key]} <strong>${value}</strong></span>`).join('');
+  return content ? `<div class="activity-counts">${content}</div>` : '';
+}
+
+function comparisonMarkup(comparison, beforeLabel = '本机', afterLabel = '备份') {
+  if (!comparison?.length) return '<p class="activity-note">本机与备份的商品资料一致。</p>';
+  return `<div class="activity-compare-head"><strong>${beforeLabel}</strong><strong>${afterLabel}</strong></div>${comparison.map(({ field, before, after }) => `<article class="op-change">
+    <h4>${escapeHtml(operationField(field))}</h4><div class="op-change-values"><div>${escapeHtml(fieldValue(before, field))}</div>
+    <span aria-hidden="true">→</span><div>${escapeHtml(fieldValue(after, field))}</div></div></article>`).join('')}`;
+}
+
+function itemMarkup(rows, { preview = false, canReview = false } = {}) {
+  return `<ul class="activity-items">${rows.map((row) => `<li><strong>${escapeHtml(row.name)}</strong>
+    <span class="badge ${row.status === 'pending' ? 'payout' : ''}">${preview && row.status === 'added' ? '待新增' : itemStatus[row.status]}</span>
+    ${canReview && row.status === 'pending' ? `<button class="text-button" type="button" data-review-record="${escapeHtml(row.id)}">查看差异</button>` : ''}
+    ${row.comparison?.length && (preview || row.status !== 'pending') ? `<details><summary>前后对照</summary>${comparisonMarkup(row.comparison)}</details>` : ''}
+  </li>`).join('')}</ul>`;
+}
+
+function activityListTabs(view) {
+  return `<nav class="activity-tabs" aria-label="备份记录类型"><button type="button" data-activity-tab="transfers" aria-pressed="${view === 'transfers'}">导入导出记录</button>
+    <button type="button" data-activity-tab="versions" aria-pressed="${view === 'versions'}">历史版本</button></nav>`;
+}
+
+function transferListMarkup(transfers) {
+  return transfers.map((entry) => `<button class="activity-row" type="button" data-transfer="${escapeHtml(entry.id)}"><span>
+    <strong>${transferKind[entry.kind]}</strong><small>${escapeHtml(entry.filename || '本机历史版本')} · ${operationTimestamp(entry)}</small></span>
+    <span class="badge ${entry.status === 'pending' ? 'payout' : entry.status === 'failed' ? 'review' : ''}">${transferStatus[entry.status]}</span></button>`).join('');
+}
+
+function versionTitle(version) {
+  return version.kind === 'restore' ? '恢复前版本' : '导入前版本';
+}
+
+function versionListMarkup(versions) {
+  return versions.map((version) => `<button class="activity-row" type="button" data-version="${escapeHtml(version.id)}"><span>
+    <strong>${versionTitle(version)}</strong><small>${operationTimestamp(version)} · ${version.recordCount} 件商品 · ${version.photoCount} 张小票</small></span>
+    <span class="op-chevron" aria-hidden="true">›</span></button>`).join('');
+}
+
+function transferDetailMarkup(entry) {
+  const metadata = [operationTimestamp(entry), byteSize(entry.bytes), entry.version && `V${entry.version}`].filter(Boolean).join(' · ');
+  return `<section class="op-panel"><h3 class="activity-heading">${escapeHtml(entry.filename || transferKind[entry.kind])}</h3>
+    <span class="badge ${entry.status === 'pending' ? 'payout' : ''}">${transferStatus[entry.status]}</span><p class="activity-meta">${metadata}</p>
+    ${entry.note ? `<p class="activity-note">${escapeHtml(entry.note)}</p>` : ''}${countMarkup(entry.counts)}
+    ${entry.summaryOnly && entry.status === 'pending' ? '<p class="activity-note">这是从备份恢复的结果摘要。逐条核对在原设备的导入记录中继续。</p>' : ''}
+    <div class="backup-actions">
+    ${entry.snapshotId ? `<button class="button button-light" type="button" data-version="${escapeHtml(entry.snapshotId)}">查看操作前版本</button>` : ''}
+    ${entry.fromVersionId ? `<button class="button button-light" type="button" data-version="${escapeHtml(entry.fromVersionId)}">查看所用版本</button>` : ''}
+    ${entry.journalId ? `<button class="button button-light" type="button" data-activity-journal="${escapeHtml(entry.journalId)}">查看操作日志</button>` : ''}</div></section>
+    ${entry.rows?.length ? `<section class="op-panel"><h3>逐件处理结果</h3>${itemMarkup(entry.rows.slice(0, activityLimit), { canReview: entry.status === 'pending' })}
+    ${entry.rows.length > activityLimit ? '<button type="button" class="text-button" data-activity-more>加载更多结果</button>' : ''}</section>` : ''}`;
+}
+
+const activityTitles = { transfers: '导入导出记录', versions: '历史版本', transfer: '传输详情', conflict: '核对商品差异', version: '历史版本详情' };
+
+async function renderActivity() {
+  const page = activityDepth.at(-1);
+  const token = ++activityGeneration;
+  const container = byId('activityContent');
+  byId('activityTitle').textContent = activityTitles[page.view];
+  byId('activityBack').hidden = activityDepth.length < 2;
+  container.innerHTML = '<p class="op-empty">正在读取…</p>';
+  activeReview = null;
+  try {
+    let html;
+    let review;
+    if (page.view === 'transfers' || page.view === 'versions') {
+      const transfers = page.view === 'transfers';
+      const rows = transfers ? await listTransfers(activityLimit + 1) : await listVersions(activityLimit + 1);
+      html = activityListTabs(page.view) + (rows.length ? (transfers ? transferListMarkup : versionListMarkup)(rows.slice(0, activityLimit))
+        : `<p class="op-empty">${!migrationDone ? '正在整理已有资料…' : transfers ? '还没有导入导出记录。' : '还没有历史版本。'}</p>`)
+        + (rows.length > activityLimit ? '<button type="button" class="text-button" data-activity-more>加载更多</button>' : '');
+    } else if (page.view === 'transfer') {
+      const result = await getTransfer(page.id);
+      html = result ? transferDetailMarkup(result) : '<p class="op-empty">找不到这次传输记录。</p>';
+    } else if (page.view === 'conflict') {
+      review = await getImportConflict(page.id, page.recordId);
+      html = review ? `<section class="op-panel"><h3 class="activity-heading">${escapeHtml(review.candidate.name)}</h3>
+        ${review.before ? '' : '<p class="activity-note">本机当前没有这件商品。</p>'}${comparisonMarkup(review.comparison)}</section>` : '<p class="op-empty">这条差异已处理，返回可查看处理结果。</p>';
+    } else {
+      review = await getVersionReview(page.id);
+      html = review ? `<section class="op-panel"><h3 class="activity-heading">${versionTitle(review)}</h3><p class="activity-meta">${operationTimestamp(review)}</p>
+        <dl class="op-info"><div><dt>版本内容</dt><dd>${review.recordCount} 件商品 · ${review.photoCount} 张小票</dd></div>
+        <div><dt>当前本机</dt><dd>${review.currentCount} 件商品</dd></div></dl></section>
+        <div class="backup-actions"><button type="button" class="button button-light" data-download-version>下载此版本</button>
+        </div>` : '<p class="op-empty">找不到这个历史版本。</p>';
+    }
+    if (token === activityGeneration && activity.open) {
+      activeReview = review;
+      container.innerHTML = html;
+    }
+  } catch (error) {
+    if (token === activityGeneration) container.innerHTML = `<p class="op-empty">${escapeHtml(error.message)}</p>`;
+  }
+}
+
+function showActivity(view, id, recordId) {
+  if (!activity.open) {
+    activityDepth = view === 'transfer' ? [{ view: 'transfers' }] : [];
+    activity.showModal();
+  }
+  activityDepth.push({ view, id, recordId });
+  activityLimit = 30;
+  byId('activityMessage').textContent = '';
+  byId('activityBody').scrollTop = 0;
+  void renderActivity();
+}
+
+function backActivity() {
+  if (activityBusy || activityDepth.length < 2) return;
+  activityDepth.pop();
+  activityLimit = 30;
+  byId('activityBody').scrollTop = 0;
+  byId('activityMessage').textContent = '';
+  void renderActivity();
+}
+
+async function mutateActivity(button, action, onSuccess) {
+  activityBusy = true;
+  button.disabled = true;
+  byId('activityMessage').textContent = '';
+  try {
+    const result = await action();
+    activityBusy = false;
+    onSuccess(result);
+  } catch (error) {
+    byId('activityMessage').textContent = error.message;
+    if (error.code === 'STALE_DATA') void renderActivity();
+  } finally {
+    activityBusy = false;
+    button.disabled = false;
+  }
+}
+
+byId('openTransfers').addEventListener('click', () => showActivity('transfers'));
+byId('openVersions').addEventListener('click', () => showActivity('versions'));
+byId('activityBack').addEventListener('click', backActivity);
+activity.addEventListener('cancel', (event) => { if (activityBusy) event.preventDefault(); });
+activity.addEventListener('close', () => { activityGeneration += 1; });
+byId('activityContent').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (!button || activityBusy) return;
+  const page = activityDepth.at(-1);
+  if (button.dataset.activityTab) {
+    activityDepth = [];
+    showActivity(button.dataset.activityTab);
+  }
+  if (button.hasAttribute('data-activity-more')) { activityLimit += 30; void renderActivity(); }
+  if (button.dataset.transfer) showActivity('transfer', button.dataset.transfer);
+  if (button.dataset.version) showActivity('version', button.dataset.version);
+  if (button.dataset.reviewRecord) showActivity('conflict', page.id, button.dataset.reviewRecord);
+  if (button.dataset.activityJournal) { activity.close(); operationJournal.open(button.dataset.activityJournal); }
+  if (button.hasAttribute('data-download-version') && activeReview) {
+    const review = activeReview;
+    const filename = exportFilename(review.kind === 'import' ? 'buyer-before-import' : 'buyer-before-restore');
+    void mutateActivity(button, () => exportJson('下载历史版本', filename, async () => {
+      const version = await readVersionArchive(review.id);
+      if (!version) throw new Error('找不到这个历史版本。');
+      return createBackup(version);
+    }, review.id), () => { byId('activityMessage').textContent = '已发起历史版本下载。'; });
+  }
+});
+
+function setImportBusy(busy) {
+  byId('backupFile').disabled = busy;
+  byId('confirmImport').disabled = busy;
+  byId('cancelImport').disabled = Boolean(importJob?.committing);
+}
+
+async function cancelBackupImport() {
+  const job = importJob;
+  if (!job || job.committing) return;
+  importJob = null;
+  if (job.reader.readyState === FileReader.LOADING) job.reader.abort();
+  byId('importPreview').hidden = true;
+  setImportBusy(false);
+  byId('backupMessage').textContent = '已取消导入。';
+  try {
+    await recordTransferAttempt({ kind: 'import', status: 'cancelled', filename: job.file.name, bytes: job.file.size });
+  } catch (error) {
+    byId('backupMessage').textContent = `已取消导入，记录保存失败。${error.message}`;
+  }
+}
+
+function readImportFile(job) {
+  return new Promise((resolve, reject) => {
+    job.reader.onload = () => resolve(job.reader.result);
+    job.reader.onerror = () => reject(job.reader.error);
+    job.reader.onabort = () => reject(new Error('读取已取消。'));
+    job.reader.onprogress = (event) => {
+      if (job !== importJob || !event.lengthComputable) return;
+      byId('importProgress').max = event.total || 1;
+      byId('importProgress').value = event.loaded;
+    };
+    job.reader.readAsArrayBuffer(job.file);
+  });
+}
+
+async function setImportPreview(job) {
+  byId('importSummary').textContent = '正在检查商品、图片和历史记录…';
+  const plan = await prepareImport(job.bytes, job.file.name);
+  if (job !== importJob) return;
+  byId('importProgress').hidden = true;
+  if (plan.existingId) {
+    importJob = null;
+    byId('importPreview').hidden = true;
+    showActivity('transfer', plan.existingId);
+    byId('activityMessage').textContent = '已找到这份备份的待处理记录。';
+    return;
+  }
+  job.plan = plan;
+  byId('importSummary').textContent = `V${plan.version} · ${plan.rows.length} 件商品 · ${plan.photoCount} 张小票 · ${plan.operationLogs.length} 条日志 · ${plan.transferHistory.length} 条传输记录`;
+  const rows = plan.rows.filter((row) => row.status === 'pending');
+  byId('importPreviewRows').innerHTML = countMarkup(plan.counts)
+    + (rows.length ? `<p class="activity-note">有差异的商品会留待逐条核对。</p>${itemMarkup(rows.slice(0, 8), { preview: true })}` : '')
+    + (rows.length > 8 ? '<p class="activity-note">其余差异可在导入结果中查看。</p>' : '');
+  byId('confirmImport').hidden = false;
+}
+
+async function recordImportFailure(job, error) {
+  const message = error instanceof SyntaxError ? '备份文件无法读取，请检查 JSON 格式。' : error.message;
+  byId('backupMessage').textContent = `导入失败。${message}`;
+  try {
+    await recordTransferAttempt({ kind: 'import', status: 'failed', filename: job.file.name, bytes: job.file.size, note: message });
+  } catch {
+    byId('backupMessage').textContent = `导入失败，结果记录未保存。${message}`;
+  }
+}
+
+byId('backupFile').addEventListener('change', async (event) => {
+  if (legacyBuyer) return;
+  const input = event.target;
+  const file = input.files[0];
+  input.value = '';
+  if (!file) return;
+  if (importJob) void cancelBackupImport();
+  const job = { file, reader: new FileReader() };
+  importJob = job;
+  byId('importFilename').textContent = file.name;
+  byId('importSummary').textContent = `正在读取 ${byteSize(file.size)} 的备份…`;
+  byId('importProgress').removeAttribute('value');
+  byId('importProgress').hidden = false;
+  byId('importPreviewRows').textContent = '';
+  byId('confirmImport').hidden = true;
+  byId('importPreview').hidden = false;
+  byId('backupMessage').textContent = '';
+  setImportBusy(true);
+  try {
+    job.bytes = await readImportFile(job);
+    if (job === importJob) await setImportPreview(job);
+  } catch (error) {
+    if (job === importJob) {
+      importJob = null;
+      byId('importPreview').hidden = true;
+      await recordImportFailure(job, error);
+    }
+  } finally {
+    if (!importJob || importJob === job) setImportBusy(false);
+  }
+});
+
+byId('cancelImport').addEventListener('click', cancelBackupImport);
+backup.addEventListener('close', () => { void cancelBackupImport(); });
+byId('confirmImport').addEventListener('click', async () => {
+  if (legacyBuyer) return;
+  const job = importJob;
+  if (!job?.plan || job.committing) return;
+  job.committing = true;
+  setImportBusy(true);
+  byId('backupMessage').textContent = '';
+  try {
+    const result = await commitImport(job.plan);
+    importJob = null;
+    byId('importPreview').hidden = true;
+    broadcast.postMessage('changed');
+    refreshAfterWrite();
+    showActivity('transfer', result.id);
+  } catch (error) {
+    if (error.code === 'STALE_DATA') {
+      try {
+        await setImportPreview(job);
+        byId('backupMessage').textContent = error.message;
+      } catch (previewError) {
+        job.plan = null;
+        byId('confirmImport').hidden = true;
+        await recordImportFailure(job, previewError);
+      }
+    } else await recordImportFailure(job, error);
+  } finally {
+    job.committing = false;
+    setImportBusy(false);
+  }
+});
+
+function refreshAfterWrite() {
+  void refreshRecords();
+  if (!listCriteria().home) void getDashboard().then(writeDashboardCache).catch(() => {});
+  if (profitBoard.open) void renderProfitBoard();
+}
+
+function refreshMigratedActivity() {
+  if (activity.open && !activityBusy && ['versions', 'transfers'].includes(activityDepth.at(-1)?.view)) void renderActivity();
+}
+
+function startStorageMigration() {
+  if (sharedBuyer || migrationRunning || migrationDone) return;
+  migrationRunning = true;
+  migrationError = '';
+  void migrateStorage((progress) => {
+    if (progress.id === 'estimated-profit') {
+      if (!dashboard?.overview.estimatesReady) void refreshRecords();
+    } else if (progress.id === 'records' || progress.id === cardFinanceLane) {
+      if (progress.complete) {
+        clearTimeout(migrationRefresh);
+        migrationRefresh = undefined;
+        refreshAfterWrite();
+      } else if (migrationRefresh == null) {
+        migrationRefresh = setTimeout(() => { migrationRefresh = undefined; void refreshRecords(); }, 140);
+      }
+    } else if (progress.complete) refreshMigratedActivity();
+  }).then(() => {
+    migrationDone = true;
+    refreshMigratedActivity();
+  }).catch((error) => {
+    migrationError = error.message;
+    renderStorageNotice();
+  }).finally(() => { migrationRunning = false; });
+}
+
+byId('retryRecords').addEventListener('click', () => {
+  if (dataState === 'newer') { location.reload(); return; }
+  void refreshRecords();
+  startStorageMigration();
+});
+byId('loadMoreRecords').addEventListener('click', loadMoreRecords);
+if ('IntersectionObserver' in window) {
+  const observer = new IntersectionObserver((entries) => {
+    if (entries.some((entry) => entry.isIntersecting)) loadMoreRecords();
+  }, { rootMargin: '140px' });
+  observer.observe(byId('recordPagination'));
+}
+if (sharedBuyer) records.observeOrders(refreshAfterWrite);
+else broadcast.addEventListener('message', refreshAfterWrite);
+if (legacyBuyer) observeStorage((next) => {
+  const previous = dataState;
+  dataState = next;
+  renderStorageNotice();
+  if (next === 'ready' && ['blocked', 'error'].includes(previous)) {
+    void refreshRecords();
+    startStorageMigration();
+  }
+});
+renderList();
+if (backupHandoff) openLocalBackup();
+void refreshRecords();
+requestAnimationFrame(() => { setTimeout(mountBuyerControls, 0); });
+setTimeout(startStorageMigration, 0);

@@ -3,7 +3,7 @@
 
   const sections = {
     collection: "收藏与预定", life: "生活记账", savings: "储蓄",
-    categories: "分类标签", logs: "操作日志", images: "图片",
+    categories: "分类标签", logs: "操作日志", images: "图片", buyer: "买手订单",
   };
   const D = scope.MiniProgramData;
   const I = scope.MiniInvestment;
@@ -188,6 +188,30 @@
     return [...new Map([...previous, ...added].map(row => [JSON.stringify([row.recordId, row.saleId]), row])).values()];
   }
 
+  const voucherPostingPeriods = payment => [...new Set(payment?.dates.map(date => date.slice(0, 7)))];
+
+  function voucherPaymentReview(voucher, payment) {
+    if (!payment) return "missing";
+    if (-payment.cents !== D.currencyCents(voucher.amount)) return "amount";
+    return voucherPostingPeriods(payment).some(month => !voucher.date.startsWith(month)) ? "period" : "";
+  }
+
+  function affectedVoucherIds(before, after) {
+    const vouchers = after.lifeRecords.filter(row => row.category === "收藏" && row.collectionPaymentRef);
+    if (!vouchers.length) return [];
+    const ledger = MiniCollectionLedger;
+    const previous = ledger.paymentAssociations(before.records.flatMap(ledger.paymentRows));
+    const current = ledger.paymentAssociations(after.records.flatMap(ledger.paymentRows));
+    return vouchers.filter(row => {
+      const payment = current.get(row.collectionPaymentRef);
+      const issue = voucherPaymentReview(row, payment);
+      if (!issue) return false;
+      const priorPayment = previous.get(row.collectionPaymentRef);
+      return priorPayment?.cents !== payment?.cents || issue === "period"
+        && !J.equal(voucherPostingPeriods(priorPayment), voucherPostingPeriods(payment));
+    }).map(idOf);
+  }
+
   function savingsRow(key, original, candidate, result, useLedger = false) {
     const status = !original ? "added" : !J.equal(J.month(original), J.month(result)) ? "updated"
       : J.equal(J.month(original), J.month(candidate)) ? "duplicate" : "retained";
@@ -225,7 +249,8 @@
       !other.saleTransactions?.some(entry => entry.source === "preorder" && entry.closed && entry.saleAliases?.length && entry.id === sale.id));
     const left = outstanding(first, second), right = outstanding(second, first);
     return left.length === right.length && left.every((sale, i) =>
-      J.equal(saleIntent(sale), saleIntent(right[i])) && (linkedActivePreorders(sale, right[i]) || sameSaleResult(sale, right[i])));
+      J.equal(saleIntent(sale), saleIntent(right[i])) && (linkedActivePreorders(sale, right[i])
+        || MiniCollectionLedger.compatiblePreorderResults(sale, right[i], { mergeReceipts: true })));
   }
 
   function selectedSaleHistory(record, events) {
@@ -292,7 +317,8 @@
     const differentOrders = localSales.slice(0, incomingSales.length).some((sale, position) => {
       const other = incomingSales[position];
       return !J.equal(saleIntent(sale), saleIntent(other))
-        || sale.status !== "pending" && other.status !== "pending" && !linkedActivePreorders(sale, other) && !sameSaleResult(sale, other);
+        || sale.status !== "pending" && other.status !== "pending" && !linkedActivePreorders(sale, other)
+        && !MiniCollectionLedger.compatiblePreorderResults(sale, other, { mergeReceipts: true });
     });
     const hasOrdinarySale = record => record.status === "已卖出" && I.latestPreorderSale(record)?.status !== "confirmed"
       && (!record.saleTransactions?.length || record.saleTransactions.some(sale => sale.source !== "preorder" && !MiniCollectionLedger.saleClosed(sale)));
@@ -854,8 +880,8 @@
       if (event.type !== "delete" || event.source !== "manual" || !isObject(before) || after != null
         || !Array.isArray(archive[field]) || reviewed.has(event.id)) continue;
       const record = local[module].get(String(entityId));
-      const preserveCash = module === "collection" && MiniCollectionLedger.hasConfirmedCash(record);
-      const reason = preserveCash ? "备份已删除这条藏品。本机有实际收付款，可归档并保留账单" : "备份已删除这条记录，本机仍有该记录，请确认是否删除";
+      const preserveTrade = module === "collection" && MiniCollectionLedger.shouldArchive(record);
+      const reason = preserveTrade ? "备份已删除这条藏品。本机有账单或未结清的出售，可归档并保留关联记录" : "备份已删除这条记录，本机仍有该记录，请确认是否删除";
       const entry = add(module, `delete:${event.id}`, record.name || event.entityName, reason);
       if (entry.status !== "pending") continue;
       Object.assign(entry, { kind: "backup-deletion", key: String(entityId),
@@ -1013,6 +1039,7 @@
     };
     const importedHistory = MiniCollectionLedger.backupHistory(snapshot.importedCollectionBackups, archive.backups);
     const migrated = MiniCollectionLedger.migrateSnapshot({ records: finalRecords, lifeRecords: life, savings, collectionCategories: categoryConfig,
+      ...(snapshot.buyerOrders ? { buyerOrders: snapshot.buyerOrders } : {}),
       ...(importedHistory.length ? { importedCollectionBackups: importedHistory } : {}) });
     const legacyReceipts = migrated.records.flatMap((after, position) => {
       const before = finalRecords[position];
@@ -1026,6 +1053,8 @@
         fingerprint: file.fingerprint, rawFingerprint: file.rawFingerprint, at: new Date().toISOString(), restoreEpoch: local.restoreEpoch || 0,
         rows, present, conflicts: [...new Set(held.values())], pendingAssets,
         legacyReceipts: mergeLegacyReceipts(previous?.legacyReceipts, legacyReceipts),
+        linkedVoucherIds: [...new Set([...(previous?.linkedVoucherIds || []), ...affectedVoucherIds(snapshot, migrated),
+          ...lifeInput.rows.filter(row => row?.category === "收藏" && row.collectionPaymentRef).map(idOf)])],
         savingsDelta: D.currencyCents(savings.currentBalance) - D.currencyCents(snapshot.savings.currentBalance),
       },
     };
@@ -1084,14 +1113,15 @@
       const current = project(local) || {};
       return { fields: [], payments: [], deletion: {
         time: conflict.deletion.occurredAt, exists: Boolean(local),
-        archive: section === "collection" && Boolean(local) && MiniCollectionLedger.hasConfirmedCash(local),
+        archive: section === "collection" && Boolean(local) && MiniCollectionLedger.shouldArchive(local),
+        merchantTask: section === "collection" && local ? I.stage(local) : "",
         fields: labels.map(label => ({ label, local: current[label], source: conflict.deletion.before[label] })),
       } };
     }
     const incoming = conflict.variants?.[variant] || conflict.incoming;
     if (!editable(conflict)) return { fields: [], payments: [], auto: false };
     let local, compared = incoming, base, specs, payments = [], coverChoice = null, sourceChoices = [], buyerRefundGroups = [], receiptGroups = [];
-    let mergeSaleHistory = false, saleCancellationIds = [], saleMatch = null;
+    let mergeSaleHistory = false, saleCancellationIds = [], saleMatch = null, preorderDateGroups = [], merchantRefundGroup = null;
     if (section === "collection") {
       local = inCollection(snapshot.records.find(row => idOf(row) === key));
       compared = inCollection(incoming);
@@ -1101,7 +1131,8 @@
       // Retain invalid fields from the source so the editor can show and correct them.
       if (Array.isArray(incoming.payments)) for (const row of incoming.payments.filter(isObject)) if (row.id) incomingPayments.set(idOf(row), row);
       base = { ...compared, ...(local || {}) };
-      const issues = local && (conflict.kind === "preorder-lifecycle" || /提前出售有不同的完成记录|商家退款记录与预定取消状态冲突/.test(conflict.reason))
+      const issues = local && (["preorder-lifecycle", "collection-merchant-refund-overlap"].includes(conflict.kind)
+        || /提前出售有不同的完成记录|商家退款记录与预定取消状态冲突/.test(conflict.reason))
         ? lifecycleConflicts(local, compared) : [];
       if (local && (conflict.kind === "record-fields" || issues.length)) base = D.mergeRecordFields(local, compared, section);
       if (reviewingMoney) {
@@ -1109,6 +1140,9 @@
         base = time(compared) > time(local) ? D.mergeRecordFields(compared, local, section) : D.mergeRecordFields(local, compared, section);
       }
       const canCompareSales = local && isValidImportedRecord(incoming);
+      if (canCompareSales && !issues.some(issue => issue === "merchant" || issue === "merchant-refund")) {
+        merchantRefundGroup = MiniCollectionLedger.merchantRefundReview(local, compared);
+      }
       if (canCompareSales && !issues.includes("buyer")) saleMatch = MiniCollectionLedger.possibleSaleMatch(local, compared);
       let chooseSaleHistory = !saleMatch && conflict.kind === "collection-sale-ledger";
       let chooseLegacyPayment = conflict.kind === "collection-legacy-payment";
@@ -1119,6 +1153,7 @@
           if (mergeSaleHistory) {
             buyerRefundGroups = MiniCollectionLedger.buyerRefundReview(local, compared, saleMatch);
             receiptGroups = MiniCollectionLedger.receiptReview(local, compared, saleMatch);
+            preorderDateGroups = MiniCollectionLedger.preorderDateReview(local, compared, saleMatch);
             MiniCollectionLedger.mergeSales({ ...base }, local, compared, {
               matchSale: saleMatch?.key, keepLegacyPayment: chooseLegacyPayment, retainPaidSales: new Set(saleCancellationIds),
             });
@@ -1132,6 +1167,7 @@
             saleMatch = null;
             buyerRefundGroups = [];
             receiptGroups = [];
+            preorderDateGroups = [];
           }
         }
       }
@@ -1186,7 +1222,8 @@
         return { id, position, local: before, incoming: after, value: selected,
           knownDuplicate: knownDuplicates.has(id), reviewDuplicate: duplicates.has(id),
           keep: !duplicates.has(id) && (!previouslyReviewed.has(id) || Boolean(before)) && (conflict.kind !== "collection-legacy-overlap" || Boolean(before)) };
-      }).filter(payment => !issues.some(issue => issue === "merchant" || issue === "merchant-refund") || payment.value.type !== "refund");
+      }).filter(payment => (!issues.some(issue => issue === "merchant" || issue === "merchant-refund") || payment.value.type !== "refund")
+        && (!merchantRefundGroup || ![String(merchantRefundGroup.local.id), String(merchantRefundGroup.incoming.id)].includes(payment.id)));
     } else if (section === "life") {
       local = snapshot.lifeRecords.find(row => idOf(row) === key);
       base = local ? D.mergeRecordFields(local, incoming, section) : { ...incoming };
@@ -1219,13 +1256,36 @@
       base = { ...local, ...compared, month: target };
       specs = savingsFields;
     }
-    const view = { local, compared, base, fields: specs.map(item => field(item, local, compared, base)), payments, coverChoice, sourceChoices, buyerRefundGroups, receiptGroups, mergeSaleHistory, saleCancellationIds, saleMatch, auto: false };
+    const view = { local, compared, base, fields: specs.map(item => field(item, local, compared, base)), payments, coverChoice, sourceChoices,
+      buyerRefundGroups, receiptGroups, preorderDateGroups, merchantRefundGroup, mergeSaleHistory, saleCancellationIds, saleMatch, auto: false };
     if (conflict.needsOpeningBalance) view.fields.find(item => item.key === "amount").allowSource = false;
     try {
       view.candidate = candidate(conflict, view);
       view.auto = !conflict.decision || conflict.kind === "deleted-record" && !local;
     } catch (error) { view.error = error.message; }
     return view;
+  }
+
+  function buyerRefundChoices(view, form) {
+    const refundSource = form?.get("source-saleLedger") || "local";
+    return new Map(view.buyerRefundGroups.map((group, i) => [
+      group.key, form?.get(`source-buyer-refund-${i}`) || (group.changed || view.saleMatch ? "" : refundSource),
+    ]));
+  }
+
+  function buyerRefundReviews(view, form, record) {
+    if (!record || !view.mergeSaleHistory || !view.buyerRefundGroups.length) return [];
+    const choices = buyerRefundChoices(view, form);
+    const sales = new Map(MiniCollectionLedger.salesOf(record, { includePending: true }).map(sale => [sale.id, sale]));
+    return view.buyerRefundGroups.flatMap(group => {
+      const selected = choices.get(group.key);
+      if (!["local", "incoming", "both"].includes(selected)) return [];
+      const { localRefunds: local, incomingRefunds: incoming } = group;
+      const ids = new Set([...local, ...incoming].map(refund => String(refund.id)));
+      const retained = MiniCollectionLedger.activeRefunds(sales.get(group.saleId)).filter(refund => ids.has(String(refund.id))
+        || refund.duplicateAliases?.some(alias => ids.has(alias.id)));
+      return [{ recordId: record.id, recordName: record.name, local, incoming, selected, retained }];
+    });
   }
 
   function candidate(conflict, view, form = null) {
@@ -1288,14 +1348,12 @@
         if (view.saleMatch && !form?.has("confirm-same-sale")) throw Error("请确认两份资料属于同一笔成交");
         const receiptChoices = new Map(view.receiptGroups.map((group, i) => [group.key, form?.get(`source-receipt-${i}`)]));
         if ([...receiptChoices.values()].some(choice => !choice)) throw Error("请逐笔选择要保留的到账资料");
-        const refundSource = form?.get("source-saleLedger") || "local";
-        const refundChoices = new Map(view.buyerRefundGroups.map((group, i) => [
-          group.key, form?.get(`source-buyer-refund-${i}`) || (group.changed || view.saleMatch ? "" : refundSource),
-        ]));
+        const preorderDateChoices = new Map(view.preorderDateGroups.map((group, i) => [group.key, form?.get(`source-preorder-date-${i}`)]));
+        const refundChoices = buyerRefundChoices(view, form);
         const keepLegacyPayment = view.sourceChoices.some(choice => choice.field === "legacyPayment");
         const retainPaidSales = new Set(form?.get("source-retainPaidSales") === "local" ? view.saleCancellationIds : []);
         Object.assign(result, MiniCollectionLedger.mergeSales(result, view.local, view.compared, {
-          receiptChoices, refundChoices, keepLegacyPayment, retainPaidSales, matchSale: view.saleMatch?.key,
+          receiptChoices, refundChoices, preorderDateChoices, keepLegacyPayment, retainPaidSales, matchSale: view.saleMatch?.key,
         }));
       }
       result.payments = view.payments.flatMap(payment => {
@@ -1305,6 +1363,10 @@
         if (!D.isCentAmount(amount)) throw Error("请填写有效的付款金额");
         const selected = form?.get(`source-${position}`) === "incoming" ? payment.incoming : payment.local;
         const entry = { ...(selected || value), id, amount: Number(amount), date: String(form?.get(`date-${position}`) ?? value.date ?? "") };
+        const merchantRefundPeers = [...new Set([...(payment.local?.merchantRefundPeers || []), ...(payment.incoming?.merchantRefundPeers || [])])];
+        if (entry.type === "refund" && merchantRefundPeers.length) entry.merchantRefundPeers = merchantRefundPeers;
+        const completion = entry.completesMerchantRefund ?? payment.local?.completesMerchantRefund ?? payment.incoming?.completesMerchantRefund;
+        if (entry.type === "refund" && completion != null) entry.completesMerchantRefund = completion;
         if (form && entry.type === "balance") {
           const expected = String(form.get(`expected-${position}`) ?? "").trim();
           if (expected && (!D.isCentAmount(expected) || Number(expected) < 0)) throw Error("请填写有效的应补金额");
@@ -1316,6 +1378,8 @@
         return [entry];
       });
       result.payments.push(...chosenRefunds);
+      if (view.merchantRefundGroup) result.payments.push(...MiniCollectionLedger.resolveMerchantRefundReview(
+        view.merchantRefundGroup, form?.get("source-merchant-refund"), result.payments));
       if (form && view.local && view.compared) {
         result.payments = MiniCollectionLedger.rememberPaymentChoices(result.payments, view.local.payments, view.compared.payments);
       }
@@ -1386,7 +1450,7 @@
       if (recorded) {
         const field = entry.section === "collection" ? "records" : "lifeRecords";
         const before = snapshot[field].find(item => idOf(item) === entry.key);
-        if (field === "records" && before && MiniCollectionLedger.hasConfirmedCash(before)) {
+        if (field === "records" && before && MiniCollectionLedger.shouldArchive(before)) {
           archivedInstead = true;
           if (!before.archived) {
             const updatedAt = new Date(Math.max(Date.parse(now), (Date.parse(before.updatedAt) || 0) + 1)).toISOString();
@@ -1583,12 +1647,15 @@
     });
     const stillNeeded = new Set(receipt.conflicts.flatMap(item => (item.events || []).flatMap(event => [...assetIds(event)])));
     receipt.pendingAssets = receipt.pendingAssets.filter(asset => stillNeeded.has(asset.id));
+    if (recorded && entry.section === "collection") {
+      receipt.linkedVoucherIds = [...new Set([...(receipt.linkedVoucherIds || []), ...affectedVoucherIds(saved.snapshot, snapshot)])];
+    }
     receipt.savingsDelta += D.currencyCents(snapshot.savings.currentBalance) - oldBalance;
     receipt.version++;
     return { receipt, snapshot, importedEvents, importedAssets,
       importDeletionDecision: deletion && { eventId: deletion.id, choice: archivedInstead ? "archive" : recorded ? "delete" : "keep" } };
   }
 
-  scope.MiniImportData = { sections, editable, display, plan, conflictView, candidate, resolve, flowConflict, postsMonthly, isMergedSavingsConflict,
-    isStaleLinkedCorrection, localDeletedKeys, restorationConflict };
+  scope.MiniImportData = { sections, editable, display, plan, conflictView, candidate, resolve, buyerRefundReviews, flowConflict, postsMonthly, isMergedSavingsConflict,
+    isStaleLinkedCorrection, localDeletedKeys, restorationConflict, voucherPaymentReview };
 })(window);

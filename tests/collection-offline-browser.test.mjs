@@ -268,6 +268,7 @@ test("profile shows the running release and restarts only after its replacement 
   const page = await context.newPage();
   await page.goto(origin + appPath + "?v=offline-1#/collection");
   await waitForOfflineWorker(page);
+  const releaseFiles = await page.locator("script[src], link[rel=stylesheet][href]").count() + 1;
   await page.evaluate(async () => {
     state.records = [MiniInvestment.normalizeRecord({
       id: "release-record", name: "保留收藏", status: "已入库", price: 100, paid: 100,
@@ -292,7 +293,7 @@ test("profile shows the running release and restarts only after its replacement 
   await expect(progress).toHaveAttribute("data-stage", "failed");
   await expect(progress.locator("details")).toHaveAttribute("open", "");
   await expect(progress.locator("li[data-state=failed]")).toContainText("下载失败（HTTP 503）");
-  await expect(progress.locator("#appUpdateStatus")).toContainText("准备到 2 / 17 项时中断");
+  await expect(progress.locator("#appUpdateStatus")).toContainText(`准备到 2 / ${releaseFiles} 项时中断`);
   await expect(progress.locator("li[data-state=discarded]")).toHaveCount(2);
   await expect(progress.locator("li[data-state=ready]")).toHaveCount(0);
   await expect(progress.locator("progress")).toBeHidden();
@@ -304,9 +305,9 @@ test("profile shows the running release and restarts only after its replacement 
   delayedStylesheet = new Promise(resolve => { releaseStylesheet = resolve; });
   t.after(() => { releaseStylesheet(); delayedStylesheet = undefined; });
   await refresh.click();
-  await expect(progress.locator("progress")).toHaveAttribute("max", "17");
+  await expect(progress.locator("progress")).toHaveAttribute("max", String(releaseFiles));
   await expect(progress.locator("progress")).toHaveAttribute("value", "2");
-  await expect(progress.locator("#appUpdatePercent")).toHaveText("11%");
+  await expect(progress.locator("#appUpdatePercent")).toHaveText(`${Math.floor(200 / releaseFiles)}%`);
   await expect(progress.locator("li[data-state=downloading]")).toContainText("页面样式");
   await expect(version).toHaveText("当前版本 v1.0.0");
   releaseStylesheet();

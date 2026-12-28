@@ -10,8 +10,8 @@
   const MAX_NEW_EXPENSE_CENTS = 1e12;
   const COMPLETED_IMPORT_LIMIT = 10;
   const IMPORT_DELETE_PREFIX = 'import-delete:';
-  const modules = { collection: '收藏与预定', life: '生活记账', savings: '储蓄', categories: '分类管理', data: '数据管理' };
-  const types = { create: '新增', edit: '修改', delete: '删除', payment: '补款', arrival: '到货', sale: '售出', category: '分类变更', saving: '储蓄变更', import: '合并导入', restore: '恢复上版', clear: '清空数据' };
+  const modules = { collection: '收藏与预定', life: '生活记账', savings: '储蓄', categories: '分类管理', data: '数据管理', buyer: '买手订单' };
+  const types = { create: '新增', edit: '修改', delete: '删除', payment: '补款', arrival: '到货', sale: '售出', category: '分类变更', saving: '储蓄变更', import: '合并导入', export: '导出资料', restore: '恢复上版', clear: '清空数据' };
   const image = value => text(value).replace(/^\.\/assets\//, '../assets/').replace(/^\/assets\//, '../assets/');
   const knownTime = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : '';
   const shanghaiTimeOptions = { timeZone: 'Asia/Shanghai', hourCycle: 'h23' };
@@ -30,7 +30,11 @@
   function estimate(snapshot, key, salary) {
     if (salary == null) return null;
     const ledger = scope.MiniCollectionLedger;
-    if (ledger) return (cents(salary) - ledger.totals(ledger.project(snapshot.records || [], snapshot.lifeRecords || []), key).lifeExpense) / 100;
+    if (ledger) {
+      const rows = ledger.project(snapshot.records || [], snapshot.lifeRecords || []);
+      const includeBuyer = scope.MiniBuyerBackup?.ledgerRows(snapshot.buyerOrders || [], rows) ?? rows;
+      return (cents(salary) - ledger.totals(includeBuyer, key).lifeExpense) / 100;
+    }
     const manual = (snapshot.lifeRecords || []).filter(row => String(row.date || '').startsWith(key)).reduce((sum, row) => sum + cents(row.amount), 0);
     const records = snapshot.records || [];
     const legacy = records.map(I().legacyExpense).filter(entry => entry.date.startsWith(key)).reduce((sum, entry) => sum + entry.cents, 0);
@@ -84,8 +88,9 @@
   function saleReceiptChanges(before, after) {
     const ledger = scope.MiniCollectionLedger;
     if (!ledger) return [];
-    const entries = record => new Map(ledger.salesOf(record, { includePending: true }).flatMap(sale =>
-      ledger.activeReceipts(sale).map(receipt => [JSON.stringify([sale.id, receipt.id]), receipt])));
+    const entries = record => new Map(record ? ledger.salesOf(record, { includePending: true }).flatMap(sale =>
+      ledger.activeReceipts(sale).filter(receipt => before || receipt.dateSource !== "legacy_default")
+        .map(receipt => [JSON.stringify([sale.id, receipt.id]), receipt])) : []);
     const prior = entries(before), next = entries(after);
     return [...new Set([...prior.keys(), ...next.keys()])].flatMap(id => {
       const previous = prior.get(id), receipt = next.get(id);
@@ -98,6 +103,33 @@
   function derive(before, after, meta = {}) {
     const at = meta.occurredAt || new Date().toISOString(); const actionId = meta.actionId || uuid(); const result = [];
     const emit = event => result.push({ version: 1, id: `op:${actionId}:${result.length}`, actionId, occurredAt: at, sortAt: at, actor: meta.actor || '本地镜像', source: meta.mode || 'manual', parentId: '', amountCents: null, businessDate: '', ...event });
+    for (const review of meta.receiptReviews || []) {
+      const { local, incoming, selected } = review;
+      const both = selected === 'both';
+      const retained = (both ? [local, incoming] : [review[selected]]).filter(entry => !entry.voided);
+      const dates = [...new Set(retained.map(entry => entry.date).filter(Boolean))].sort();
+      const finalAmount = retained.reduce((sum, entry) => sum + entry.amountCents, 0) / 100;
+      const resolution = both ? '确认是两笔独立到账'
+        : `同一笔到账，${review[selected].voided ? "保留撤回状态" : selected === "local" ? "采用本机资料" : "采用备份资料"}`;
+      const facts = { 本机到账金额: local.amountCents == null ? null : local.amountCents / 100, 本机到账日期: local.date || null,
+        备份到账金额: incoming.amountCents == null ? null : incoming.amountCents / 100, 备份到账日期: incoming.date || null,
+        核对结果: resolution, 最终入账金额: finalAmount, ...(both ? { 最终到账日期: dates } : {}) };
+      emit({ module: 'collection', type: 'sale', title: '核对售出到账', entityId: String(review.recordId), entityName: review.recordName,
+        businessDate: both ? dates.length === 1 ? dates[0] : '' : review[selected].date,
+        before: null, after: facts, changes: changes(null, facts), note: `${resolution}，最终入账 ¥${finalAmount.toFixed(2)}` });
+    }
+    for (const review of meta.buyerRefundReviews || []) {
+      const { local, incoming, selected, retained } = review;
+      const total = refunds => refunds.reduce((sum, refund) => sum + (refund.voided ? 0 : refund.amountCents), 0) / 100;
+      const dates = refunds => [...new Set(refunds.map(refund => refund.date).filter(Boolean))].sort();
+      const finalDates = dates(retained);
+      const facts = { 本机退款金额: total(local), 本机退款日期: dates(local), 备份退款金额: total(incoming), 备份退款日期: dates(incoming),
+        核对结果: selected === 'both' ? '确认是独立退款' : selected === 'local' ? '采用本机退款资料' : '采用备份退款资料',
+        最终退款金额: total(retained), 最终退款日期: finalDates };
+      emit({ module: 'collection', type: 'sale', title: '核对买家退款', entityId: String(review.recordId), entityName: review.recordName,
+        businessDate: finalDates.length === 1 ? finalDates[0] : '', before: null, after: facts, changes: changes(null, facts),
+        note: `${facts.核对结果}，最终退款 ¥${facts.最终退款金额.toFixed(2)}` });
+    }
     for (const [module, field, project] of [['collection', 'records', collection], ['life', 'lifeRecords', life]]) {
       const old = new Map((before[field] || []).map(row => [String(row.id), row])); const next = new Map((after[field] || []).map(row => [String(row.id), row]));
       for (const entityId of new Set([...old.keys(), ...next.keys()])) {
@@ -112,7 +144,7 @@
         const buyerRefund = module === 'collection' && a && b && !meta.mode ? buyerRefundChange(a, b) : null;
         const currentSale = I().latestPreorderSale(b);
         const previousSale = I().latestPreorderSale(a);
-        const receipts = module === 'collection' && a && b && !meta.mode ? saleReceiptChanges(a, b) : [];
+        const receipts = module === 'collection' && b && !meta.mode ? saleReceiptChanges(a, b) : [];
         const stockReturn = a && !meta.mode && b?.saleTransactions?.find(sale => sale.returned && sale.stockReturnDate
           && !a.saleTransactions?.some(prior => prior.id === sale.id && prior.stockReturnDate === sale.stockReturnDate));
         const confirmingBuyer = currentSale?.status === 'confirmed' && previousSale?.status === 'pending' && previousSale.id === currentSale.id;
@@ -129,14 +161,15 @@
         } else if (buyerRefund) {
           type = 'sale';
           ({ title, money, businessDate, note } = buyerRefund);
-        } else if (receipts.length) {
+        } else if (a && receipts.length) {
           for (const entry of receipts) {
             emit({ module, type: 'sale', entityId, entityName: b.name || entityId, before: prev, after: current, changes: diff,
               ...entry, title: confirmingBuyer ? '买家确认收货并入账' : entry.title });
           }
           continue;
         } else if (stockReturn) {
-          type = 'sale'; title = '确认已收回藏品'; businessDate = stockReturn.stockReturnDate;
+          const previous = a.saleTransactions?.find(sale => sale.id === stockReturn.id);
+          type = 'sale'; title = previous?.returned ? '更正收回日期' : '确认已收回藏品'; businessDate = stockReturn.stockReturnDate;
         } else if (a && b?.preorderCancellation && !a.preorderCancellation) {
           title = '取消商家预定'; businessDate = b.preorderCancellation.date; note = b.preorderCancellation.note;
         } else if (a && currentSale && (currentSale.status !== previousSale?.status || currentSale.id !== previousSale?.id)) {
@@ -166,7 +199,12 @@
         emit({ ...(payment ? { id: `payment:${entityId}:${payment.id}` } : {}), module, type, title, entityId, entityName: b?.name || a?.name || entityId, before: prev, after: current, changes: diff, amountCents: money, businessDate, note });
         if (module === 'collection' && !a && b?.status === '已卖出' && !meta.mode) {
           const sale = { 成交价: b.soldPrice, 售出日期: b.soldDate || b.sale?.soldDate || '' };
-          emit({ module, type: 'sale', title: '补录售出', entityId, entityName: b.name, before: null, after: sale, changes: changes(null, sale), amountCents: tracksActualSale ? null : cents(b.soldPrice), businessDate: sale.售出日期, note });
+          emit({ module, type: 'sale', title: '补录售出', entityId, entityName: b.name, before: null, after: sale, changes: changes(null, sale),
+            amountCents: tracksActualSale || receipts.length ? null : cents(b.soldPrice), businessDate: sale.售出日期, note });
+          for (const entry of receipts) {
+            const facts = { 实际到账: entry.amountCents / 100, 实际到账日期: entry.businessDate || null };
+            emit({ module, type: 'sale', entityId, entityName: b.name, before: null, after: facts, changes: changes(null, facts), ...entry });
+          }
         }
       }
     }
@@ -189,6 +227,16 @@
       const diff = changes(prev, current); if (!diff.length) diff.push({ field: '资金流水', before: oldSavings.transactions || [], after: nextSavings.transactions || [] });
       const entry = (nextSavings.logs || []).find(log => !(oldSavings.logs || []).some(old => old.id === log.id));
       emit({ ...(!meta.mode && entry ? { id: `savings:${entry.id}` } : {}), module: 'savings', type: 'saving', title: !(oldSavings.transactions || []).length ? '录入期初存款' : diff[0].field === '当前存款' ? '调整当前存款' : '修改储蓄流水', entityId: 'balance', entityName: '当前存款', before: prev, after: current, changes: diff, amountCents: meta.mode ? null : cents(current.当前存款) - cents(prev.当前存款), note: nextSavings.transactions?.at(-1)?.note || '' });
+    }
+    const oldBuyerOrders = new Map((before.buyerOrders || []).map(row => [row.id, row]));
+    const newBuyerOrders = new Map((after.buyerOrders || []).map(row => [row.id, row]));
+    for (const id of new Set([...oldBuyerOrders.keys(), ...newBuyerOrders.keys()])) {
+      const old = oldBuyerOrders.get(id), next = newBuyerOrders.get(id);
+      if (equal(old, next)) continue;
+      const previous = scope.MiniBuyerBackup.logFields(old), current = scope.MiniBuyerBackup.logFields(next);
+      const type = !old ? 'create' : !next ? 'delete' : 'edit';
+      emit({ module: 'buyer', type, title: meta.buyerReview ? '核对买手账单' : `${types[type]}买手订单`, entityId: id, entityName: next?.name || old?.name,
+        businessDate: current?.结算日 || next?.confirmedDate || next?.dealDate || next?.purchaseDate || '', before: previous, after: current, changes: changes(previous, current) });
     }
     const categoryChange = changes({ 分类设置: categories(before.collectionCategories) }, { 分类设置: categories(after.collectionCategories) });
     if (categoryChange.length) {
@@ -243,8 +291,11 @@
     return ['module', 'type', 'entityId', 'amountCents'].every(key => equal(first[key], second[key]));
   }
   async function validateAsset(asset) {
-    if (!asset || !/^[a-f0-9]{64}$/.test(asset.id) || typeof asset.src !== 'string' || asset.src.length > 400_000 || !/^(?:data:image\/(?:jpeg|png|webp);base64,|https?:\/\/|\.\.\/assets\/)/i.test(asset.src)) throw Error('日志图片备份格式无效');
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(asset.src)))).map(byte => byte.toString(16).padStart(2, '0')).join('');
+    const validSource = asset?.kind === 'buyer-receipt' ? scope.MiniBuyerBackup?.validPhoto(asset.src)
+      : typeof asset?.src === 'string' && asset.src.length <= 400_000 && /^(?:data:image\/(?:jpeg|png|webp);base64,|https?:\/\/|\.\.\/assets\/)/i.test(asset.src);
+    if (!validSource || !/^[a-f0-9]{64}$/.test(asset.id)) throw Error('图片备份格式无效');
+    const source = asset.kind === 'buyer-receipt' ? `buyer-receipt\n${asset.src}` : asset.src;
+    const digest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(source)))).map(byte => byte.toString(16).padStart(2, '0')).join('');
     if (digest !== asset.id) throw Error('日志图片校验失败');
   }
   async function prepare(events) {
@@ -543,7 +594,10 @@
         tx.oncomplete = () => resolve(result); tx.onabort = () => reject(Error('备份读取失败，请重试'));
       });
     }
-    async all() { const { operationLogs, operationAssets } = await this.archive(); return { operationLogs, operationAssets }; }
+    async all() {
+      const { operationLogs, operationAssets } = await this.archive();
+      return { operationLogs, operationAssets: operationAssets.filter(asset => asset.kind !== 'buyer-receipt') };
+    }
     asset(id) { return new Promise(resolve => { const request = this.db.transaction('assets').objectStore('assets').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => resolve(null); }); }
     list(filter = {}) {
       const query = String(filter.query || '').trim().toLocaleLowerCase();

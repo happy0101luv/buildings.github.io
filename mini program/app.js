@@ -16,8 +16,14 @@ const COMPRESSED_IMAGE_MAX_BYTES = 180 * 1024;
 const COMPRESSED_IMAGE_MAX_SIDE = 1280;
 const businessYear = () => Number(MiniInvestment.today().slice(0, 4));
 const businessMonth = () => Number(MiniInvestment.today().slice(5, 7));
-const ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile", "collection-wall", "collection-ledger", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts"];
+const ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile", "collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts"];
 const PRIMARY_ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile"];
+const workspaceParams = new URLSearchParams(location.search);
+const inWorkspace = workspaceParams.get("workspace") === "1";
+const workspace = window.WanwuWorkspace;
+const unifiedRelease = inWorkspace && Boolean(workspace.release);
+const externalMyRoutes = new Set(["profile", "operation-logs", "operation-detail", "import-result", "import-conflicts"]);
+let workspaceVaultFocused = false;
 const TITLES = {
   life: "生活记账",
   dashboard: "总览",
@@ -29,6 +35,8 @@ const TITLES = {
   "monthly-investment": "投资记录",
   "investment-records": "投资记录",
   "record-detail": "藏品详情",
+  "buyer-orders": "买手订单",
+  "buyer-order-detail": "买手订单详情",
   "test-data-guide": "测试数据方案",
   "operation-logs": "操作日志",
   "operation-detail": "日志详情",
@@ -41,7 +49,8 @@ const TITLES = {
   add: "新增收藏",
   "life-add": "新增支出",
 };
-const DEFAULT_COLLECTION_CATEGORIES = ["高达模型", "机娘", "兵人/人偶", "变形金刚", "其他"];
+const workspaceBusiness = MiniWorkspaceBusiness;
+const DEFAULT_COLLECTION_CATEGORIES = workspaceBusiness.categories;
 const LIFE_CATEGORIES = ["全部", "衣", "食", "住", "行", "玩", "收藏"];
 const LIFE_EXPENSE_CATEGORIES = LIFE_CATEGORIES.slice(1);
 
@@ -56,7 +65,12 @@ const formSaveButton = document.querySelector("#formSaveButton");
 const toast = document.querySelector("#toast");
 let scrollIndicatorTimer = 0;
 let wallJob = null;
-let wallMissingCovers = [];
+const WALL_COLUMNS = 8;
+const WALL_HEADER_HEIGHT = 310;
+const WALL_CARD_HEIGHT = 166;
+const WALL_GAP = 10;
+const WALL_ROW_HEIGHT = WALL_CARD_HEIGHT + WALL_GAP;
+const WALL_PAGE_SIZE = WALL_COLUMNS * Math.floor((4096 - WALL_HEADER_HEIGHT) / WALL_ROW_HEIGHT);
 const warmedCoverSources = new Set();
 let coverWarmScheduled = false;
 let collectionCoverObserver;
@@ -94,9 +108,8 @@ const state = {
   wallYear: "all",
   wallCategory: "全部分类",
   wallLoading: false,
-  wallGenerated: false,
-  wallImageUrl: "",
-  wallImageBlob: null,
+  wallPages: [],
+  wallPage: 0,
   failedCovers: new Map(),
   coverRetries: new Map(),
   profile: { username: "本地镜像", authenticated: true },
@@ -112,54 +125,45 @@ function safeParse(value, fallback) {
   try { return JSON.parse(value); } catch { return fallback; }
 }
 
-function loadRecords() {
-  const scopedPayload = localStorage.getItem(SCOPED_STORAGE_KEY);
-  if (scopedPayload !== null) {
-    const scoped = safeParse(scopedPayload, []);
-    return Array.isArray(scoped) ? scoped : [];
-  }
-  const legacy = safeParse(localStorage.getItem(STORAGE_KEY), []);
-  return Array.isArray(legacy) ? legacy : [];
-}
-
-function loadLifeRecords() {
-  const value = safeParse(localStorage.getItem(LIFE_STORAGE_KEY), []);
-  return Array.isArray(value) ? value : [];
-}
-
-function loadCollectionCategories(records) {
-  const saved = safeParse(localStorage.getItem(COLLECTION_CATEGORIES_KEY), []);
-  return MiniProgramData.normalizeCategoryConfig(saved, records, DEFAULT_COLLECTION_CATEGORIES);
-}
-
-function loadLegacyBusinessData() {
-  const records = loadRecords();
-  const savings = safeParse(localStorage.getItem(SAVINGS_STORAGE_KEY), {});
-  const normalizedRecords = records.map(MiniInvestment.normalizeRecord);
-  // Only the original dates are evidence for migrating the operation history.
-  return {
-    snapshot: {
-      records: normalizedRecords,
-      lifeRecords: loadLifeRecords(),
-      collectionCategories: loadCollectionCategories(normalizedRecords),
-      savings: MiniProgramData.normalizeSavingsData(savings),
-    },
-    original: { records, savings },
-  };
-}
-
 const operationStore = new MiniOperation.Store();
 const collectionLedger = MiniCollectionLedger;
 let operationSaving = false;
+let pendingBuyerRefresh = false;
 function businessSnapshot() {
   return { collectionLedgerVersion: state.collectionLedgerVersion, records: structuredClone(state.records), lifeRecords: structuredClone(state.lifeRecords), collectionCategories: structuredClone(state.collectionCategories), savings: structuredClone(state.savings),
+    ...(state.buyerOrders?.length || operationStore.snapshot?.buyerOrders ? { buyerOrders: structuredClone(state.buyerOrders ?? []) } : {}),
     ...(state.importedCollectionBackups?.length ? { importedCollectionBackups: state.importedCollectionBackups } : {}) };
 }
 function applyBusinessSnapshot(snapshot) {
   for (const key of ['records', 'lifeRecords', 'collectionCategories', 'savings']) state[key] = structuredClone(snapshot[key]);
   state.collectionLedgerVersion = snapshot.collectionLedgerVersion;
+  state.buyerOrders = structuredClone(snapshot.buyerOrders ?? []);
   state.importedCollectionBackups = structuredClone(snapshot.importedCollectionBackups || []);
 }
+function sameNonBuyerData(first, second) {
+  const { buyerOrders: firstOrders, ...firstData } = first;
+  const { buyerOrders: secondOrders, ...secondData } = second;
+  return MiniOperation.equal(firstData, secondData);
+}
+
+async function refreshBuyerOrders() {
+  if (operationSaving) { pendingBuyerRefresh = true; return; }
+  if (!operationStore.snapshot) return;
+  const current = await operationStore.getState();
+  if (operationSaving) { pendingBuyerRefresh = true; return; }
+  if (!current || current.revision <= operationStore.revision || (current.restoreEpoch || 0) !== operationStore.restoreEpoch
+    || !sameNonBuyerData(operationStore.snapshot, current.snapshot)) return;
+  operationStore.adopt(current);
+  state.buyerOrders = structuredClone(current.snapshot.buyerOrders ?? []);
+  if (["dashboard", "life", "collection-ledger", "buyer-orders", "buyer-order-detail", "profile", "operation-logs", "operation-detail"].includes(state.route)) {
+    const scrollTop = content.scrollTop;
+    render();
+    content.scrollTop = scrollTop;
+  }
+}
+
+workspaceBusiness.subscribe(source => { if (source === "buyer") void refreshBuyerOrders().catch(() => {}); });
+window.addEventListener("pageshow", event => { if (event.persisted) void refreshBuyerOrders().catch(() => {}); });
 function syncCompatibility(snapshot, reason) {
   const records = imageLightRecords(snapshot.records);
   const lightCollection = JSON.stringify(records);
@@ -207,15 +211,33 @@ async function persistBusiness(snapshot, reason, options = {}) {
       }) };
     }
     snapshot = collectionLedger.migrateSnapshot(snapshot);
-    const mirror = syncCompatibility(snapshot, reason);
-    await operationStore.commit(snapshot, { reason, actor: state.profile.username || '本地镜像', ...options }, mirror.write, mirror.undo);
+    const meta = { reason, actor: state.profile.username || '本地镜像', ...options };
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const mirror = syncCompatibility(snapshot, reason);
+      try {
+        await operationStore.commit(snapshot, meta, mirror.write, mirror.undo);
+        break;
+      } catch (error) {
+        if (error.code !== "STALE_REVISION" || attempt === 3 || options.buyerReview || options.mode && options.mode !== "migration") throw error;
+        const current = await operationStore.getState();
+        if ((current.restoreEpoch || 0) !== operationStore.restoreEpoch || !sameNonBuyerData(operationStore.snapshot, current.snapshot)) throw error;
+        const { buyerOrders: previousBuyerOrders, ...otherData } = snapshot;
+        snapshot = current.snapshot.buyerOrders ? { ...otherData, buyerOrders: current.snapshot.buyerOrders } : otherData;
+        operationStore.adopt(current);
+      }
+    }
     applyBusinessSnapshot(snapshot);
+    workspaceBusiness.announce(options.buyerReview ? "buyer" : "wanwu");
   } catch (error) {
     applyBusinessSnapshot(operationStore.snapshot);
     throw error;
   } finally {
     operationSaving = false;
     buttons.forEach(([button, disabled]) => { if (button.isConnected) button.disabled = disabled; });
+    if (pendingBuyerRefresh) {
+      pendingBuyerRefresh = false;
+      void refreshBuyerOrders().catch(() => {});
+    }
   }
 }
 async function saveBusiness(reason, options) {
@@ -322,11 +344,12 @@ async function buildDataArchiveFrom(saved) {
   return {
     exportedAt: new Date().toISOString(),
     app: "玩物不丧志",
-    version: collectionLedger.archiveVersion,
+    version: snapshot.buyerOrders?.length ? 7 : collectionLedger.archiveVersion,
     collectionLedgerVersion: snapshot.collectionLedgerVersion,
     operationLogs: saved.operationLogs,
     operationAssets: saved.operationAssets,
     records,
+    ...(snapshot.buyerOrders ? { buyerOrders: snapshot.buyerOrders } : {}),
     ...(recoveredCoverLinks ? { recoveredCoverLinks } : {}),
     backups: collectionLedger.backupHistory(snapshot.importedCollectionBackups, getCollectionBackups()),
     lifeRecords: saved.snapshot.lifeRecords,
@@ -388,7 +411,8 @@ function recordPrice(record) {
 function saleProfit(record, saleId = collectionLedger.salePaymentState(record).sale?.id) {
   const rows = collectionLedger.saleRows(record).filter(row => row.saleId === saleId);
   const receipt = rows.find(row => row.type === "sale");
-  return receipt?.profitCents == null ? null : collectionLedger.totals(rows).profit / 100;
+  const bookedProfit = receipt ? receipt.profitCents != null : rows.some(row => row.type === "buyer-refund" && row.profitCents != null);
+  return bookedProfit ? collectionLedger.totals(rows).profit / 100 : null;
 }
 
 function saleProfitText(record, saleId) {
@@ -449,10 +473,11 @@ function yearOptions(records, selectedYear, includeAll = true) {
     .filter((year) => Number.isInteger(year) && year > 1900);
   const earliestYear = Math.min(currentYear, ...dataYears);
   const pastYears = Array.from({ length: currentYear - earliestYear + 1 }, (_, index) => currentYear - index);
-  const years = [...new Set([...dataYears.filter(year => year > currentYear), ...pastYears])].sort((a, b) => b - a);
+  const years = new Set([...dataYears.filter(year => year > currentYear), ...pastYears]);
+  if (Number.isInteger(selectedYear) && selectedYear > 1900 && selectedYear < 10000) years.add(selectedYear);
   return [
     includeAll ? `<option value="all" ${selectedYear === "all" ? "selected" : ""}>全部年份</option>` : "",
-    ...years.map((year) => `<option value="${year}" ${year === selectedYear ? "selected" : ""}>${year} 年</option>`),
+    ...[...years].sort((a, b) => b - a).map((year) => `<option value="${year}" ${year === selectedYear ? "selected" : ""}>${year} 年</option>`),
   ].join("");
 }
 
@@ -539,7 +564,7 @@ function activeNavigationRoute() {
   const parent = (history.state?.wanwuParent || "").replace(/^#\/?/, "").split("?")[0];
   if (PRIMARY_ROUTES.includes(parent)) return parent;
   if (state.route === "life-add") return "life";
-  if (["collection-wall", "collection-ledger", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts"].includes(state.route)) return "profile";
+  if (["collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts"].includes(state.route)) return "profile";
   if (["add", "record-detail"].includes(state.route)) return "collection";
   return "investment";
 }
@@ -655,30 +680,34 @@ function collectionWallScope() {
 
 function collectionWallView() {
   const { years, categories, records } = collectionWallScope();
-  const totalValue = records.reduce((sum, record) => sum + recordPrice(record), 0);
-  const totalPieces = records.reduce((sum, record) => sum + quantity(record), 0);
-  const preorderCount = records.filter((record) => record.status === "预定中").length;
   const loading = state.wallLoading;
+  const { wallPages, wallPage } = state;
+  const currentPage = wallPages[wallPage];
   return `<section class="page wall-page">
     <div class="wall-intro"><p class="eyebrow">THE COLLECTION WALL</p><h2>把喜欢的东西，<b>一件件留下来</b></h2><p>${escapeHtml(state.profile.username || "收藏家")} 的收藏记录 · ${records.length} 件</p></div>
     <div class="wall-filters">
       <label><select id="wallYear"><option value="all">全部年份</option>${years.map((year) => `<option value="${year}" ${Number(state.wallYear) === year ? "selected" : ""}>${year} 年</option>`).join("")}</select></label>
       <label><select id="wallCategory"><option value="全部分类">全部分类</option>${categories.map((category) => `<option value="${escapeHtml(category)}" ${state.wallCategory === category ? "selected" : ""}>${escapeHtml(category)}</option>`).join("")}</select></label>
     </div>
-    ${!state.wallGenerated ? `<div class="wall-loader${loading ? " is-loading" : " is-idle"}">
+    ${!currentPage ? `<div class="wall-loader${loading ? " is-loading" : " is-idle"}">
       <div class="loader-shelf"><b class="loader-hook"></b><span></span><span></span><span></span><span></span><i></i><span></span><span></span><span></span><i></i></div>
       <h3>搬运藏品图片</h3><p id="wallLoadingText">已检查 0/${records.length} 件，0 张封面可以上墙</p>
       <div class="loader-track"><b id="wallProgressBar"></b><em id="wallProgressCart">玩</em></div><div class="loader-meta"><strong id="wallProgressPercent">0%</strong><span id="wallProgressCount">0 / ${records.length} 张封面就位</span></div>
     </div>
-    <button class="generate-wall" id="generateWall" type="button" ${loading || !records.length ? "disabled" : ""}><i data-lucide="sparkles"></i>${loading ? "正在生成…" : "生成收藏墙"}</button>` : `<button class="wall-image-preview" id="openWallImage" type="button" aria-label="打开收藏墙图片"><img src="${state.wallImageUrl}" alt="生成的收藏墙长图" /></button>
-    ${wallMissingCovers.length ? `<details class="wall-missing-covers" open><summary>${wallMissingCovers.length} 张封面使用了占位图</summary><ul>${wallMissingCovers.map(record => `<li><span>${escapeHtml(record.name)}</span><button type="button" data-wall-edit-cover="${escapeHtml(record.id)}">更换图片</button></li>`).join("")}</ul></details>` : ""}
-    <button class="save-wall" id="saveWall" type="button" ${records.length ? "" : "disabled"}><i data-lucide="image-down"></i>保存到相册</button>`}
+    <button class="generate-wall" id="generateWall" type="button" ${loading || !records.length ? "disabled" : ""}><i data-lucide="sparkles"></i>${loading ? "正在生成…" : "生成收藏墙"}</button>` : `${wallPages.length > 1 ? `<nav class="wall-pages" aria-label="收藏墙分图">
+      <button type="button" data-wall-page="previous" ${wallPage === 0 ? "disabled" : ""}>上一张</button>
+      <span role="status">第 ${wallPage + 1} 张 / 共 ${wallPages.length} 张</span>
+      <button type="button" data-wall-page="next" ${wallPage + 1 === wallPages.length ? "disabled" : ""}>下一张</button></nav>` : ""}
+    <button class="wall-image-preview" id="openWallImage" type="button" aria-label="打开收藏墙图片"><img src="${currentPage.url}" alt="生成的收藏墙长图" /></button>
+    <button class="save-wall" id="saveWall" type="button"><i data-lucide="image-down"></i>保存到相册</button>
+    ${currentPage.missingCovers.length ? `<details class="wall-missing-covers" ${wallPages.length === 1 ? "open" : ""}><summary>${currentPage.missingCovers.length} 张封面使用了占位图</summary><ul>${currentPage.missingCovers.map(record => `<li><span>${escapeHtml(record.name)}</span><button type="button" data-wall-edit-cover="${escapeHtml(record.id)}">更换图片</button></li>`).join("")}</ul></details>` : ""}`}
   </section>`;
 }
 
 function allLifeExpenses() {
   const records = new Map(state.records.map(record => [String(record.id), record]));
-  return collectionLedger.project(state.records, state.lifeRecords).map(row => {
+  return MiniBuyerBackup.ledgerRows(state.buyerOrders ?? [], collectionLedger.project(state.records, state.lifeRecords)).map(row => {
+    if (row.type === "buyer-order") return row;
     const record = records.get(String(row.recordId));
     if (!record || row.type === "manual" || row.type === "manual-review") return { ...row, sourceType: "life" };
     return { ...row, sourceId: record.id, sourceType: "collection", amount: -row.cents / 100, category: "收藏", displayCategory: record.category || "其他",
@@ -692,6 +721,7 @@ function ledgerProfit(cents) { return cents == null ? "成本待核对" : `${cen
 function ledgerCash(row) { return `${row.cents > 0 && row.type !== "historical-sale" ? "+" : ""}${ledgerMoney(row.cents)}`; }
 
 function expenseCard(expense) {
+  if (expense.sourceType === "buyer") return buyerLedgerCard(expense);
   const image = normalizeAssetUrl(expense.imageUrl || "");
   const icon = { "衣": "shirt", "食": "utensils", "住": "house", "行": "car-front", "玩": "gamepad-2", "收藏": "package" }[expense.category] || "receipt-text";
   const isCollection = expense.sourceType === "collection";
@@ -711,6 +741,83 @@ function expenseCard(expense) {
     <div class="expense-main"><h3>${escapeHtml(expense.name || "生活支出")}${isCollection || manualReview ? ` · ${escapeHtml(expense.label)}` : ""}</h3><p>${isCollection ? escapeHtml(expense.note || expense.displayCategory || "收藏") : manualReview ? `${expense.reviewReason === "missing" ? "原收藏付款无法找到" : "与关联付款金额不同"}，暂未计入支出` : `${escapeHtml(expense.category || "其他")} · ${escapeHtml(expense.note || "生活记账")}`}</p><time>${escapeHtml(dateLabel + movedProfit)}</time></div>
     ${amountMarkup}
   </article>`;
+}
+
+function buyerLedgerCard(row) {
+  const price = cents => cents == null ? "待核对" : ledgerMoney(cents);
+  return `<article class="expense-card buyer-ledger-card" data-expense-id="${escapeHtml(row.id)}" data-expense-source="buyer" data-source-id="${escapeHtml(row.sourceId)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(row.name)}">
+    <div class="expense-main"><h3>${escapeHtml(row.name)}</h3><p>${escapeHtml(row.note || "买手订单")}</p><time>${row.date ? ledgerDate(row.date) : "等待结算"}</time></div>
+    <dl class="buyer-ledger-money"><div><dt>最终支出</dt><dd>${price(row.expenseCents)}</dd></div><div><dt>最终收入</dt><dd>${price(row.incomeCents)}</dd></div><div><dt>${row.profitCents != null ? "最终盈利" : "预计收益"}</dt><dd class="${profitClass(row.profitCents ?? row.estimatedProfit)}">${row.profitCents != null || row.estimatedProfit != null ? signedMoney((row.profitCents ?? row.estimatedProfit) / 100) : "待核对"}</dd></div></dl></article>`;
+}
+
+function buyerOrdersView() {
+  const orders = [...(state.buyerOrders ?? [])].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+  const rows = orders.map(order => {
+    const facts = MiniBuyerBackup.summary(order);
+    return buyerLedgerCard({ id: `buyer:${order.id}`, sourceId: order.id, name: order.name, date: facts.posted ? facts.settledDate : "",
+      note: [facts.status, order.archived && "已归档", MiniBuyerBackup.channels[order.channel]].filter(Boolean).join(" · "),
+      expenseCents: facts.posted ? facts.expense : null, incomeCents: facts.posted ? facts.receipt : null, profitCents: facts.profit, estimatedProfit: facts.estimatedProfit });
+  });
+  return `<section class="page"><div class="archive-intro"><h2>买手订单 <small>${orders.length} 单</small></h2><p>已结算订单按结算日进入收藏账单，每单一行。</p></div>
+    ${rows.length ? `<div class="expense-list">${rows.join("")}</div>` : '<div class="empty-state"><p>暂无买手订单</p><button type="button" class="inv-outline-button" data-go="profile">打开资料保险箱</button></div>'}</section>`;
+}
+
+function buyerOrderDetailView() {
+  const id = new URLSearchParams(location.hash.split("?")[1] || "").get("id");
+  const order = state.buyerOrders?.find(item => item.id === id);
+  if (!order) return '<section class="page"><p>找不到这笔买手订单。</p><button type="button" data-go="buyer-orders">返回买手订单</button></section>';
+  const facts = MiniBuyerBackup.summary(order);
+  const summaries = [["最终支出", facts.posted ? facts.expense : null], ["最终收入", facts.posted ? facts.receipt : null], [facts.posted ? "最终盈利" : "预计收益", facts.profit ?? facts.estimatedProfit]];
+  const amounts = [["购入费用", order.cost], ["成交价", order.price], ["另收邮费", order.postageQuote], [order.feeBasis ? "预计平台手续费" : "平台手续费", order.expectedFee], ["卖家实付运费", order.sellerPostage], ["快递总价", order.courierTotal], ["买家承担运费", order.buyerPostage], ["微信实收", order.wechatAmount], ["净到账", facts.receipt]];
+  const info = [["订单编号", order.id], ["购入店铺", order.store], ["购入日期", order.purchaseDate], ["买家", order.buyer], ["交易渠道", MiniBuyerBackup.channels[order.channel]], ["邮寄方式", MiniBuyerBackup.modes[order.mailMode]], ["成交日期", order.dealDate], ["发货日期", order.shippedDate], ["确认收货", order.confirmedDate], ["微信收款日期", order.wechatDate], ["最后到账日期", facts.receiptDate], ["结算日期", facts.posted && facts.settledDate], ["快递公司", order.carrier], ["运单号", order.tracking], ["收件人", order.recipient], ["手机号", order.phone], ["收货地址", order.address], ["备注", order.note]];
+  const list = rows => `<dl class="buyer-detail-fields">${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>`;
+  const overlaps = facts.needsOverlap ? MiniBuyerBackup.reviewOptions(order, operationStore.snapshot) : [];
+  return `<section class="page buyer-detail" data-buyer-detail="${escapeHtml(order.id)}"><div class="archive-intro"><h2>${escapeHtml(order.name)}</h2><p>${escapeHtml(facts.status)}${order.archived ? " · 已归档" : ""} · 买手订单</p></div>
+    <section class="ledger-statement">${list(summaries.map(([label, value]) => [label, value == null ? "待核对" : ledgerMoney(value)]))}</section>
+    ${facts.needsReceipt || facts.needsOverlap ? `<form class="ledger-statement buyer-review" data-buyer-review><h3>核对账单</h3>
+      ${facts.needsReceipt ? `<label><input type="checkbox" name="receipt"> 已核对净到账 ${ledgerMoney(facts.receipt)}</label>` : ""}
+      ${facts.needsOverlap ? `<fieldset><legend>疑似重复的原账单</legend>
+        ${overlaps.map(row => `<label><input type="checkbox" name="links" value="${escapeHtml(row.id)}"> ${escapeHtml(`${row.label} · ${row.date} · ${ledgerMoney(row.cents)}`)}</label>`).join("")}
+        <label>核对结果<select name="choice"><option value="">请选择</option>${overlaps.length ? '<option value="link">与选中的原账单合并统计</option>' : ""}<option value="separate">确认是独立订单</option></select></label></fieldset>` : ""}
+      <p data-buyer-review-error role="alert"></p><button type="submit" class="inv-outline-button">保存核对结果</button>
+    </form>` : ""}
+    <section class="ledger-statement"><h3>金额明细</h3>${list(amounts.filter(([, value]) => value != null).map(([label, value]) => [label, ledgerMoney(value)]))}</section>
+    <section class="ledger-statement"><h3>订单资料</h3>${list(info.filter(([, value]) => value))}${order.history.length ? `<p>取消成交历史</p><ul>${order.history.map(row => `<li>${escapeHtml([row.date, row.buyer, MiniBuyerBackup.channels[row.channel]].filter(Boolean).join(" · "))}</li>`).join("")}</ul>` : ""}</section>
+    ${order.photos.length ? `<section class="ledger-statement"><h3>购入小票</h3><div class="buyer-receipts">${order.photos.map((photo, i) => `<button class="inv-outline-button" type="button" data-buyer-photo="${i}">${escapeHtml(photo.name)}</button>`).join("")}</div><div data-buyer-receipt-preview role="status"></div></section>` : ""}</section>`;
+}
+
+function bindBuyerOrderDetail() {
+  const root = content.querySelector("[data-buyer-detail]");
+  const order = state.buyerOrders.find(item => item.id === root.dataset.buyerDetail);
+  root.querySelector("[data-buyer-review]")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const choices = new FormData(form);
+    try {
+      const latest = await operationStore.getState();
+      if (latest.revision !== operationStore.revision) throw Error("资料已更新，请刷新后重新核对这笔订单");
+      const snapshot = MiniBuyerBackup.reviewOrder(order, latest.snapshot, { receipt: choices.has("receipt"), choice: choices.get("choice"), links: choices.getAll("links") });
+      await persistBusiness(snapshot, "核对买手账单", { buyerReview: true });
+      showToast("已保存买手账单核对结果");
+      render();
+    } catch (error) { form.querySelector("[data-buyer-review-error]").textContent = error.message; }
+  });
+  root.addEventListener("click", async event => {
+    const button = event.target.closest("[data-buyer-photo]");
+    if (!button) return;
+    const photo = order.photos[Number(button.dataset.buyerPhoto)];
+    const target = root.querySelector("[data-buyer-receipt-preview]");
+    const request = button.dataset.buyerPhoto;
+    target.dataset.request = request;
+    target.textContent = "正在读取小票…";
+    const asset = await operationStore.asset(photo.assetId);
+    if (!root.isConnected || target.dataset.request !== request) return;
+    if (!asset || !MiniBuyerBackup.validPhoto(asset.src)) { target.textContent = "暂时找不到小票原图"; return; }
+    const image = new Image();
+    image.src = asset.src;
+    image.alt = photo.name;
+    target.replaceChildren(image);
+  });
 }
 
 function ledgerPeriod(year, period, month) {
@@ -813,6 +920,7 @@ function collectionLedgerView() {
       <label class="search-box"><i data-lucide="search"></i><input id="ledgerSearch" aria-label="搜索收藏账单" value="${escapeHtml(search)}" placeholder="搜索藏品或流水类型" /></label>
     </div>
     ${filter === "history" && rows.length ? '<button type="button" class="inv-outline-button" id="ledgerHistoryBatch" disabled>核对所选</button>' : ""}
+    <button type="button" class="inv-outline-button" data-go="buyer-orders">买手订单${state.buyerOrders?.length ? `（${state.buyerOrders.length}）` : ""}</button>
     <div id="ledgerRows">${collectionLedgerRows(rows)}</div>
   </section>`;
 }
@@ -918,7 +1026,14 @@ function collectionTimeline(record) {
   const vouchers = state.lifeRecords.filter(expense => expense.category === "收藏" && associations.has(expense.collectionPaymentRef));
   const sales = collectionLedger.salesOf(record, { includePending: true }).filter(sale => !collectionLedger.saleClosed(sale) || sale.actualAmountCents != null);
   const byId = new Map(sales.map(sale => [sale.id, sale]));
+  const stockReturn = collectionLedger.stockReturnCandidate(record);
   const receiptAction = (action, label, saleId, receiptId = "") => `<button type="button" class="inv-outline-button" data-ledger-action="${action}" data-ledger-sale="${escapeHtml(saleId)}" data-ledger-receipt="${escapeHtml(receiptId)}">${label}</button>`;
+  const returnButton = stockReturn ? receiptAction("stock-return", "确认已收回藏品", stockReturn.sale.id) : "";
+  const canCorrectReturn = row => {
+    const sale = byId.get(row.saleId);
+    return sale?.closed && sale.returned && (sale.stockReturnDate ? row.type === "stock-return"
+      : row.returnsStock);
+  };
   return `<section class="inv-panel ledger-timeline" id="collectionTimeline"><h3>交易时间线</h3>
     ${record.archived ? '<button type="button" class="inv-outline-button" data-ledger-action="unarchive">恢复到收藏列表</button>' : ""}
     ${rows.length ? rows.map(row => `<article class="ledger-timeline-row${row.id === focus ? " ledger-focused" : ""}" ${row.id === focus ? 'tabindex="-1"' : ""}>
@@ -927,6 +1042,8 @@ function collectionTimeline(record) {
       ${["sale", "historical-sale"].includes(row.type) ? `<small>${row.costCents == null ? "" : `成本 ${ledgerMoney(row.costCents)} · `}${escapeHtml(ledgerProfit(row.profitCents))}${row.dealDate ? ` · 成交 ${escapeHtml(ledgerDate(row.dealDate))}` : ""}${row.profitCents != null && row.profitDate && row.profitDate !== row.date ? ` · 盈亏归 ${escapeHtml(ledgerDate(row.profitDate))}` : ""}</small>` : ""}
       ${row.type === "sale" && byId.get(row.saleId)?.receipts ? `<div class="ledger-timeline-actions">${receiptAction("receipt", "更正到账", row.saleId, row.receiptId)}${collectionLedger.canClearReceipt(byId.get(row.saleId)) ? receiptAction("clear", "撤回误记到账", row.saleId, row.receiptId) : ""}</div>` : ""}
       ${row.type === "buyer-refund" ? `<div class="ledger-timeline-actions"><button type="button" class="inv-outline-button" data-ledger-action="edit-refund" data-ledger-sale="${escapeHtml(row.saleId)}" data-ledger-refund="${escapeHtml(row.refundId)}">更正买家退款</button><button type="button" class="inv-outline-button" data-ledger-action="void-refund" data-ledger-sale="${escapeHtml(row.saleId)}" data-ledger-refund="${escapeHtml(row.refundId)}">撤回误记退款</button></div>` : ""}
+      ${stockReturn?.refundId && stockReturn.sale.id === row.saleId && stockReturn.refundId === row.refundId ? `<div class="ledger-timeline-actions">${returnButton}</div>` : ""}
+      ${canCorrectReturn(row) ? `<div class="ledger-timeline-actions">${receiptAction("correct-stock-return", "更正收回日期", row.saleId)}</div>` : ""}
     </article>`).join("") : '<p class="inv-footnote">尚无金额流水</p>'}
     ${vouchers.length ? `<section class="ledger-vouchers"><h4>关联手工凭证</h4>${vouchers.map(expense => {
       const payment = associations.get(expense.collectionPaymentRef);
@@ -942,7 +1059,7 @@ function collectionTimeline(record) {
     ${sales.map(sale => `<div class="ledger-timeline-actions">${!sale.receipts || sale.actualAmountCents == null ? receiptAction("receipt", sale.actualAmountCents != null ? "更正到账" : sale.source === "legacy_deal" && !sale.receiptCleared ? "核对历史售出" : "登记实际到账", sale.id) : ""}
       ${sale.actualAmountCents != null && !collectionLedger.saleClosed(sale) ? receiptAction("add-receipt", "登记下一笔到账", sale.id) : ""}
       ${sale.actualAmountCents != null && !collectionLedger.saleClosed(sale) ? `<button type="button" class="inv-outline-button" data-ledger-action="refund" data-ledger-sale="${escapeHtml(sale.id)}">登记买家退款</button>` : ""}
-      ${sale.closed && !sale.returned && record.status === "已卖出" && !record.preorderCancellation && (!MiniInvestment.isPreorder(record) || record.arrivalCompletedDate || record.arrivalCompletedAt) ? `<button type="button" class="inv-outline-button" data-ledger-action="stock-return" data-ledger-sale="${escapeHtml(sale.id)}">确认已收回藏品</button>` : ""}
+      ${stockReturn?.sale.id === sale.id && !stockReturn.refundId ? returnButton : ""}
       ${sale.actualAmountCents != null && !sale.receipts && collectionLedger.canClearReceipt(sale) ? receiptAction("clear", "撤回误记到账", sale.id) : ""}</div>`).join("")}
   </section>`;
 }
@@ -1029,9 +1146,12 @@ function bindCollectionTimeline() {
       });
       return;
     }
-    if (action === "stock-return") {
-      MiniInvestmentUI.showDialog("确认已收回藏品", `<label>实际收回日期<input name="date" type="date" required value="${todayValue()}" max="${todayValue()}" /></label>`, async data => {
-        await save(collectionLedger.confirmStockReturn(find(), sale.id, data.get("date")), "藏品已恢复入库");
+    if (action === "stock-return" || action === "correct-stock-return") {
+      const correcting = action === "correct-stock-return";
+      const date = correcting ? collectionLedger.returnDate(sale) : todayValue();
+      MiniInvestmentUI.showDialog(correcting ? "更正收回日期" : "确认已收回藏品", `<label>实际收回日期<input name="date" type="date" required value="${escapeHtml(date || "")}" max="${todayValue()}" /></label>`, async data => {
+        const update = correcting ? collectionLedger.correctStockReturnDate : collectionLedger.confirmStockReturn;
+        await save(update(find(), sale.id, data.get("date")), correcting ? "收回日期已更正" : "藏品已恢复入库");
       });
       return;
     }
@@ -1071,7 +1191,7 @@ function brandRow() {
   const currentYear = Number(MiniInvestment.today().slice(0, 4));
   const monthly = state.dashboardPeriod === "month";
   const selectedYear = monthly && state.selectedYear === "all" ? currentYear : state.selectedYear;
-  const tasks = MiniInvestmentUI.preorderTaskTotal(state.records).total;
+  const { total: tasks, collections } = MiniInvestmentUI.preorderTaskTotal(state.records);
   const ledgerYears = allLifeExpenses().flatMap(row => [row.date, row.profitDate].filter(Boolean).map(date => Number(date.slice(0, 4))));
   const years = [...new Set([currentYear, ...state.records.map(yearOf), ...ledgerYears, ...MiniInvestment.calendarEvents(state.records).map((event) => Number(event.date.slice(0, 4))), ...(state.selectedYear === "all" ? [] : [Number(state.selectedYear)])])].filter((year) => Number.isInteger(year) && year > 1900 && year < 10000).sort((a, b) => b - a);
   return `
@@ -1081,7 +1201,7 @@ function brandRow() {
         <select class="year-select" id="yearSelect" aria-label="选择年份">
           ${monthly ? "" : `<option value="all" ${selectedYear === "all" ? "selected" : ""}>全部年份</option>`}${years.map((year) => `<option value="${year}" ${year === selectedYear ? "selected" : ""}>${year} 年</option>`).join("")}
         </select>
-        <button class="notice-btn" type="button" aria-label="通知" title="${tasks ? `${tasks} 项预定待办` : "暂无预定待办"}"><i data-lucide="bell"></i>${tasks ? '<span class="notice-dot" aria-hidden="true"></span>' : ""}</button>
+        <button class="notice-btn" type="button" aria-label="通知" title="${tasks ? `${tasks} 个待办 · 涉及 ${collections} 件藏品` : "暂无预定待办"}"><i data-lucide="bell"></i>${tasks ? '<span class="notice-dot" aria-hidden="true"></span>' : ""}</button>
       </div>
     </div>`;
 }
@@ -1132,8 +1252,8 @@ function dashboardView() {
   const preorderCount = preorders.reduce((sum, record) => sum + quantity(record), 0);
   const canceledCount = records.filter(record => record.status === "预定中" && record.preorderCancellation).reduce((sum, record) => sum + quantity(record), 0);
   const soldCount = records.filter((record) => record.status === "已卖出").reduce((sum, record) => sum + quantity(record), 0);
-  const paymentPending = allRecords.filter(record => preorderStage(record) === "payment");
-  const arrivalPending = allRecords.filter(record => preorderStage(record) === "arrival");
+  const paymentPending = state.records.filter(record => preorderStage(record) === "payment");
+  const arrivalPending = state.records.filter(record => preorderStage(record) === "arrival");
   const dueAmounts = paymentPending.map(record => MiniInvestment.dueCents(record));
   const due = dueAmounts.reduce((sum, cents) => sum + (cents ?? 0), 0) / 100;
   const dueUnknown = dueAmounts.filter(cents => cents == null).length;
@@ -1436,7 +1556,7 @@ function savingsView() {
       <form method="dialog"><p class="eyebrow">EDIT CONFIRMATION</p><h2>编辑已确认记录？</h2><p>确认后才会解锁本月数据。再次保存时只会把实际储蓄的差额写入资金流水，并生成一条修改日志。</p><div><button value="cancel" type="submit">暂不编辑</button><button id="confirmSavingsEdit" value="default" type="submit">确认编辑</button></div></form>
     </dialog>
     <dialog class="savings-dialog" id="savingsBalanceDialog">
-      <form method="dialog" id="savingsBalanceForm"><p class="eyebrow">BALANCE ADJUSTMENT</p><h2>调整当前存款</h2><p>用于补录原有存款、利息或其他修正，保存后会按差额新增资金流水和操作日志。</p><label class="savings-field"><span>调整后的存款</span><div><b>¥</b><input name="balance" type="number" min="0" step="0.01" inputmode="decimal" value="${balance}" required /></div></label><label class="savings-field savings-note"><span>变更说明 <small>选填</small></span><div><input name="note" type="text" maxlength="60" placeholder="例如：补录原有存款" /></div></label><div><button value="cancel" type="submit" formnovalidate>取消</button><button value="default" type="submit">确认调整</button></div></form>
+      <form method="dialog" id="savingsBalanceForm"><p class="eyebrow">BALANCE ADJUSTMENT</p><h2>调整当前存款</h2><p>用于补录原有存款、利息或其他修正，保存后会按差额新增资金流水和操作日志。</p><label class="savings-field"><span>调整后的存款</span><div><b>¥</b><input name="balance" type="number" step="0.01" inputmode="decimal" value="${balance}" required /></div></label><label class="savings-field savings-note"><span>变更说明 <small>选填</small></span><div><input name="note" type="text" maxlength="60" placeholder="例如：补录原有存款" /></div></label><div><button value="cancel" type="submit" formnovalidate>取消</button><button value="default" type="submit">确认调整</button></div></form>
     </dialog>
   </section>`;
 }
@@ -1468,7 +1588,7 @@ function profileView() {
   return `<section class="page">
     <div class="profile-head"><div class="avatar">${state.profileAvatar ? `<img src="${escapeHtml(state.profileAvatar)}" alt="当前头像" />` : `<span id="profileInitial">${escapeHtml(username.slice(0, 1))}</span>`}</div><div class="profile-name"><h2><span id="profileUsername">${escapeHtml(username)}</span> <span class="login-badge">已登录</span></h2><p>收藏与储蓄数据已保存在当前设备</p></div><button class="avatar-action" id="changeAvatar" type="button">更换头像 ›</button><input id="profileAvatarFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /></div>
     <div class="account-card app-version-card" id="appVersionCard">
-      <div><h3>当前版本 ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
+      <div><h3>${unifiedRelease ? "收藏工作台" : "当前版本"} ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
       <button class="app-version-button" id="refreshAppVersion" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>检查更新</span></button>
     </div>
     <section class="app-update-progress" id="appUpdateProgress" aria-labelledby="appUpdateTitle" hidden>
@@ -1481,13 +1601,14 @@ function profileView() {
     <p class="profile-section-title">收藏画像</p>
     <div class="collection-portrait"><p class="eyebrow">MY COLLECTION</p><h3>${escapeHtml(count ? `${favorite}收藏者` : "等待第一件收藏")}</h3><p>${count ? `最常收藏 ${favorite}` : "从第一件藏品开始生成收藏画像"}</p><div class="portrait-stats"><div><strong>${count}</strong><span>件收藏</span></div><div><strong>${yearCount}</strong><span>今年新增</span></div><div><strong>${preorders}</strong><span>仍在预定</span></div></div><div class="portrait-actions"><div class="portrait-link" data-go="collection" role="button" tabindex="0">打开收藏库 <b>›</b></div><button type="button" data-go="collection-wall">生成收藏墙</button></div></div>
     <button type="button" class="profile-ledger-link" data-go="collection-ledger"><i data-lucide="receipt-text"></i><span>收藏账单</span><i data-lucide="chevron-right"></i></button>
+    ${state.buyerOrders?.length ? `<button type="button" class="profile-ledger-link" data-go="buyer-orders"><i data-lucide="package"></i><span>买手订单 · ${state.buyerOrders.length} 单</span><i data-lucide="chevron-right"></i></button>` : ""}
     <p class="profile-section-title">购买计划</p>
     <a href="../app/index.html?wish" class="wish-card profile-feature-link" aria-label="查看愿望画板"><div class="wish-card-top"><p class="eyebrow">WISH BOARD</p><h3>愿望清单</h3><p>收好每一个想入手的玩具</p></div><div class="wish-card-foot"><span>${wishCount} 件愿望</span><b>查看愿望画板 ›</b></div></a>
     <p class="profile-section-title">参与共建</p>
     <a href="../app/index.html?contributions" class="project-card profile-feature-link" aria-label="进入补完计划"><p class="eyebrow">PROJECT COMPLETION</p><h3>补完计划</h3><p>提建议、查看处理进度</p><b>进入 ›</b></a>
     <p class="profile-section-title">数据与备份</p>
     <div class="data-vault">
-      <div class="data-vault-head"><div><h3>资料保险箱</h3><p>收藏、生活记账与储蓄完整 JSON 备份</p></div><i data-lucide="shield-check"></i></div>
+      <div class="data-vault-head"><div><h3>资料保险箱</h3><p>收藏、生活记账、储蓄与买手订单的 JSON 备份</p></div><i data-lucide="shield-check"></i></div>
       <div class="data-actions">
         <button id="exportBackup" type="button"><i data-lucide="download"></i><span>导出数据<small>按标准模板保存</small></span></button>
         <button id="copyBackup" type="button"><i data-lucide="copy"></i><span>复制备份<small>复制完整 JSON</small></span></button>
@@ -1496,16 +1617,18 @@ function profileView() {
         <button id="reloadCollectionImages" type="button"><i data-lucide="refresh-cw"></i><span>重新加载图片<small>检查并补载所有封面</small></span></button>
         <button id="openOperationLogs" type="button" data-go="operation-logs"><i data-lucide="clipboard-list"></i><span>操作日志<small>查看全部变更记录</small></span></button>
       </div>
-      <p class="data-backup-status">已自动保存 ${fullBackupCount()} 个版本 · ${state.records.length} 条收藏、${state.lifeRecords.length} 笔支出、${Object.keys(state.savings.months).length} 个月储蓄</p>
+      <p class="data-backup-status">已自动保存 ${fullBackupCount()} 个版本 · ${state.records.length} 条收藏、${state.lifeRecords.length} 笔支出、${Object.keys(state.savings.months).length} 个月储蓄、${state.buyerOrders?.length ?? 0} 单买手订单</p>
       <button id="backupHistory" class="backup-history-trigger" type="button">查看历史版本</button>
       <button class="clear-test-data" id="clearBusinessData" type="button"><span><b>清空收藏与生活记账</b><small>清空前保存历史版本</small></span><i data-lucide="trash-2"></i></button>
       ${MiniImportUI.profileLinks()}
       <input id="backupImportFile" type="file" accept="application/json,.json" hidden />
     </div>
+    ${inWorkspace && workspace.local ? `<a id="workspaceBuyerData" class="workspace-backup-link" href="${escapeHtml(workspace.url("legacyBuyer", { panel: "backup", from: "my" }))}"><i data-lucide="folder-open"></i><span>导出旧版买手备份<small>已有买手备份可直接在资料保险箱选择「合并导入」</small></span><i data-lucide="chevron-right"></i></a>` : ""}
+    ${inWorkspace && workspaceParams.get("from") === "buyer" ? `<a id="workspaceBuyerReturn" class="workspace-backup-link" href="${escapeHtml(workspace.url("buyer"))}"><i data-lucide="arrow-up-right"></i><span>返回买手订单</span><i data-lucide="chevron-right"></i></a>` : ""}
     <p class="profile-section-title">测试工具</p>
     <button class="clear-test-data" id="clearTestData" type="button"><span><b>清理投资测试数据</b><small>仅处理带测试标记的藏品</small></span><i data-lucide="trash-2"></i></button>
     <p class="profile-section-title">账户与安全</p>
-    <div class="account-card"><div><h3>本地资料库</h3><p>支持 JSON 备份与恢复</p></div><a href="../">退出到首页 ›</a></div>
+    <div class="account-card"><div><h3>本地资料库</h3><p>支持 JSON 备份与恢复</p></div><a href="${inWorkspace ? escapeHtml(workspace.url("home")) : "../"}">退出到首页 ›</a></div>
   </section>`;
 }
 
@@ -1579,7 +1702,7 @@ function addView() {
       <div id="saleFields" ${status === "已卖出" ? "" : "hidden"}><div class="form-two"><label class="field"><span>售出价格（人民币）<b>*</b></span><input name="soldPrice" type="number" min="0" step="0.01" value="${source.soldPrice ?? ""}" placeholder="请输入实际售出总价" ${status === "已卖出" ? "required" : "disabled"} /></label><label class="field"><span>售出日期</span><input name="soldDate" type="date" max="${todayValue()}" value="${escapeHtml(source.soldDate || source.sale?.soldDate || (existing?.status === "已卖出" ? "" : todayValue()))}" ${status === "已卖出" ? "" : "disabled"} /></label></div>
       <div class="form-two" ${source.status === "已卖出" ? "hidden" : ""}><label class="field"><span>实际到手金额 <small>到账后填写</small></span><input name="actualSaleAmount" type="number" min="0" step="0.01" /></label><label class="field"><span>实际到账日期</span><input name="actualSaleDate" type="date" max="${todayValue()}" /></label></div></div>
     </section>
-    ${existing ? `<button class="delete-record" id="deleteRecord" type="button">${collectionLedger.hasConfirmedCash(existing) ? "归档这条收藏" : "删除这条收藏"}</button>` : ""}
+    ${existing ? `<button class="delete-record" id="deleteRecord" type="button">${collectionLedger.shouldArchive(existing) ? "归档这条收藏" : "删除这条收藏"}</button>` : ""}
   </form>`;
 }
 
@@ -1747,6 +1870,25 @@ function bindDraftReview(form, setPaymentRef) {
   });
 }
 
+function refreshWorkspaceLayout() {
+  if (!inWorkspace) return;
+  const mode = workspace.view();
+  document.documentElement.dataset.workspaceView = mode;
+  const onMy = externalMyRoutes.has(state.route);
+  document.documentElement.dataset.workspaceSection = onMy ? "my" : "wanwu";
+  document.title = `${onMy ? "我的 · 收藏工作台" : "玩物不丧志"} · ${mode === "mini" ? "小程序版" : "网页版"}`;
+  const home = document.getElementById("workspaceHome");
+  home.href = workspace.url("home");
+  home.hidden = onMy;
+  document.getElementById("workspaceTabHome").href = home.href;
+  document.getElementById("workspaceTabs").hidden = !onMy;
+  tabbar.hidden = onMy;
+  const buyerBackup = document.getElementById("workspaceBuyerData");
+  if (buyerBackup) buyerBackup.href = workspace.url("legacyBuyer", { panel: "backup", from: "my" });
+  const buyerReturn = document.getElementById("workspaceBuyerReturn");
+  if (buyerReturn) buyerReturn.href = workspace.url("buyer");
+}
+
 function render() {
   rememberFormDraft();
   collectionCoverObserver?.disconnect();
@@ -1759,7 +1901,7 @@ function render() {
   pageTitle.textContent = state.route === "add" && state.editingId ? "修改收藏" : state.route === "life-add" && state.editingExpenseId ? "修改支出" : TITLES[state.route];
   const formMode = state.route === "add" || state.route === "life-add";
   const wallMode = state.route === "collection-wall";
-  if (!wallMode && (wallJob || state.wallImageUrl)) releaseWallImage();
+  if (!wallMode && (wallJob || state.wallPages.length)) releaseWallImage();
   const secondaryMode = ["preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts", "collection-ledger"].includes(state.route);
   shell.classList.toggle("form-mode", formMode);
   shell.classList.toggle("wall-mode", wallMode);
@@ -1777,8 +1919,10 @@ function render() {
   const activeTab = activeNavigationRoute();
   tabbar.querySelectorAll("button").forEach((button) => { button.classList.toggle("active", button.dataset.route === activeTab); if (button.dataset.route === activeTab) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
   const views = { life: lifeView, dashboard: dashboardView, collection: collectionView, investment: MiniInvestmentUI.boardView, savings: savingsView, profile: profileView, "collection-wall": collectionWallView, "collection-ledger": collectionLedgerView, add: addView, "life-add": lifeAddView, "preorder-notes": () => MiniInvestmentUI.notesView("preorder"), "sale-notes": () => MiniInvestmentUI.notesView("sale"), "investment-calendar": MiniInvestmentUI.recordsView, "monthly-investment": MiniInvestmentUI.recordsView, "investment-records": MiniInvestmentUI.recordsView, "record-detail": MiniInvestmentUI.detailView, "test-data-guide": MiniInvestmentUI.guideView, "operation-logs": MiniOperationUI.listView, "operation-detail": MiniOperationUI.detailView, "import-result": MiniImportUI.resultView, "import-conflicts": MiniImportUI.conflictsView };
+  Object.assign(views, { "buyer-orders": buyerOrdersView, "buyer-order-detail": buyerOrderDetailView });
   window.WanwuAntDatePicker?.unmountAll(content);
   content.innerHTML = views[state.route]();
+  refreshWorkspaceLayout();
   const form = formMode && content.querySelector(".form-page");
   if (form) {
     restoreFormDraft(form);
@@ -2206,7 +2350,9 @@ function bindLifeEvents() {
 function bindExpenseCards(results) {
   results.querySelectorAll("[data-expense-id]").forEach((card) => {
     const open = () => {
-      if (card.dataset.expenseSource === "collection") {
+      if (card.dataset.expenseSource === "buyer") {
+        navigate("buyer-order-detail", { id: card.dataset.sourceId });
+      } else if (card.dataset.expenseSource === "collection") {
         navigate("record-detail", { id: card.dataset.sourceId, kind: "collection", focus: card.dataset.expenseId });
       } else {
         navigate("life-add", { editingId: card.dataset.expenseId });
@@ -2432,7 +2578,7 @@ function bindSavingsEvents() {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const nextBalance = Number(formData.get("balance"));
-    if (!Number.isFinite(nextBalance) || nextBalance < 0) return showToast("请输入正确的存款金额");
+    if (!Number.isFinite(nextBalance)) return showToast("请输入正确的存款金额");
     if (!MiniProgramData.isCentAmount(formData.get("balance"))) return showToast("存款金额超出可精确记录的范围");
     const balanceBefore = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
     const delta = MiniProgramData.savingsActualDelta(balanceBefore, nextBalance);
@@ -2793,8 +2939,11 @@ function bindAddEvents() {
   content.querySelector("#deleteRecord")?.addEventListener("click", async () => {
     const existing = state.records.find((record) => String(record.id) === String(state.editingId));
     if (!existing) return;
-    const archived = collectionLedger.hasConfirmedCash(existing);
-    if (!confirm(archived ? `归档「${existing.name}」并保留关联账单？` : `确定删除「${existing.name}」吗？`)) return;
+    const archived = collectionLedger.shouldArchive(existing);
+    const stage = preorderStage(existing);
+    const pending = stage === "payment" ? "这条预定还有商家尾款，归档后可在预定待办继续登记。"
+      : stage === "arrival" ? "这条预定尚未到货，归档后可在预定待办确认到货。" : "";
+    if (!confirm(archived ? `归档「${existing.name}」并保留关联账单和售出记录？${pending ? "\n" + pending : ""}` : `确定删除「${existing.name}」吗？`)) return;
     const previousRecords = state.records;
     const updatedAt = new Date(Math.max(Date.now(), (Date.parse(existing.updatedAt) || 0) + 1)).toISOString();
     state.records = archived ? state.records.map(record => record === existing ? { ...record, archived: true, updatedAt } : record) : state.records.filter(record => record !== existing);
@@ -2915,7 +3064,7 @@ function bindLifeAddEvents() {
     state.lifeSearch = "";
     state.editingExpenseId = "";
     showToast(existing ? "支出已更新" : "支出已保存");
-    if (existing && state.addReturnRoute === "record-detail") goBack();
+    if (existing && ["record-detail", "import-result"].includes(state.addReturnRoute)) goBack();
     else navigate("life");
   });
   content.querySelector("#deleteExpense")?.addEventListener("click", async () => {
@@ -2950,8 +3099,10 @@ function isValidImportedExpense(record) {
 async function persistAllData(records, lifeRecords, reason, collectionCategories = state.collectionCategories, savings = state.savings, options = {}) {
   const mode = reason === '合并导入' ? 'import' : reason === '恢复上版' ? 'restore' : reason === '清空收藏与生活记账' ? 'clear' : undefined;
   const canonicalRecords = MiniProgramData.canonicalizeRecordCategories(records, collectionCategories);
+  const { buyerOrders = state.buyerOrders, ...commitOptions } = options;
   return persistBusiness({ records: structuredClone(canonicalRecords), lifeRecords: structuredClone(lifeRecords), collectionCategories: structuredClone(collectionCategories), savings: structuredClone(savings),
-    ...(state.importedCollectionBackups?.length ? { importedCollectionBackups: state.importedCollectionBackups } : {}) }, reason, { mode, ...options });
+    ...(buyerOrders?.length || operationStore.snapshot?.buyerOrders ? { buyerOrders: structuredClone(buyerOrders ?? []) } : {}),
+    ...(state.importedCollectionBackups?.length ? { importedCollectionBackups: state.importedCollectionBackups } : {}) }, reason, { mode, ...commitOptions });
 }
 
 function importedCategoryConfig(archive, records) {
@@ -2988,7 +3139,8 @@ async function copyBackupToClipboard() {
 function backupSavedMessage(label, archive) {
   const savings = Object.keys(archive.savings.months).length;
   const remaining = archive.recoveredCoverLinks ? ` · ${archive.recoveredCoverLinks} 张封面保留链接` : "";
-  return `${label}，包含 ${savings} 个月储蓄记录${remaining}`;
+  const buyer = archive.buyerOrders?.length ? ` · ${archive.buyerOrders.length} 笔买手订单` : "";
+  return `${label}，包含 ${savings} 个月储蓄记录${buyer}${remaining}`;
 }
 
 async function recoverLegacyBackupImages(snapshot, createdAt) {
@@ -3102,7 +3254,8 @@ async function restorePreviousData(selected = null, revision = null) {
     if (!records.every(isValidImportedRecord) || !snapshot.lifeRecords.every(isValidImportedExpense)) {
       return showToast("历史版本校验失败，无法恢复");
     }
-    const scope = version.collectionOnly ? `${records.length} 条收藏` : `${records.length} 条收藏、${snapshot.lifeRecords.length} 笔生活支出和该版本的储蓄记录`;
+    const buyerOrders = version.legacy || version.collectionOnly ? state.buyerOrders : snapshot.buyerOrders ?? [];
+    const scope = version.collectionOnly ? `${records.length} 条收藏` : `${records.length} 条收藏、${snapshot.lifeRecords.length} 笔生活支出、${buyerOrders?.length ?? 0} 笔买手订单和该版本的储蓄记录`;
     if (!window.confirm(`恢复${selected ? "所选" : "上一个"}版本吗？将恢复 ${scope}，当前版本会继续保留。`)) return;
     const latest = await operationStore.getState();
     if (latest?.revision !== expectedRevision) return showToast("本机数据已变化，请重新选择恢复");
@@ -3114,7 +3267,7 @@ async function restorePreviousData(selected = null, revision = null) {
       operationStore.adopt(latest);
       applyBusinessSnapshot(latest.snapshot);
     }
-    await persistAllData(records.map(MiniInvestment.normalizeRecord), snapshot.lifeRecords, "恢复上版", categories, savings, { restoreBackupId: version.id, note: selected ? "通过资料保险箱恢复所选历史版本" : "通过资料保险箱恢复最近历史版本" });
+    await persistAllData(records.map(MiniInvestment.normalizeRecord), snapshot.lifeRecords, "恢复上版", categories, savings, { buyerOrders, restoreBackupId: version.id, note: selected ? "通过资料保险箱恢复所选历史版本" : "通过资料保险箱恢复最近历史版本" });
     state.failedCovers.clear();
     state.coverRetries.clear();
     const collectionYears = state.records.map(yearOf).filter(Number.isFinite);
@@ -3209,10 +3362,16 @@ function checkProfileVersion() {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 8000);
     try {
-      const response = await fetch(url, { cache: "no-store", signal: controller.signal });
-      if (!response.ok) throw new Error("Version check failed");
-      const latestPage = new DOMParser().parseFromString(await response.text(), "text/html");
-      const version = latestPage.querySelector('meta[name="wanwu-app-version"]')?.content;
+      let version;
+      if (unifiedRelease) {
+        profileVersion.manifest = await workspace.installedRelease(controller.signal);
+        version = profileVersion.manifest.version;
+      } else {
+        const response = await fetch(url, { cache: "no-store", signal: controller.signal });
+        if (!response.ok) throw new Error("Version check failed");
+        const latestPage = new DOMParser().parseFromString(await response.text(), "text/html");
+        version = latestPage.querySelector('meta[name="wanwu-app-version"]')?.content;
+      }
       if (!/^\d+\.\d+\.\d+$/.test(version || "")) throw new Error("Version is unavailable");
       if (appVersion && compareAppVersions(version, appVersion) < 0) {
         profileVersion.latest = appVersion;
@@ -3294,6 +3453,32 @@ async function updateFromProfile() {
     const sameVersion = version === appVersion;
     if (sameVersion && profileVersion.message.startsWith("当前已运行较新的")) {
       profileVersion.progress = null;
+      return;
+    }
+    if (unifiedRelease) {
+      profileVersion.progress.version = version;
+      profileVersion.message = "正在核对首页、买手与玩物不丧志的本机资源…";
+      renderProfileVersionStatus();
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 45000);
+      try {
+        await workspace.verifyRelease(profileVersion.manifest, controller.signal, files => {
+          Object.assign(profileVersion.progress, { stage: "downloading", files });
+          renderAppUpdateProgress();
+        });
+      } finally { window.clearTimeout(timeout); }
+      if (sameVersion) {
+        profileVersion.message = "已是最新版，三个模块的资源完整";
+        profileVersion.progress = null;
+      } else if (state.route === "profile" && !operationSaving) {
+        profileVersion.progress.stage = "restarting";
+        renderAppUpdateProgress();
+        try { sessionStorage.setItem(APP_UPDATE_TARGET_KEY, version); } catch {}
+        workspace.switchToRelease(version, true);
+      } else {
+        profileVersion.message = `工作台 v${version} 已通过校验，可返回我的完成更新`;
+        profileVersion.progress = null;
+      }
       return;
     }
     const serviceWorker = navigator.serviceWorker;
@@ -3420,19 +3605,33 @@ async function startWallLoading() {
   state.wallLoading = true;
   render();
   try {
-    const { blob, missingCovers } = await createCollectionWallImage(records, job.signal, (checked, covers) => {
+    const reportProgress = (checked, covers) => {
+      if (wallJob !== job) return;
       const percent = Math.round(checked / records.length * 100);
       content.querySelector("#wallLoadingText").textContent = checked === records.length ? "封面检查完成，正在合成收藏墙图片…" : `已检查 ${checked}/${records.length} 条，${covers} 张封面可以上墙`;
       content.querySelector("#wallProgressBar").style.width = `${percent}%`;
       content.querySelector("#wallProgressCart").style.left = `${Math.max(1, percent - 4)}%`;
       content.querySelector("#wallProgressPercent").textContent = `${percent}%`;
       content.querySelector("#wallProgressCount").textContent = `${covers} / ${records.length} 张封面就位`;
-    });
+    };
+    const pages = [];
+    let offset = 0, covers = 0, pageSize = WALL_PAGE_SIZE;
+    while (offset < records.length) {
+      const section = records.slice(offset, offset + pageSize);
+      const number = section.length < records.length ? pages.length + 1 : null;
+      const page = await createCollectionWallImage(section, job.signal, (checked, loaded) => reportProgress(offset + checked, covers + loaded), number);
+      job.signal.throwIfAborted();
+      if (!page.blob) {
+        if (section.length === 1) throw new Error("无法编码收藏墙图片");
+        pageSize = Math.ceil(section.length / 2);
+        continue;
+      }
+      pages.push(page);
+      offset += section.length;
+      covers += section.length - page.missingCovers.length;
+    }
     job.signal.throwIfAborted();
-    wallMissingCovers = missingCovers;
-    state.wallImageBlob = blob;
-    state.wallImageUrl = URL.createObjectURL(blob);
-    state.wallGenerated = true;
+    state.wallPages = pages.map(page => ({ ...page, url: URL.createObjectURL(page.blob) }));
   } catch {
     if (!job.signal.aborted) showToast("收藏墙图片生成失败，请重试");
   } finally {
@@ -3477,11 +3676,9 @@ function releaseWallImage() {
   wallJob?.abort();
   wallJob = null;
   state.wallLoading = false;
-  state.wallGenerated = false;
-  wallMissingCovers = [];
-  if (String(state.wallImageUrl || "").startsWith("blob:")) URL.revokeObjectURL(state.wallImageUrl);
-  state.wallImageUrl = "";
-  state.wallImageBlob = null;
+  state.wallPages.forEach(page => URL.revokeObjectURL(page.url));
+  state.wallPages = [];
+  state.wallPage = 0;
 }
 
 function nextPaint() {
@@ -3497,16 +3694,13 @@ function drawCover(context, image, x, y, width, height) {
   context.drawImage(image, sourceX, sourceY, sourceWidth, sourceHeight, x, y, width, height);
 }
 
-async function createCollectionWallImage(records, signal, reportProgress) {
-  const columns = 8;
-  const gap = 10;
+async function createCollectionWallImage(records, signal, reportProgress, pageNumber) {
   const padding = 36;
   const tile = 116;
   const imageSize = 110;
-  const cardHeight = 166;
-  const rows = Math.ceil(records.length / columns);
+  const rows = Math.ceil(records.length / WALL_COLUMNS);
   const width = 1080;
-  const height = 310 + rows * (cardHeight + gap);
+  const height = WALL_HEADER_HEIGHT + rows * WALL_ROW_HEIGHT;
   const totalValue = records.reduce((sum, record) => sum + recordPrice(record), 0);
   const totalPaid = MiniInvestment.paidInPeriodCents(records) / 100;
   const totalPieces = records.reduce((sum, record) => sum + quantity(record), 0);
@@ -3515,6 +3709,7 @@ async function createCollectionWallImage(records, signal, reportProgress) {
   canvas.width = width;
   canvas.height = height;
   const context = canvas.getContext("2d");
+  if (!context) return { blob: null, missingCovers: [] };
   context.fillStyle = "#f3f0e9";
   context.fillRect(0, 0, width, height);
   context.fillStyle = "#c9272d";
@@ -3531,7 +3726,7 @@ async function createCollectionWallImage(records, signal, reportProgress) {
   context.font = "17px sans-serif";
   context.fillText(`藏品总价值 ¥${formatMoney(totalValue)}`, padding, 211);
   context.textAlign = "right";
-  context.fillText(`${state.profile.username || "收藏家"} · ${records.length} 件收藏`, width - padding, 71);
+  context.fillText(`${state.profile.username || "收藏家"} · ${records.length} 件收藏${pageNumber ? ` · 第 ${pageNumber} 张` : ""}`, width - padding, 71);
   context.textAlign = "left";
   const statValues = [totalPieces, records.length, preorderCount];
   const statLabels = ["件玩具", "条收藏记录", "件还在路上"];
@@ -3573,10 +3768,10 @@ async function createCollectionWallImage(records, signal, reportProgress) {
     signal.throwIfAborted();
     images.forEach((image, batchIndex) => {
       const index = start + batchIndex;
-      const x = padding + (index % columns) * (tile + gap);
-      const y = 278 + Math.floor(index / columns) * (cardHeight + gap);
+      const x = padding + (index % WALL_COLUMNS) * (tile + WALL_GAP);
+      const y = 278 + Math.floor(index / WALL_COLUMNS) * WALL_ROW_HEIGHT;
       context.fillStyle = "#fff";
-      context.fillRect(x, y, tile, cardHeight);
+      context.fillRect(x, y, tile, WALL_CARD_HEIGHT);
       context.fillStyle = "#e4e0d8";
       context.fillRect(x + 3, y + 3, imageSize, imageSize);
       if (image?.naturalWidth && image?.naturalHeight) {
@@ -3599,18 +3794,25 @@ async function createCollectionWallImage(records, signal, reportProgress) {
       if (image) image.src = "";
     });
     reportProgress(start + batch.length, loaded);
-    await nextPaint();
+    if (start % (batchSize * 4) === 0) await nextPaint();
   }
   signal.throwIfAborted();
-  return new Promise((resolve, reject) => {
-    canvas.toBlob((blob) => blob ? resolve({ blob, missingCovers }) : reject(new Error("image encode failed")), "image/png");
-  });
+  try {
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+    return { blob, missingCovers };
+  } finally {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
 }
 
 async function saveCollectionWall() {
-  const { wallImageBlob: blob, wallImageUrl: imageUrl } = state;
-  if (!blob || !imageUrl) return showToast("当前没有可保存的收藏");
-  const filename = `我的收藏墙-${new Date().toISOString().slice(0, 10)}.png`;
+  const { wallPages, wallPage } = state;
+  const page = wallPages[wallPage];
+  if (!page) return showToast("当前没有可保存的收藏");
+  const { blob, url: imageUrl } = page;
+  const suffix = wallPages.length > 1 ? `-${String(wallPage + 1).padStart(String(wallPages.length).length, "0")}` : "";
+  const filename = `我的收藏墙-${todayValue()}${suffix}.png`;
   const imageFile = new File([blob], filename, { type: "image/png" });
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   if (navigator.share && navigator.canShare?.({ files: [imageFile] })) {
@@ -3655,8 +3857,15 @@ function bindCollectionWallEvents() {
     });
   }
   content.querySelector("#generateWall")?.addEventListener("click", startWallLoading);
+  content.querySelectorAll("[data-wall-page]").forEach(button => button.addEventListener("click", () => {
+    const direction = button.dataset.wallPage;
+    state.wallPage += direction === "next" ? 1 : -1;
+    render();
+    (content.querySelector(`[data-wall-page="${direction}"]:enabled`) || content.querySelector("#openWallImage"))?.focus({ preventScroll: true });
+  }));
   content.querySelector("#openWallImage")?.addEventListener("click", () => {
-    if (state.wallImageUrl) window.open(state.wallImageUrl, "_blank", "noopener,noreferrer");
+    const page = state.wallPages[state.wallPage];
+    if (page) window.open(page.url, "_blank", "noopener,noreferrer");
   });
   content.querySelector("#saveWall")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
@@ -3681,6 +3890,8 @@ function bindViewEvents() {
   MiniImportUI.bind();
   if (state.route === "life") bindLifeEvents();
   if (state.route === "collection-ledger") bindCollectionLedgerEvents();
+  if (state.route === "buyer-orders") bindExpenseCards(content);
+  if (state.route === "buyer-order-detail" && content.querySelector("[data-buyer-detail]")) bindBuyerOrderDetail();
   if (state.route === "savings") bindSavingsEvents();
   if (state.route === "collection") bindCollectionEvents();
   if (state.route === "profile") {
@@ -3727,6 +3938,8 @@ tabbar.addEventListener("click", (event) => {
   const button = event.target.closest("[data-route]");
   if (button) navigate(button.dataset.route);
 });
+document.getElementById("workspaceTabMy").addEventListener("click", () => navigate("profile"));
+if (inWorkspace) workspace.watch(refreshWorkspaceLayout);
 floatingAdd.addEventListener("click", () => navigate(state.route === "life" ? "life-add" : "add"));
 headerBack.addEventListener("click", () => {
   state.editingId = "";
@@ -3802,7 +4015,7 @@ content.addEventListener("scroll", () => {
 document.addEventListener('submit', event => { if (operationSaving) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
 document.addEventListener('click', event => { if (operationSaving && event.target.closest('button,a,[role=button]')) { event.preventDefault(); event.stopImmediatePropagation(); showToast('正在保存，请稍候'); } }, true);
 window.wanwuReady = (async () => {
-  const { snapshot, migrated } = await operationStore.open(loadLegacyBusinessData);
+  const { snapshot, migrated } = await operationStore.open(workspaceBusiness.loadLegacy);
   applyBusinessSnapshot(snapshot);
   const savedCovers = await operationStore.getState("recovered-collection-covers").catch(() => null);
   for (const entry of savedCovers?.entries || []) recoveredCollectionCovers.set(entry.id, entry);
@@ -3827,6 +4040,16 @@ window.wanwuReady = (async () => {
   }
   state.selectedYear = Math.max(businessYear(), ...state.records.map(yearOf).filter(Number.isInteger));
   if (!location.hash) history.replaceState(null, '', '#/dashboard');
+  if (inWorkspace && workspaceParams.get("panel") === "backup") {
+    const openVault = () => {
+      if (workspaceVaultFocused || state.route !== "profile") return;
+      const vault = content.querySelector(".data-vault");
+      if (!vault) return;
+      workspaceVaultFocused = true;
+      vault.scrollIntoView({ block: "start" });
+    };
+    requestAnimationFrame(openVault);
+  }
   restoreRouteState();
   try {
     const target = sessionStorage.getItem(APP_UPDATE_TARGET_KEY);
@@ -3836,6 +4059,7 @@ window.wanwuReady = (async () => {
     }
   } catch {}
   hydrateProfileSnapshot();
+  void refreshBuyerOrders().catch(() => {});
 })().catch(error => {
   content.innerHTML = `<section class="page"><div class="empty-state"><p>${escapeHtml(error.message)}</p><button type="button" id="retryOperationStorage">重新加载</button></div></section>`;
   content.querySelector('#retryOperationStorage').onclick = () => location.reload();
