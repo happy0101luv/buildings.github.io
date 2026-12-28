@@ -5715,6 +5715,34 @@ test("workspace My and its log pages keep the mobile header home link", async t 
   await expect(home).toBeInViewport();
   await expect(page.locator("#headerBack")).toBeVisible();
 });
+test("mobile Home and My use the same bottom navigation without moving it", async t => {
+  const page = await pageFor(t, null, 320, false);
+  await page.goto(`${origin}/mini%20program/workspace.html?workspace=1&view=mini#/profile`);
+  await page.evaluate(() => window.wanwuReady);
+  const tabs = page.locator("#workspaceTabs");
+  const home = page.locator("#workspaceTabHome");
+  const my = page.locator("#workspaceTabMy");
+  await expect(my).toHaveAttribute("aria-current", "page");
+  const original = await tabs.elementHandle();
+  const pos = await tabs.boundingBox();
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await home.click();
+    await expect(page.locator("#buyerEntry")).toBeVisible();
+    await expect(page.locator("#wanwuEntry")).toBeVisible();
+    await expect(home).toHaveAttribute("aria-current", "page");
+    await expect(tabs).toBeInViewport();
+    assert.ok(await original.evaluate(node => node === document.getElementById("workspaceTabs")));
+    assert.deepEqual(await tabs.boundingBox(), pos);
+    await my.click();
+    await expect(page.locator("#exportBackup")).toBeVisible();
+    await expect(my).toHaveAttribute("aria-current", "page");
+    assert.deepEqual(await tabs.boundingBox(), pos);
+  }
+  await page.goBack();
+  await expect(home).toHaveAttribute("aria-current", "page");
+  assert.ok(await original.evaluate(node => node === document.getElementById("workspaceTabs")));
+});
 test("nested pages retain their entry tab highlight and the persistent menu can switch sections", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page);

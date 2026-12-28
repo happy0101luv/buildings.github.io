@@ -20,11 +20,14 @@ const ROUTES = ["life", "dashboard", "collection", "investment", "savings", "pro
 const PRIMARY_ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile"];
 const workspaceParams = new URLSearchParams(location.search);
 const inWorkspace = workspaceParams.get("workspace") === "1";
+if (inWorkspace) ROUTES.push("workspace-home");
 const workspace = window.WanwuWorkspace;
 const unifiedRelease = inWorkspace && Boolean(workspace.release);
 const externalMyRoutes = new Set(["profile", "operation-logs", "operation-detail", "import-result", "import-conflicts"]);
 let workspaceVaultFocused = false;
+let refreshWorkspaceHome;
 const TITLES = {
+  "workspace-home": "收藏工作台",
   life: "生活记账",
   dashboard: "总览",
   collection: "收藏库",
@@ -1873,15 +1876,22 @@ function bindDraftReview(form, setPaymentRef) {
 function refreshWorkspaceLayout() {
   const home = document.getElementById("workspaceHome");
   if (workspace) home.href = workspace.url("home");
+  const onHome = inWorkspace && state.route === "workspace-home";
+  const onMy = inWorkspace && externalMyRoutes.has(state.route);
+  tabbar.hidden = onHome || onMy;
   if (!inWorkspace) return;
   const mode = workspace.view();
   document.documentElement.dataset.workspaceView = mode;
-  const onMy = externalMyRoutes.has(state.route);
-  document.documentElement.dataset.workspaceSection = onMy ? "my" : "wanwu";
-  document.title = `${onMy ? "我的 · 收藏工作台" : "玩物不丧志"} · ${mode === "mini" ? "小程序版" : "网页版"}`;
-  document.getElementById("workspaceTabHome").href = home.href;
-  document.getElementById("workspaceTabs").hidden = !onMy;
-  tabbar.hidden = onMy;
+  document.documentElement.dataset.workspaceSection = onHome ? "home" : onMy ? "my" : "wanwu";
+  const title = onHome ? "收藏工作台" : onMy ? "我的 · 收藏工作台" : "玩物不丧志";
+  document.title = `${title} · ${mode === "mini" ? "小程序版" : "网页版"}`;
+  document.getElementById("workspaceTabs").hidden = !(onHome || onMy);
+  const homeTab = document.getElementById("workspaceTabHome");
+  const myTab = document.getElementById("workspaceTabMy");
+  homeTab.href = home.href;
+  if (onHome) homeTab.setAttribute("aria-current", "page"); else homeTab.removeAttribute("aria-current");
+  if (onMy) myTab.setAttribute("aria-current", "page"); else myTab.removeAttribute("aria-current");
+  refreshWorkspaceHome?.();
   const buyerBackup = document.getElementById("workspaceBuyerData");
   if (buyerBackup) buyerBackup.href = workspace.url("legacyBuyer", { panel: "backup", from: "my" });
   const buyerReturn = document.getElementById("workspaceBuyerReturn");
@@ -1914,13 +1924,17 @@ function render() {
     formSaveButton.disabled = lifeMode && Boolean(state.editingExpenseId) && !state.lifeRecords.some(record => String(record.id) === state.editingExpenseId);
   }
   floatingAdd.hidden = !["life", "dashboard", "collection"].includes(state.route);
-  tabbar.hidden = false;
   const activeTab = activeNavigationRoute();
   tabbar.querySelectorAll("button").forEach((button) => { button.classList.toggle("active", button.dataset.route === activeTab); if (button.dataset.route === activeTab) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
   const views = { life: lifeView, dashboard: dashboardView, collection: collectionView, investment: MiniInvestmentUI.boardView, savings: savingsView, profile: profileView, "collection-wall": collectionWallView, "collection-ledger": collectionLedgerView, add: addView, "life-add": lifeAddView, "preorder-notes": () => MiniInvestmentUI.notesView("preorder"), "sale-notes": () => MiniInvestmentUI.notesView("sale"), "investment-calendar": MiniInvestmentUI.recordsView, "monthly-investment": MiniInvestmentUI.recordsView, "investment-records": MiniInvestmentUI.recordsView, "record-detail": MiniInvestmentUI.detailView, "test-data-guide": MiniInvestmentUI.guideView, "operation-logs": MiniOperationUI.listView, "operation-detail": MiniOperationUI.detailView, "import-result": MiniImportUI.resultView, "import-conflicts": MiniImportUI.conflictsView };
   Object.assign(views, { "buyer-orders": buyerOrdersView, "buyer-order-detail": buyerOrderDetailView });
   window.WanwuAntDatePicker?.unmountAll(content);
-  content.innerHTML = views[state.route]();
+  refreshWorkspaceHome = undefined;
+  if (state.route === "workspace-home") {
+    const home = document.getElementById("workspaceHomeTemplate").content.cloneNode(true);
+    refreshWorkspaceHome = window.WanwuWorkspaceHome.bind(home, refreshWorkspaceLayout);
+    content.replaceChildren(home);
+  } else content.innerHTML = views[state.route]();
   refreshWorkspaceLayout();
   const form = formMode && content.querySelector(".form-page");
   if (form) {
@@ -3937,7 +3951,14 @@ tabbar.addEventListener("click", (event) => {
   const button = event.target.closest("[data-route]");
   if (button) navigate(button.dataset.route);
 });
-document.getElementById("workspaceTabMy").addEventListener("click", () => navigate("profile"));
+document.getElementById("workspaceTabHome").addEventListener("click", event => {
+  if (!inWorkspace || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  if (state.route !== "workspace-home") navigate("workspace-home");
+});
+document.getElementById("workspaceTabMy").addEventListener("click", () => {
+  if (state.route !== "profile") navigate("profile");
+});
 workspace?.watch(refreshWorkspaceLayout);
 floatingAdd.addEventListener("click", () => navigate(state.route === "life" ? "life-add" : "add"));
 headerBack.addEventListener("click", () => {
@@ -4014,6 +4035,8 @@ content.addEventListener("scroll", () => {
 document.addEventListener('submit', event => { if (operationSaving) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
 document.addEventListener('click', event => { if (operationSaving && event.target.closest('button,a,[role=button]')) { event.preventDefault(); event.stopImmediatePropagation(); showToast('正在保存，请稍候'); } }, true);
 window.wanwuReady = (async () => {
+  state.route = currentRoute();
+  refreshWorkspaceLayout();
   const { snapshot, migrated } = await operationStore.open(workspaceBusiness.loadLegacy);
   applyBusinessSnapshot(snapshot);
   const savedCovers = await operationStore.getState("recovered-collection-covers").catch(() => null);

@@ -931,3 +931,5 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
   :root[data-workspace-view="web"] .tabbar:not(.workspace-module-nav) button { flex: 0 1 135px; min-width: 0; font-size: 12px; }
   :root[data-workspace-view="web"] .page { padding-top: 24px; }
 }
+:root[data-workspace-section="home"] .mini-header { display: none; }
+:root[data-workspace-section="home"] .page-scroll { top: 0; scroll-behavior: auto; }

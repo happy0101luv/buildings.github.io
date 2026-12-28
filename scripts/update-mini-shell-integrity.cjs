@@ -7,7 +7,13 @@ const path = resolve(__dirname, "../mini program/index.html");
 const workspacePath = resolve(__dirname, "../mini program/workspace.html");
 const index = pathToFileURL(path);
 const html = readFileSync(path, "utf8");
-const updated = html.replace(/<(script|link)\b[^>]*>/gi, (tag, type) => {
+const homepage = readFileSync(resolve(__dirname, "../index.html"), "utf8");
+const homePanel = /<!-- workspace-home-start -->([\s\S]*?)<!-- workspace-home-end -->/.exec(homepage)?.[1];
+if (!homePanel) throw new Error("Workspace homepage markup is missing");
+const template = /(<template id="workspaceHomeTemplate">)[\s\S]*?(<\/template>)/;
+if (!template.test(html)) throw new Error("Workspace homepage template is missing");
+const withHome = html.replace(template, (_match, start, end) => start + homePanel.replace(/((?:src|href)=")\.\//g, "$1../") + end);
+const updated = withHome.replace(/<(script|link)\b[^>]*>/gi, (tag, type) => {
   const script = type.toLowerCase() === "script";
   if (!script && !/\srel="stylesheet"/i.test(tag)) return tag;
   const source = (script ? /\ssrc="([^"]+)"/i : /\shref="([^"]+)"/i).exec(tag)?.[1];
