@@ -563,6 +563,7 @@ function queryWords(query) {
 export function indexOrderCards(records, revision, accounting) {
   const overview = { ...emptyOverview(true), revision };
   const periods = {};
+  const bookings = new Map();
   overview.afterSaleSettled = 0;
   const cards = records.map(record => {
     const facts = accounting(record);
@@ -574,6 +575,9 @@ export function indexOrderCards(records, revision, accounting) {
         [facts.settledDate, facts.profit - adjustmentRows.reduce((sum, row) => sum + row.cents, 0)],
         ...adjustmentRows.map(row => [row.date < facts.settledDate ? facts.settledDate : row.date, row.cents]),
       ];
+      bookings.set(record.id, entries.map(([date, cents], i) => ({
+        date, cents, kind: i === 0 ? '结算收益' : cents < 0 ? '售后退款' : '售后补收',
+      })));
       const counted = new Set();
       for (const [date, amount] of entries) {
         for (const period of [date.slice(0, 4), date.slice(0, 7)]) {
@@ -588,7 +592,7 @@ export function indexOrderCards(records, revision, accounting) {
     return card;
   }).sort((left, right) => left.rank - right.rank || left.sortTime - right.sortTime || left.id.localeCompare(right.id));
   overview.periods = periods;
-  return { overview, cards, byId: new Map(cards.map(card => [card.id, card])) };
+  return { overview, cards, bookings, byId: new Map(cards.map(card => [card.id, card])) };
 }
 
 export function searchOrderCards(cards, { filter = 'all', channel = '', query = '' } = {}) {

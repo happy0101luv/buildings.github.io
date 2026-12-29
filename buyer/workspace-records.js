@@ -4,7 +4,7 @@ import '../mini%20program/data-utils.js?v=1.4.4';
 import '../mini%20program/workspace-business.js?v=1';
 import '../mini%20program/buyer-backup.js?v=1.4.4';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.4';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.7';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -101,6 +101,17 @@ export async function getDashboard({ limit = 30, signal, ...filter } = {}) {
   const { overview, cards } = await orderIndex(signal);
   const matches = searchOrderCards(cards, filter);
   return { overview, items: matches.slice(0, limit), total: matches.length, more: matches.length > limit };
+}
+
+export async function getPeriodOrders(period) {
+  const { bookings, byId } = await orderIndex();
+  const rows = [];
+  for (const [id, entries] of bookings) {
+    const parts = entries.filter(item => item.date.startsWith(period));
+    if (!parts.length) continue;
+    rows.push({ id, name: byId.get(id).name, parts, total: parts.reduce((n, item) => n + item.cents, 0) });
+  }
+  return rows.sort((a, b) => b.parts.at(-1).date.localeCompare(a.parts.at(-1).date));
 }
 
 export async function getMatchingOrderIds({ signal, ...filter } = {}) {

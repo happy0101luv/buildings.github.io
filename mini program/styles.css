@@ -1100,3 +1100,11 @@ html[data-workspace-view="web"] .page:has(>.inv-recent-empty)>.dashboard-cash{gr
   .cash-summary button + button { padding-left: 7px; }
   .cash-row strong { font-size: 13px; }
 }
+
+.expense-card.just-saved {animation: saved-expense 2s ease-out}
+@keyframes saved-expense {from {box-shadow:inset 3px 0 #c72c30; background-color:#fff1dc} to {box-shadow:inset 0 0 transparent}}
+#appVersionChecked {display:block;margin-top:4px;font-size:11px;color:var(--muted)}
+#duplicateReview {margin:12px 0}
+#duplicateReview summary {font-weight:650;cursor:pointer}
+#duplicateReview .text-action {margin-right:10px;min-height:40px}
+.inv-detail-title .finance-link {margin-top:8px}

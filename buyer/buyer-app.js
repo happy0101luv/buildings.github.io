@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.4';
-import * as legacyRecords from './records.js?v=1.4.4';
+} from './records.js?v=1.4.7';
+import * as legacyRecords from './records.js?v=1.4.7';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.4') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.7') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -310,6 +310,9 @@ function renderList() {
   selector.hidden = !periods.length;
   const period = totals?.periods?.[selector.value];
   const netProfit = period?.netProfit ?? totals?.netProfit;
+  byId('periodOrders').hidden = !period;
+  byId('periodOrders').textContent = period ? `查看这 ${period.orders} 单 ›` : '';
+  byId('listTitle').textContent = period ? '交易记录 · 全部账期' : '交易记录';
   byId('profitValue').textContent = formatMoney(netProfit, true);
   byId('profitValue').className = moneyClass(netProfit);
   byId('settledCount').textContent = period ? `${period.orders} 单 · 含本期售后` : totals ? `${totals.settled} 笔已结算交易${totals.afterSaleSettled ? ` · 含售后待处理 ${totals.afterSaleSettled} 单` : ""}` : '';
@@ -1323,6 +1326,49 @@ document.querySelectorAll('[data-filter]').forEach((button) => {
   button.addEventListener('click', () => setFilter(button.dataset.filter));
 });
 byId('profitPeriod').addEventListener('change', renderList);
+const periodBoard = byId('periodBoard');
+let periodRead = 0;
+async function showPeriodOrders() {
+  const key = byId('profitPeriod').value;
+  if (!key || !sharedBuyer) return periodBoard.close();
+  const request = ++periodRead;
+  const summary = byId('periodSummary'), list = byId('periodRows'), more = byId('morePeriod');
+  byId('periodTitle').textContent = key + ' · 收益明细';
+  summary.textContent = '正在核对本期收益…';
+  list.replaceChildren();
+  more.hidden = true;
+  if (!periodBoard.open) periodBoard.showModal();
+  try {
+    const orders = await records.getPeriodOrders(key);
+    if (request !== periodRead || !periodBoard.open) return;
+    const total = orders.reduce((n, row) => n + row.total, 0);
+    summary.textContent = `${orders.length} 单 · 本期净收益 ${formatMoney(total, true)} · 按入账日期`;
+    let shown = 0;
+    const append = () => {
+      const batch = orders.slice(shown, shown + 40);
+      list.insertAdjacentHTML('beforeend', batch.map(row => `<li>
+        <button class="profit-order" type="button" data-period-record="${escapeHtml(row.id)}">
+          <span class="profit-order-name"><strong>${escapeHtml(row.name)}</strong>
+          ${row.parts.map(part => `<small>${escapeHtml(part.date)} · ${part.kind} ${formatMoney(part.cents, true)}</small>`).join('')}</span>
+          <span class="profit-order-amount"><strong class="${moneyClass(row.total)}">${formatMoney(row.total, true)}</strong></span>
+          <span aria-hidden="true">›</span>
+        </button></li>`).join(''));
+      shown += batch.length;
+      more.hidden = shown >= orders.length;
+    };
+    more.onclick = append;
+    append();
+    list.parentElement.scrollTop = 0;
+  } catch (error) { if (request === periodRead) summary.textContent = error.message; }
+}
+byId('periodOrders').addEventListener('click', showPeriodOrders);
+byId('periodRows').addEventListener('click', async event => {
+  const row = event.target.closest('[data-period-record]');
+  if (!row) return;
+  try { await openStoredRecord(row.dataset.periodRecord, undefined, () => periodBoard.open); }
+  catch (error) { byId('periodSummary').textContent = error.message; }
+});
+periodBoard.addEventListener('close', () => { ++periodRead; byId('morePeriod').onclick = null; });
 search.addEventListener('input', filterRecords);
 channelFilter.addEventListener('change', filterRecords);
 newButton.addEventListener('click', () => openEditor());
@@ -2217,6 +2263,7 @@ function refreshAfterWrite() {
   void refreshRecords();
   if (!listCriteria().home) void getDashboard().then(writeDashboardCache).catch(() => {});
   if (profitBoard.open) void renderProfitBoard();
+  if (periodBoard.open) void showPeriodOrders();
 }
 
 function refreshMigratedActivity() {

@@ -846,12 +846,14 @@ function expenseCard(expense) {
   const ledgerDetail = expense.profitIncluded ? "已计入售出盈亏"
     : expense.type === "stock-return" && expense.profitCents != null ? `冲回成本 ${ledgerMoney(expense.profitCents)}` : ledgerProfit(expense.profitCents);
   const movedProfit = expense.profitDate && expense.profitDate !== expense.date && !expense.periodLabel ? ` · 盈亏归 ${ledgerDate(expense.profitDate)}` : "";
-  const amountMarkup = expense.profitOnly
+  const amountMarkup = expense.voucher
+    ? `<div class="expense-amount"><strong>¥${formatMoney(expense.amount)}</strong><span>仅作凭证</span></div>`
+    : expense.profitOnly
     ? `<div class="expense-amount collection-value"><strong class="${profitClass(expense.profitCents)}">${signedMoney(expense.profitCents / 100)}</strong><span>售出盈亏</span></div>`
     : isCollection
     ? `<div class="expense-amount collection-value"><strong class="${expense.cents > 0 ? "profit" : "owned"}">${ledgerCash(expense)}</strong>${hasProfit ? `<span>${escapeHtml(ledgerDetail)}</span>` : `<span>${escapeHtml(expense.displayCategory)}</span>`}</div>`
     : `<div class="expense-amount"><strong>-¥${formatMoney(expense.amount)}</strong><span>${escapeHtml(expense.category)}</span></div>`;
-  return `<article class="expense-card" data-expense-id="${escapeHtml(expense.id)}" data-expense-source="${escapeHtml(expense.sourceType || "life")}" data-source-id="${escapeHtml(expense.sourceId || expense.id)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(expense.name)}">
+  return `<article class="expense-card${state.highlightExpense === String(expense.id) ? " just-saved" : ""}" data-expense-id="${escapeHtml(expense.id)}" data-expense-source="${escapeHtml(expense.sourceType || "life")}" data-source-id="${escapeHtml(expense.sourceId || expense.id)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(expense.name)}">
     <div class="expense-icon ${expense.category === "收藏" ? "collection" : ""}">${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy" decoding="async" />` : `<i data-lucide="${icon}"></i>`}</div>
     <div class="expense-main"><h3>${escapeHtml(expense.name || "生活支出")}${isCollection || manualReview ? ` · ${escapeHtml(expense.label)}` : ""}</h3><p>${isCollection ? escapeHtml(expense.note || expense.displayCategory || "收藏") : manualReview ? `${expense.reviewReason === "missing" ? "原收藏付款无法找到" : "与关联付款金额不同"}，暂未计入支出` : `${escapeHtml(expense.category || "其他")} · ${escapeHtml(expense.note || "生活记账")}`}</p><time>${escapeHtml(dateLabel + movedProfit)}</time></div>
     ${amountMarkup}
@@ -880,19 +882,42 @@ function buyerOrdersView() {
     ${rows.length ? `<div class="expense-list">${rows.join("")}</div>` : '<div class="empty-state"><p>暂无买手订单</p></div>'}</section>`;
 }
 
+function manualActivityCard() {
+  const payments = collectionLedger.paymentAssociations([
+    ...state.records.flatMap(record => collectionLedger.paymentRows(record).map(row => ({ ...row, recordId: record.id }))),
+    ...MiniBuyerBackup.paymentRows(state.buyerOrders),
+  ]);
+  const matched = new Map();
+  const visible = new Map(allLifeExpenses().filter(row => row.sourceType === "life").map(row => [String(row.id), row]));
+  for (const order of state.buyerOrders) {
+    for (const id of order.matchedRows || []) matched.set(id, order.id);
+  }
+  return row => {
+    const booked = visible.get(String(row.id));
+    if (booked) return expenseCard(booked);
+    const payment = payments.get(row.collectionPaymentRef);
+    const buyer = payment?.orderId || matched.get(String(row.id));
+    const source = buyer || payment?.recordId;
+    return expenseCard({ ...row, sourceType: "life", voucher: true }) +
+      (source ? `<button type="button" class="finance-link" data-voucher-target="${buyer ? "buyer" : "collection"}" data-original="${escapeHtml(source)}" data-ref="${escapeHtml(row.collectionPaymentRef || "")}">已关联，不重复计入<span>查看原付款 ›</span></button>` : "");
+  };
+}
+
 function activityView(month) {
   const { rows, count } = WanwuWorkspaceHome.monthActivity(state, month)[state.route];
   const [title, unit, date, card, more] = {
-    life: ["生活记账", "笔", row => row.date, row => expenseCard({ ...row, sourceType: "life" }), "查看全部生活账单"],
+    life: ["生活记账", "笔", row => row.date, state.route === "life" ? manualActivityCard() : null, "查看全部生活账单"],
     collection: ["新增收藏", "件", MiniInvestment.purchaseDateOf, (row, i) => recordCard(row, i, { showPurchase: true }), "查看收藏库"],
     "buyer-orders": ["买手成交", "单", order => order.dealDate, order => buyerOrderCard(order, true), "查看全部买手订单"],
   }[state.route];
   rows.sort((a, b) => date(b).localeCompare(date(a)));
+  const limit = Math.max(40, Number(history.state?.activityLimit) || 40);
   return `<section class="page month-activity"><div class="archive-intro">
     <h2>${month.replace("-", " 年 ")} 月${title} <small>${count} ${unit}</small></h2>
+    ${state.route === "life" ? '<p>手工记录 · 含已关联凭证</p>' : ""}
     </div>
     <button type="button" class="finance-link" data-go="${state.route}">${more}<span>›</span></button>
-    ${rows.length ? `<div class="${state.route === "collection" ? "record-list" : "expense-list"}">${rows.map(card).join("")}</div>`
+    ${rows.length ? `<div class="${state.route === "collection" ? "record-list" : "expense-list"}">${rows.slice(0, limit).map(card).join("")}</div>${moreRows("activity", rows.length, limit)}`
       : '<div class="empty-state"><p>这个月暂无记录</p></div>'}
   </section>`;
 }
@@ -1488,9 +1513,21 @@ function bindCollectionTimeline() {
       await save(collectionLedger.recordBuyerRefund(find(), sale.id, { amount: data.get("amount"), date: data.get("date"),
         orderAmount: data.get("orderAmount"), reference: data.get("reference"), closeSale: data.has("closeSale"), returned: data.has("returned") }), "买家退款已登记");
     });
-    else MiniInvestmentUI.showDialog("撤回误记到账", "<p>这笔收款会从收藏账单中撤回，保留其余交易记录。</p>", async () => {
-      await save(collectionLedger.setReceipt(find(), sale.id, {}, { clear: true, receiptId }), "已撤回误记到账");
-    });
+    else if (action === "clear") {
+      const owner = buyerSale(record);
+      const facts = owner && MiniBuyerBackup.summary(owner);
+      const duplicate = facts?.posted && sale.source === "ordinary" && collectionLedger.activeReceipts(sale).length === 1
+        && !collectionLedger.saleRows(record).some(row => row.saleId === sale.id && owner.matchedRows?.includes(row.id));
+      const message = duplicate
+        ? `<p>买手订单 ${ledgerDate(facts.receiptDate)} 已收 ${ledgerMoney(facts.receipt)}。确认这笔收藏售出是重复登记的吗？</p>
+          <p>确认后会撤回收藏端的出售及到账 ${ledgerMoney(sale.actualAmountCents)}，保留买手结算和撤回记录。若是另一笔交易，请取消。</p>`
+        : "<p>这笔收款会从收藏账单中撤回，保留其余交易记录。</p>";
+      MiniInvestmentUI.showDialog(duplicate ? "仅保留买手结算" : "撤回误记到账", message, async () => {
+        const cleared = collectionLedger.setReceipt(find(), sale.id, {}, { clear: true, receiptId });
+        if (!duplicate) return save(cleared, "已撤回误记到账");
+        await save({ ...cleared, status: "已入库", sale: null, soldDate: "", soldPrice: null }, "已撤回重复出售及到账，保留买手结算");
+      });
+    }
   });
 }
 
@@ -2470,6 +2507,17 @@ function bindRecordCards() {
 }
 
 function bindCommonButtons() {
+  content.querySelector("[data-load-rows=activity]")?.addEventListener("click", () => {
+    const top = content.scrollTop;
+    history.replaceState({ ...history.state, activityLimit: (history.state?.activityLimit || 40) + 40 }, "", location.href);
+    render();
+    content.scrollTop = top;
+  });
+  content.querySelectorAll("[data-voucher-target]").forEach(button => button.addEventListener("click", () => {
+    const { voucherTarget, original: id, ref: focus } = button.dataset;
+    if (voucherTarget === "buyer") navigate("buyer-order-detail", { id });
+    else navigate("record-detail", { id, kind: "collection", focus });
+  }));
   content.querySelectorAll("[data-go]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.go)));
   content.querySelector(".notice-btn")?.addEventListener("click", () => {
     const { total, preorders } = WanwuWorkspaceHome.taskSummary(state);
@@ -2863,7 +2911,7 @@ function bindLifeEvents() {
 }
 
 function bindExpenseCards(results) {
-  results.querySelector("[data-load-rows]")?.addEventListener("click", event => {
+  results.querySelector("[data-load-rows]:not([data-load-rows=activity])")?.addEventListener("click", event => {
     const life = event.currentTarget.dataset.loadRows === "life";
     if (life) state.lifeLimit = (state.lifeLimit || 40) + 40;
     else state.ledger.limit = (state.ledger.limit || 40) + 40;
@@ -3605,7 +3653,7 @@ function bindLifeAddEvents() {
         cancelText: "返回关联", confirmText: "确认为独立支出" });
       if (!separate || !form.isConnected) { if (link.isConnected) link.focus(); return; }
     }
-    if (category === "收藏" && !paymentRef && !duplicates.length && !existing?.collectionPaymentRef) {
+    if (existing && category === "收藏" && !paymentRef && !duplicates.length && !existing.collectionPaymentRef) {
       const physical = state.records.flatMap(record => collectionLedger.paymentRows(record)
         .map(row => ({ ...row, name: record.name })));
       const conflicts = MiniBuyerBackup.paymentConflicts([...physical, { ...next, type: "manual", cents: -amountCents }]);
@@ -3639,14 +3687,23 @@ function bindLifeAddEvents() {
       independentBuyerPayment: { id: String(next.id), orders: duplicates.map(row => row.orderId) }
     } : undefined)) return;
     discardFormDraft(form);
+    state.editingExpenseId = "";
+    showToast(existing ? "支出已更新" : "支出已保存");
+    if (existing && history.state?.wanwuParent && ["life", "collection-ledger", "record-detail", "import-result", "buyer-order-detail"].includes(state.addReturnRoute)) {
+      state.highlightExpense = String(next.id);
+      window.setTimeout(() => { if (state.highlightExpense === String(next.id)) state.highlightExpense = ""; }, 2300);
+      goBack();
+      return;
+    }
     state.lifeYear = Number(next.date.slice(0, 4)) || state.lifeYear;
     state.lifeMonth = Number(next.date.slice(5, 7));
     if (state.lifeCategory !== "全部") state.lifeCategory = next.category;
     state.lifeSearch = "";
-    state.editingExpenseId = "";
-    showToast(existing ? "支出已更新" : "支出已保存");
     if (existing && ["record-detail", "import-result"].includes(state.addReturnRoute)) goBack();
-    else navigate("life");
+    else {
+      history.replaceState({ wanwuParent: history.state?.wanwuParent }, "", "#/life");
+      render();
+    }
   });
   content.querySelector("#deleteExpense")?.addEventListener("click", async () => {
     const existing = state.lifeRecords.find((record) => String(record.id) === String(state.editingExpenseId));
@@ -3660,7 +3717,7 @@ function bindLifeAddEvents() {
     discardFormDraft(form);
     state.editingExpenseId = "";
     showToast("支出已删除");
-    if (state.addReturnRoute === "record-detail") goBack();
+    if (history.state?.wanwuParent && ["life", "collection-ledger", "record-detail", "import-result"].includes(state.addReturnRoute)) goBack();
     else navigate("life");
   });
 }

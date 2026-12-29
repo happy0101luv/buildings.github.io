@@ -109,3 +109,45 @@ test("business dates for shipping, freight, verification and refunds remain sepa
     assert.deepEqual(events.map(event => [event.title, event.businessDate, event.occurredAt]), [[title, date, occurredAt]]);
   }
 });
+
+test("independent manual payments are tied to a specific dated cash event, not the product name", () => {
+  const entries = L.project([item], [manual]);
+  const [{ payment }] = B.paymentConflicts(entries);
+  assert.equal(B.paymentConflicts(L.project([item], [{ ...manual, name: "另一个模型" }])).length, 0);
+  const independent = { ...manual, separatePayments: [B.separateKey(payment)] };
+  assert.equal(B.paymentConflicts(L.project([item], JSON.parse(JSON.stringify([independent])))).length, 0);
+  assert.equal(totals(snapshot([independent], [item])).payment, 64000);
+  assert.equal(totals(snapshot([{ ...manual, collectionPaymentRef: payment.id }], [item])).payment, 32000);
+  assert.equal(B.paymentConflicts(L.project([{ ...item, id: "different" }], [independent])).length, 1);
+});
+
+test("linked sales retain one purchase and flag legacy receipts on a different date without rewriting them", () => {
+  const state = snapshot([], [item]);
+  const order = create(state, { ...sale, sellerPostage: 0, collectionId: item.id });
+  const single = B.withOrder(state, order);
+  assert.equal(totals(single).net, 22500);
+  assert.equal(totals(B.withOrder(single, structuredClone(order))).revenue, 41500);
+  const sold = L.syncSale(I.updateSale(item, { status: "sold", soldDate: sale.dealDate, soldPrice: 420 }), item);
+  for (const amount of [415, 420]) {
+    const record = L.setReceipt(sold, L.salePaymentState(sold).sale.id, { amount, date: "2026-03-09" });
+    const rows = B.ledgerRows([order], L.project([record], []));
+    const before = structuredClone(rows);
+    const review = B.duplicateReview([order], rows);
+    assert.equal(review.receipts.length, 1);
+    assert.equal(review.receipts[0].row.cents, amount * 100);
+    assert.deepEqual(rows, before);
+  }
+});
+
+test("partial batch sales require allocated cost and physical returns require a refund", () => {
+  const state = snapshot([], [{ ...item, quantity: 3 }]);
+  const partial = { ...sale, collectionId: item.id, collectionUnits: 2 };
+  assert.throws(() => create(state, partial), /成本/);
+  const order = create(state, { ...partial, cost: 20000 });
+  assert.equal(totals(B.withOrder(state, order)).payment, 32800);
+  assert.throws(() => create(state, { ...partial, cost: 20000, returnedUnits: 1 }), /退款/);
+  const returned = create(state, { ...partial, cost: 20000, returnedUnits: 1,
+    adjustments: [{ id: crypto.randomUUID(), date: "2026-03-10", cents: -12000 }] });
+  assert.equal(returned.returnedUnits, 1);
+  assert.equal(returned.collectionUnits, 2);
+});

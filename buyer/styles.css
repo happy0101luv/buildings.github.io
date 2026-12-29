@@ -425,9 +425,15 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 @media(max-width:430px){.overview-actions button{padding:10px 6px}.overview-actions span{font-size:12px}}
 
 .profit-panel #profitPeriod {
-  max-width: 100%; color: #f6f1e7; background: #393831; border: 1px solid #555247;
-  font: inherit; font-size: 12px; padding: 4px 8px; min-height: 30px; border-radius: 8px;
+  appearance: none; -webkit-appearance: none; opacity: 1; -webkit-text-fill-color: #fff;
+  max-width: 100%; color: #fff; background: #393831; border: 1px solid #898578;
+  background-image: linear-gradient(45deg, transparent 50%, white 50%), linear-gradient(135deg, white 50%, transparent 50%);
+  background-position: right 13px center, right 8px center;
+  background-size: 5px 5px; background-repeat: no-repeat;
+  font: inherit; font-size: 13px; padding: 5px 26px 5px 8px; min-height: 36px; border-radius: 8px;
 }
+#periodOrders {align-self:flex-start; color:#ffe2ad; background:none; border:none; font-weight:650; padding:8px 2px; min-height:36px}
+#periodSummary {font-weight:650; margin:0 0 12px}
 .profit-panel #profitPeriod:focus-visible { outline: 2px solid #ffe2ad; }
 .record-card .review-reason { font-size: 12px; margin: 5px 0; color: #935121; }
 

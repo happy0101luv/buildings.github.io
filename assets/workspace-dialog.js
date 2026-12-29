@@ -50,8 +50,16 @@
       alternate.textContent = alternateText;
       alternate.dataset.workspaceAlternate = "";
       alternate.addEventListener("click", () => dialog.close("alternate"));
-      dialog.querySelector("footer").prepend(alternate);
-      dialog.querySelector("footer").style.flexDirection = "column";
+      const footer = dialog.querySelector("footer");
+      const independent = footer.querySelector("[data-workspace-confirm]");
+      // No implicit submit for a decision that would double the recorded outflow.
+      independent.type = "button";
+      independent.addEventListener("click", () => dialog.close("confirmed"));
+      independent.style.background = "var(--dialog-field)";
+      independent.style.color = "inherit";
+      footer.prepend(alternate);
+      footer.append(cancelButton);
+      footer.style.flexDirection = "column";
     }
     cancelButton.addEventListener("click", () => dialog.close());
     dialog.querySelector("form").addEventListener("submit", (event) => {
