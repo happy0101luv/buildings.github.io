@@ -287,7 +287,7 @@ test("top-level navigation keeps Buyer filters and restores the mobile tab geome
   await expect(page.locator("#pageTitle")).toHaveText("总览");
   await expect(page.locator("#tabbar")).toBeVisible();
   assert.equal(await page.locator("#tabbar").evaluate(bar => Math.round(bar.getBoundingClientRect().bottom)), 844);
-  assert.equal(await page.locator("#tabbar").evaluate(bar => bar.offsetHeight), 50);
+  assert.equal(await page.locator("#tabbar").evaluate(bar => bar.offsetHeight), 46);
   assert.equal(page.frames().length, 1);
 });
 
@@ -614,4 +614,41 @@ test("Home activity hides an empty month, counts quantities and links only to th
     await page.locator("[data-go=" + route + "]").click();
     await expect(page).toHaveURL(new RegExp("#/" + route + "$"));
   }
+});
+
+test("phone navigation uses a compact gesture gap without reducing tap targets or covering content", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", viewport: { width: 430, height: 932 } });
+  const page = await open(context);
+  async function check(nav, scroll) {
+    const bar = page.locator(nav);
+    await expect(bar).toBeVisible();
+    for (const inset of [0, 8, 34]) {
+      const expected = 46 + Math.min(inset, 12);
+      await page.evaluate(value => document.documentElement.style.setProperty("--safe-bottom", value + "px"), inset);
+      const box = await bar.boundingBox();
+      const area = await page.locator(scroll).boundingBox();
+      assert.equal(box.height, expected);
+      assert.equal(box.y + box.height, 932);
+      assert.equal(area.y + area.height, box.y);
+      for (const control of await bar.locator("a,button").all()) {
+        const target = await control.boundingBox();
+        assert.ok(target.height >= 44 && target.width >= 44);
+        assert.equal(target.y + target.height, 932 - Math.min(inset, 12));
+      }
+    }
+  }
+  await check(".workspace-tabs", ".workspace-home");
+  await page.locator("#myEntry").click();
+  await check("#workspaceTabs", "#pageContent");
+  await page.locator("#workspaceTabHome").click();
+  await expect(page.locator("#wanwuEntry")).toBeVisible();
+  await check("#workspaceTabs", "#pageContent");
+  await page.locator("#wanwuEntry").click();
+  await page.locator("[data-route=life]").click();
+  await expect(page.locator("#pageTitle")).toHaveText("生活记账");
+  await check("#tabbar", "#pageContent");
+  await page.locator("#floatingAdd").click();
+  await expect(page.locator("#formSaveBar")).toBeVisible();
+  const save = await page.locator("#formSaveBar").boundingBox();
+  assert.equal(save.y + save.height, (await page.locator("#tabbar").boundingBox()).y);
 });
