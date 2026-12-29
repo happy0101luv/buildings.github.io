@@ -63,7 +63,7 @@
       成交价: record.status === '已卖出' ? Number(record.soldPrice || 0) : null, 售出日期: record.status === '已卖出' ? text(record.soldDate || sale.soldDate) : '',
     };
   }
-  const life = record => record ? { 名称: text(record.name), 分类: text(record.category), 支出金额: Number(record.amount || 0), 支出日期: text(record.date), 备注: text(record.note), 图片: image(record.imageUrl), ...(record.collectionPaymentRef != null ? { 关联收藏付款: record.collectionPaymentRef } : {}) } : null;
+  const life = record => record ? { 名称: text(record.name), 分类: text(record.category), 支出金额: Number(record.amount || 0), 支出日期: text(record.date), 备注: text(record.note), 图片: image(record.imageUrl), ...(record.collectionPaymentRef != null ? { 关联收藏付款: record.collectionPaymentRef } : {}), ...(record.separatePayments?.length ? { 已确认独立付款: record.separatePayments } : {}) } : null;
   const month = record => record ? { 工资收入: record.salary ?? null, 实际储蓄: record.actual ?? null, 备注: text(record.note), 已确认: Boolean(record.confirmed) } : null;
   const categories = rows => (rows || []).map(row => ({ 名称: row.name, 隐藏: Boolean(row.hidden) }));
   function changes(before, after) {

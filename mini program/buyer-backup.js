@@ -7,7 +7,7 @@
   const dates = ["purchaseDate", "dealDate", "shippedDate", "confirmedDate", "wechatDate", "payoutDate", "sellerPostageDate"];
   const amounts = { cost: "购入费用", price: "成交价", postageQuote: "另收邮费", expectedPostage: "预计自付运费", expectedFee: "平台手续费", courierTotal: "快递总价", sellerPostage: "卖家实付运费", buyerPostage: "买家承担运费", wechatAmount: "微信实收", payoutAmount: "实际净到账" };
   const textFields = { name: 90, store: 100, buyer: 80, recipient: 80, phone: 40, address: 500, carrier: 60, tracking: 90, note: 1200 };
-  const labels = { ...amounts, sellerPostageDate: "实付运费日期", receiptReviewed: "已核实到账", collectionId: "原藏品编号", name: "商品名", store: "购入店铺", buyer: "买家", recipient: "收件人", phone: "手机号", address: "收货地址", carrier: "快递公司", tracking: "运单号", note: "备注", purchaseDate: "购入日期", dealDate: "成交日期", shippedDate: "发货日期", confirmedDate: "确认收货日期", wechatDate: "微信收款日期", payoutDate: "到账日期", sold: "已成交", archived: "已归档", afterSale: "售后待处理", photos: "购入小票", channel: "交易渠道", mailMode: "邮寄方式", feeBasis: "手续费来源", payoutBasis: "净到账来源", wechatState: "微信收款状态" };
+  const labels = { ...amounts, sellerPostageDate: "实付运费日期", receiptReviewed: "已核实到账", collectionId: "原藏品编号", collectionUnits: "成交件数", returnedUnits: "实物收回件数", name: "商品名", store: "购入店铺", buyer: "买家", recipient: "收件人", phone: "手机号", address: "收货地址", carrier: "快递公司", tracking: "运单号", note: "备注", purchaseDate: "购入日期", dealDate: "成交日期", shippedDate: "发货日期", confirmedDate: "确认收货日期", wechatDate: "微信收款日期", payoutDate: "到账日期", sold: "已成交", archived: "已归档", afterSale: "售后待处理", photos: "购入小票", channel: "交易渠道", mailMode: "邮寄方式", feeBasis: "手续费来源", payoutBasis: "净到账来源", wechatState: "微信收款状态" };
   const logTypes = { create: "create", edit: "edit", sale: "sale", ship: "edit", confirm: "edit", wechat: "sale", payout: "sale", cancel: "edit", archive: "edit", afterSale: "edit", import: "import", export: "export", restore: "restore", remove: "delete" };
   const clean = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
   const date = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && scope.MiniCollectionLedger.dateValue(value) === value ? value : "";
@@ -52,6 +52,15 @@
       });
     }
     if (typeof raw.collectionId === "string" && raw.collectionId.length <= 500 && raw.collectionId) order.collectionId = raw.collectionId;
+    if (order.collectionId && order.sold) {
+      for (const field of ["collectionUnits", "returnedUnits"]) {
+        if (raw[field] == null) continue;
+        if (!Number.isSafeInteger(raw[field]) || raw[field] < 1 || raw[field] > 1000000) throw Error("请核对关联藏品的成交、收回件数");
+        order[field] = raw[field];
+      }
+      if (order.returnedUnits && (!order.adjustments?.some(row => row.cents < 0)
+          || order.returnedUnits > (order.collectionUnits ?? Infinity))) throw Error("请先登记退款，并核对已收回件数");
+    }
     if (native && Array.isArray(raw.checkedMatches)) order.checkedMatches = raw.checkedMatches.filter(v => typeof v === "string" && v.length <= 1200);
     if (native && Array.isArray(raw.pendingParts)) order.pendingParts = [...new Set(raw.pendingParts.filter(part => ["purchase", "freight", "sale"].includes(part)))];
     if (native && raw.receiptReviewed === true) order.receiptReviewed = true;
@@ -210,6 +219,53 @@
     });
   }
 
+  function collectionOwners(orders) {
+    const owners = new Map();
+    for (const order of orders ?? []) {
+      if (order.collectionId) owners.set(String(order.collectionId), order);
+      for (const row of order.matchedRows ?? []) {
+        const encoded = /^collection:([^:]+):payment:/.exec(row)?.[1];
+        if (!encoded) continue;
+        try { owners.set(decodeURIComponent(encoded), order); } catch { /* Invalid legacy reference. */ }
+      }
+    }
+    return owners;
+  }
+
+  // Preserve earlier decisions against the actual row and amount, never a fuzzy name alone.
+  const paymentKey = (name, date, cents) => JSON.stringify([matchName(name), date, cents]);
+  const separateKey = row => JSON.stringify([row.id, row.date, row.cents]);
+  function paymentConflicts(rows) {
+    const index = new Map();
+    for (const row of rows) {
+      if (row.type !== "payment" || !row.date || !row.name || row.cents >= 0) continue;
+      const key = paymentKey(row.name, row.date, -row.cents);
+      if (!index.has(key)) index.set(key, []);
+      index.get(key).push(row);
+    }
+    return rows.flatMap(expense => {
+      if (expense.type !== "manual" || expense.category !== "收藏") return [];
+      const matches = index.get(paymentKey(expense.name, expense.date, -expense.cents)) ?? [];
+      return matches.filter(payment => !expense.separatePayments?.includes?.(separateKey(payment)))
+        .map(payment => ({ expense, payment }));
+    });
+  }
+
+  function duplicateReview(orders, rows) {
+    const owners = collectionOwners(orders);
+    const receipts = [];
+    const posted = new Set(rows.filter(row => row.type === "buyer-order" && row.parts?.some(p => p.revenue > 0)).map(row => row.sourceId));
+    for (const row of rows) {
+      if (row.type !== "sale" || row.cents <= 0) continue;
+      const order = owners.get(String(row.recordId));
+      if (!order?.sold || !posted.has(order.id) || order.matchedRows?.includes(row.id)) continue;
+      const facts = summary(order);
+      if (facts.receipt == null || !facts.receiptDate || order.checkedMatches?.includes(matchKey({ ...row, part: "sale" }))) continue;
+      receipts.push({ row, order, facts });
+    }
+    return { receipts, payments: paymentConflicts(rows) };
+  }
+
   function matchingPart(order, facts, row) {
     if (matchName(row.name) !== matchName(order.name) || !row.date) return "";
     if (row.type === "manual" && row.category !== "收藏") return "";
@@ -246,7 +302,13 @@
   }
 
   function invalidItem(order, item) {
-    return order.collectionId && (!item || scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.paymentRows(item)).paidNet !== order.cost);
+    if (!order.collectionId) return false;
+    if (!item) return true;
+    const count = Number(item.quantity) || 1;
+    const cost = scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.paymentRows(item)).paidNet;
+    const units = order.collectionUnits ?? count;
+    return units > count || (order.returnedUnits || 0) > units || order.cost == null
+      || (units < count ? order.cost > cost || cost > 0 && order.cost === cost : cost !== order.cost);
   }
 
   function reconcile(snapshot, independent) {
@@ -394,9 +456,9 @@
     const payoutChanged = order.payoutDate && (!before || before.payoutDate !== order.payoutDate || before.payoutAmount !== order.payoutAmount);
     if (raw.receiptReviewed === true || !raw.receiptPending && !payoutChanged && before?.receiptReviewed) order.receiptReviewed = true;
     if (order.receiptReviewed) delete order.receiptPending;
-    if (order.collectionId && (order.collectionId !== before?.collectionId || order.cost !== before?.cost)) {
+    if (order.collectionId && (order.collectionId !== before?.collectionId || order.cost !== before?.cost || order.collectionUnits !== before?.collectionUnits || order.returnedUnits !== before?.returnedUnits)) {
       const item = snapshot.records.find(row => String(row.id) === order.collectionId);
-      if (!item || item.archived || item.status !== "已入库" || scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.paymentRows(item)).paidNet !== order.cost)
+      if (!item || item.archived || item.status !== "已入库" || invalidItem(order, item))
         throw Error("藏品资料已变化，请重新选择原藏品并核对成本");
     }
     const facts = summary(order);
@@ -543,5 +605,5 @@
   }
 
   scope.MiniBuyerBackup = { isBuyer, hasOrders, isReceipt, validPhoto, receiptAsset, read, preview, apply, totals, summary, ledgerRows, paymentRows, channels, modes,
-    logFields, taskCounts, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
+    logFields, taskCounts, collectionOwners, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
 })(globalThis);

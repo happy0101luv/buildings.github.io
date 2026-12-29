@@ -114,7 +114,7 @@
   }
   function boardView() {
     const preorders = preorderCards();
-    const sales = I.activeSales(state.records);
+    const sales = I.activeSales(state.records.filter(record => !buyerSale(record)));
     const planned = sales.filter((record) => record.sale.status === "planned").length;
     return `<section class="page inv-page"><div class="inv-intro"><p class="eyebrow">INVESTMENT BOARD</p><h2>每一笔喜欢，都有安排</h2><p>预定、待卖与收藏投入，放在一起看。</p></div>${panel("预定待办", preorderTaskCounts(preorders), "preorder", preorders.length ? preorders.slice(0, 3).map((record) => recordCard(record)).join("") : empty("预定待办已全部处理。"))}${panel("闲鱼待卖", `${planned} 待上架 · ${sales.length - planned} 已上架`, "sale", sales.length ? sales.slice(0, 3).map((record) => recordCard(record, "sale")).join("") : empty("还没有待卖藏品，可在藏品详情加入"))}${panel("投资日历", "购买与实际补款按日期记录", "calendar-board", calendarMarkup(false), "inv-calendar-preview")}</section>`;
   }
@@ -301,7 +301,7 @@
     const filter = isSale ? view().saleFilter : view().preorderFilter;
     const search = view().noteSearch.trim().toLocaleLowerCase();
     const activeSaleFilter = isSale && ["active", "planned", "listed"].includes(filter);
-    const activeSales = activeSaleFilter ? new Set(I.activeSales(state.records).map(record => record.id)) : null;
+    const activeSales = activeSaleFilter ? new Set(I.activeSales(state.records.filter(record => !buyerSale(record))).map(record => record.id)) : null;
     let records = state.records.filter(record => isSale ? record.sale : I.isPreorder(record));
     records = records.filter((record) => {
       const stage = I.stage(record);
@@ -359,6 +359,8 @@
       && !record.preorderCancellation && !buyer && record.status !== "已卖出";
     const action = (key, title, disabled = "") => `<button type="button" class="inv-primary-button" data-inv-action="${key}" data-id="${escapeHtml(record.id)}" ${disabled ? 'disabled aria-describedby="preorderBuyerIssue"' : ""}>${title}</button>`;
     const canRecordArrival = I.canCompleteArrival(record);
+    const owner = buyerSale(record);
+    const settlement = owner && MiniBuyerBackup.summary(owner);
     const saleLabel = record.status === "已卖出" ? "更正售出资料" : sale ? "管理待卖" : record.status === "预定中" ? "登记售出" : "加入闲鱼待卖";
     const actions = [
       currentStage === "payment" || I.isPreorder(record) && I.dueCents(record) > 0 ? action("payment", "登记补款") : "",
@@ -368,12 +370,13 @@
       hasNewSale ? action("buyer-correct", "更正实际入账") : "",
       canRecordArrival ? action("arrival", buyer || hasNewSale ? "确认商家到货" : "确认到货") : "",
       canPresell ? action("presell", "登记售出") : "",
-      canPresell && sale ? action("sale", "管理待卖") : "",
-      !canPresell && !buyer && !hasNewSale && !record.preorderCancellation && (!record.archived || record.status === "已卖出") ? action("sale", saleLabel) : "",
+      owner ? `<a class="inv-primary-button" href="${escapeHtml(buyerUrl("edit", owner.id))}">${settlement.posted ? "查看结算" : "查看买手订单"}</a>` : "",
+      !owner && canPresell && sale ? action("sale", "管理待卖") : "",
+      !owner && !canPresell && !buyer && !hasNewSale && !record.preorderCancellation && (!record.archived || record.status === "已卖出") ? action("sale", saleLabel) : "",
       I.merchantDeliveryOpen(record) ? action("preorder-cancel", "取消预定") : "",
       I.canRecordPreorderRefund(record) ? action("refund", I.refundCents(record) > 0 ? "继续登记退款" : "登记退款") : "",
     ].join("");
-    return `<section class="page inv-page inv-detail"><div class="inv-detail-cover">${imageMarkup(record)}</div><div class="inv-detail-title"><span class="inv-badge ${currentStage}">${escapeHtml(preorderStageLabel(record))}</span>${F.isFixture(record) ? `<span class="inv-test-tag">测试 ${escapeHtml(record.testData.code)}</span>` : ""}<h2>${escapeHtml(record.name)}</h2><p>${escapeHtml([record.category, record.series].filter(Boolean).join(" · "))}</p></div><section class="inv-panel"><h3>收藏资料</h3><dl class="inv-facts">${facts.map(([title, value]) => `<div><dt>${title}</dt><dd>${value}</dd></div>`).join("")}</dl>${record.note ? `<p class="inv-detail-note">${escapeHtml(record.note)}</p>` : ""}</section><section class="inv-panel"><h3>付款记录</h3>${record.paymentLedgerVersion !== 1 || record.legacyPaid > 0 ? `<div class="inv-payment-history"><span>历史已付 · 日期待补充</span><strong>${amount(record.paymentLedgerVersion === 1 ? I.cents(record.legacyPaid) : I.paidCents(record))}</strong></div>` : ""}${(record.payments || []).map(entry => paymentHistoryMarkup(entry, record.id)).join("")}${!record.payments?.length && !I.paidCents(record) ? empty("尚无付款记录") : ""}${record.paymentCompletedDate && !record.payments?.some((entry) => entry.type === "balance") ? `<p class="inv-footnote">历史补款日期：${formatDate(record.paymentCompletedDate)}，当次金额待补充。</p>` : ""}</section>${preorderLifecycleMarkup(record)}${sale && !hasNewSale && !buyer ? `<section class="inv-panel"><h3>闲鱼待卖</h3><dl class="inv-facts"><div><dt>当前状态</dt><dd>${labels[sale.status]}</dd></div><div><dt>计划售价 / 挂价</dt><dd>${sale.targetPrice == null ? "售价待填写" : amount(I.cents(sale.targetPrice))}</dd></div><div><dt>计划上架</dt><dd>${formatDate(sale.plannedDate)}</dd></div><div><dt>实际上架</dt><dd>${formatDate(sale.listedDate)}</dd></div>${record.status === "已卖出" ? `<div><dt>成交价</dt><dd>${amount(I.cents(record.soldPrice))}</dd></div><div><dt>售出日期</dt><dd>${formatDate(record.soldDate || sale.soldDate)}</dd></div><div><dt>售出盈亏</dt><dd>${saleProfitText(record)}</dd></div>` : ""}</dl>${sale.url ? `<p class="inv-detail-note">商品链接：${escapeHtml(sale.url)}</p>` : ""}${sale.note ? `<p class="inv-detail-note">${escapeHtml(sale.note)}</p>` : ""}</section>` : ""}<div class="inv-detail-actions"><button type="button" class="inv-outline-button" data-inv-edit="${escapeHtml(record.id)}">编辑资料</button>${actions}</div>${buyerIssue ? `<p id="preorderBuyerIssue" class="inv-footnote">${escapeHtml(buyerIssue)}</p>` : ""}</section>`;
+    return `<section class="page inv-page inv-detail"><div class="inv-detail-cover">${imageMarkup(record)}</div><div class="inv-detail-title"><span class="inv-badge ${currentStage}">${escapeHtml(preorderStageLabel(record))}</span>${F.isFixture(record) ? `<span class="inv-test-tag">测试 ${escapeHtml(record.testData.code)}</span>` : ""}<h2>${escapeHtml(record.name)}</h2>${owner ? `<a class="finance-link" href="${escapeHtml(buyerUrl("edit", owner.id))}">买手 · ${settlement.status} · ${settlement.posted ? "查看结算" : "打开订单"} ›</a>` : ""}<p>${escapeHtml([record.category, record.series].filter(Boolean).join(" · "))}</p></div><section class="inv-panel"><h3>收藏资料</h3><dl class="inv-facts">${facts.map(([title, value]) => `<div><dt>${title}</dt><dd>${value}</dd></div>`).join("")}</dl>${record.note ? `<p class="inv-detail-note">${escapeHtml(record.note)}</p>` : ""}</section><section class="inv-panel"><h3>付款记录</h3>${record.paymentLedgerVersion !== 1 || record.legacyPaid > 0 ? `<div class="inv-payment-history"><span>历史已付 · 日期待补充</span><strong>${amount(record.paymentLedgerVersion === 1 ? I.cents(record.legacyPaid) : I.paidCents(record))}</strong></div>` : ""}${(record.payments || []).map(entry => paymentHistoryMarkup(entry, record.id)).join("")}${!record.payments?.length && !I.paidCents(record) ? empty("尚无付款记录") : ""}${record.paymentCompletedDate && !record.payments?.some((entry) => entry.type === "balance") ? `<p class="inv-footnote">历史补款日期：${formatDate(record.paymentCompletedDate)}，当次金额待补充。</p>` : ""}</section>${preorderLifecycleMarkup(record)}${!owner && sale && !hasNewSale && !buyer ? `<section class="inv-panel"><h3>闲鱼待卖</h3><dl class="inv-facts"><div><dt>当前状态</dt><dd>${labels[sale.status]}</dd></div><div><dt>计划售价 / 挂价</dt><dd>${sale.targetPrice == null ? "售价待填写" : amount(I.cents(sale.targetPrice))}</dd></div><div><dt>计划上架</dt><dd>${formatDate(sale.plannedDate)}</dd></div><div><dt>实际上架</dt><dd>${formatDate(sale.listedDate)}</dd></div>${record.status === "已卖出" ? `<div><dt>成交价</dt><dd>${amount(I.cents(record.soldPrice))}</dd></div><div><dt>售出日期</dt><dd>${formatDate(record.soldDate || sale.soldDate)}</dd></div><div><dt>售出盈亏</dt><dd>${saleProfitText(record)}</dd></div>` : ""}</dl>${sale.url ? `<p class="inv-detail-note">商品链接：${escapeHtml(sale.url)}</p>` : ""}${sale.note ? `<p class="inv-detail-note">${escapeHtml(sale.note)}</p>` : ""}</section>` : ""}<div class="inv-detail-actions"><button type="button" class="inv-outline-button" data-inv-edit="${escapeHtml(record.id)}">编辑资料</button>${actions}</div>${buyerIssue ? `<p id="preorderBuyerIssue" class="inv-footnote">${escapeHtml(buyerIssue)}</p>` : ""}</section>`;
   }
   function paymentHistoryMarkup(entry, recordId) {
     const explanation = String(entry.explanation || "").trim();
@@ -422,6 +425,7 @@
     };
     const record = state.records.find(item => String(item.id) === String(id));
     if (!record) return showToast("藏品不存在，请刷新查看");
+    if (action === "sale" && buyerSale(record)) return showToast("买手已售出，请在原订单登记补收或售后");
     const name = `<p class="inv-modal-product">${escapeHtml(record.name)}</p>`;
     const operationId = crypto.randomUUID?.() || `payment-${Date.now()}`;
     const dateField = (label, field = "date") => `<label>${label}<input name="${field}" type="date" required max="${I.today()}" value="${I.today()}" /></label>`;
@@ -716,7 +720,7 @@
     content.querySelectorAll("[data-inv-load]").forEach((button) => button.addEventListener("click", () => { view()[button.dataset.invLoad === "notes" ? "noteLimit" : "scheduleLimit"] += 20; if (button.dataset.invLoad === "notes") refresh(); else refreshRecords(true); }));
     content.querySelector("[data-inv-add-sale]")?.addEventListener("click", () => {
       const records = state.records.filter((record) => !record.archived && !record.preorderCancellation && !I.latestPreorderSale(record)?.confirmedDate
-        && !I.pendingPreorderSale(record) && record.status !== "已卖出" && !["planned", "listed"].includes(record.sale?.status));
+        && !buyerSale(record) && !I.pendingPreorderSale(record) && record.status !== "已卖出" && !["planned", "listed"].includes(record.sale?.status));
       if (!records.length) return showToast("暂无可加入待卖的藏品");
       showDialog("选择待卖藏品", `<label>藏品<select name="id">${records.map((record) => `<option value="${escapeHtml(record.id)}">${escapeHtml(record.name)}</option>`).join("")}</select></label>`, async (data) => { closeDialog(); openAction(data.get("id"), "sale"); return false; });
     });

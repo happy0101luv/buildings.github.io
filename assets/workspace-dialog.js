@@ -1,7 +1,7 @@
 (() => {
   let activeDialog;
 
-  function open({ title, detail, message, confirmText, cancelText = "取消", danger = false, inputLabel }) {
+  function open({ title, detail, message, confirmText, cancelText = "取消", danger = false, inputLabel, alternateText }) {
     if (activeDialog) return Promise.resolve(null);
 
     const dialog = document.createElement("dialog");
@@ -44,6 +44,15 @@
     dialog.querySelector("[data-workspace-confirm]").textContent = confirmText;
     (inputLabel ? input : cancelButton).autofocus = true;
 
+    if (alternateText) {
+      const alternate = document.createElement("button");
+      alternate.type = "button";
+      alternate.textContent = alternateText;
+      alternate.dataset.workspaceAlternate = "";
+      alternate.addEventListener("click", () => dialog.close("alternate"));
+      dialog.querySelector("footer").prepend(alternate);
+      dialog.querySelector("footer").style.flexDirection = "column";
+    }
     cancelButton.addEventListener("click", () => dialog.close());
     dialog.querySelector("form").addEventListener("submit", (event) => {
       event.preventDefault();
@@ -53,7 +62,7 @@
       dialog.addEventListener("close", () => {
         activeDialog = undefined;
         dialog.remove();
-        resolve(dialog.returnValue === "confirmed" ? (inputLabel ? input.value : true) : null);
+        resolve(dialog.returnValue === "alternate" ? "alternate" : dialog.returnValue === "confirmed" ? (inputLabel ? input.value : true) : null);
       }, { once: true });
       document.body.append(dialog);
       dialog.showModal();
@@ -64,5 +73,6 @@
   window.WorkspaceDialog = {
     confirm: async (options) => (await open(options)) === true,
     prompt: open,
+    choose: open,
   };
 })();

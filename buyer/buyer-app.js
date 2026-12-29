@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.0';
-import * as legacyRecords from './records.js?v=1.4.0';
+} from './records.js?v=1.4.4';
+import * as legacyRecords from './records.js?v=1.4.4';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.0') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.4') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -570,7 +570,7 @@ async function resumeOrderDraft() {
     if (editor.open) return;
     openEditor(found, 'productSection');
     editing.id = draft.id;
-    if (draft.fields.originItem != null) void showSources({ ...editing, collectionId: draft.fields.originItem }, editorGeneration);
+    if (draft.fields.originItem != null) void showSources({ ...editing, collectionId: draft.fields.originItem, collectionUnits: draft.fields.collectionUnits, returnedUnits: draft.fields.returnedUnits }, editorGeneration);
     if (draft.photoKey) editor.dataset.photoDraftKey = draft.photoKey;
     activeStage = draft.activeStage;
     dealAccessible = draft.dealAccessible;
@@ -638,6 +638,17 @@ function draftRecord(validate = false) {
   if (!value.sold) value.afterSale = false;
   delete value.adjustments;
   value.collectionId = byId('originItem').value || undefined;
+  const source = sourceChoices.find(row => row.id === value.collectionId);
+  if (source && value.sold) {
+    const units = Number(field('collectionUnits').value || source.quantity);
+    const returned = Number(field('returnedUnits').value || 0);
+    if (validate && (!Number.isInteger(units) || units < 1 || units > source.quantity)) failField('collectionUnits', '请核对本单成交件数。');
+    if (validate && units < source.quantity && (value.cost == null || value.cost > source.cost || source.cost > 0 && value.cost === source.cost))
+      failField('cost', '只卖出部分藏品，请填写这部分的实际购入成本。');
+    if (validate && (!Number.isInteger(returned) || returned < 0 || returned > units)) failField('returnedUnits', '收回件数不能超过本单成交件数。');
+    value.collectionUnits = source.quantity > 1 ? units : undefined;
+    value.returnedUnits = returned || undefined;
+  }
   const draft = normalizeRecord(value);
   if (!draft.sellerPostage) delete draft.sellerPostageDate;
   const verified = amountFromInput(field('verifiedPayout').value);
@@ -1066,7 +1077,18 @@ function openOrderDetail(record, section) {
 }
 
 let sourceChoices = [];
+function showSourceUnits(id, order = {}) {
+  const item = sourceChoices.find(row => row.id === id);
+  byId('collectionUnitsField').hidden = !(item?.quantity > 1);
+  byId('returnedUnitsField').hidden = !item;
+  field('collectionUnits').value = order.collectionUnits || item?.quantity || '';
+  field('returnedUnits').value = order.returnedUnits || '';
+  byId('sourceHint').textContent = item?.quantity > 1
+    ? '原藏品共 ' + item.quantity + ' 件。部分成交时请改填对应件数和这部分的购入成本。仅退款不恢复库存。'
+    : '沿用原付款，避免重复购入。退货时先登记售后退款，收到实物后再填写收回件数。';
+}
 function applySource(id) {
+  showSourceUnits(id);
   const item = sourceChoices.find(row => row.id === id);
   if (!item) return;
   for (const [key, value] of Object.entries({ name: item.name, purchaseDate: item.date, cost: (item.cost / 100).toFixed(2), store: item.store })) {
@@ -1088,6 +1110,7 @@ async function showSources(order, generation, requested = '') {
     const items = await records.collectionSources(order.id);
     if (generation !== editorGeneration) return;
     sourceChoices = items;
+    showSourceUnits(chosen, order);
     select.replaceChildren(new Option('独立购入', ''));
     for (const item of items) select.add(new Option(item.name + ' · ' + formatMoney(item.cost) + ' · ' + (item.date || '日期待补'), item.id));
     if (chosen && !items.some(item => item.id === chosen)) {

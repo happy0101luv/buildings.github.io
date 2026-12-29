@@ -32,7 +32,7 @@
     status: ["状态", "成交价", "售出日期", "待卖状态", "挂价", "计划上架日期", "实际上架日期", "商品链接", "售卖备注"],
   };
   const lifeLogFields = {
-    name: "名称", category: "分类", amount: "支出金额", date: "支出日期", note: "备注", imageUrl: "图片", collectionPaymentRef: "关联收藏付款",
+    name: "名称", category: "分类", amount: "支出金额", date: "支出日期", note: "备注", imageUrl: "图片", collectionPaymentRef: "关联收藏付款", separatePayments: "已确认独立付款",
   };
   const lifeDetailFields = Object.keys(lifeLogFields);
   const lifeFieldValue = (record, field) => globalScope.MiniOperation.life(record)[lifeLogFields[field]];
@@ -274,7 +274,7 @@
         const secondaryTime = recordFieldTime(secondary, field);
         const fromSecondary = editTime(secondaryTime) > editTime(primaryTime);
         const source = fromSecondary ? secondary : primary;
-        if (field === "collectionPaymentRef" && !Object.hasOwn(source, field)) continue;
+        if ((field === "collectionPaymentRef" || field === "separatePayments") && !Object.hasOwn(source, field)) continue;
         if (type === "collection" && Object.hasOwn(collectionPlanTypes, field)) {
           copyCollectionPlan(merged, field, source);
         } else {

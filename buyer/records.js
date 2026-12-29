@@ -241,6 +241,9 @@ export function normalizeRecord(value) {
     record[key] = Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 9999999999 ? value[key] : null;
   }
   if (value.collectionId) record.collectionId = String(value.collectionId);
+  if (record.collectionId && record.sold) {
+    for (const key of ['collectionUnits', 'returnedUnits']) if (value[key] != null) record[key] = value[key];
+  }
   if (value.receiptReviewed) record.receiptReviewed = true;
   if (value.receiptPending) record.receiptPending = true;
   if (record.channel === 'both' && record.wechatState !== 'received') {

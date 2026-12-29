@@ -11,10 +11,10 @@
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
   <link rel="stylesheet" href="./styles.css?v=1.4.0">
   <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.3.39">
-  <link rel="modulepreload" href="./records.js?v=1.4.0">
-  <link rel="modulepreload" href="./app.js?v=1.4.3">
-  <script defer src="../assets/workspace-dialog.js?v=1.3.39"></script>
-  <script defer src="./start.js?v=1.4.3"></script>
+  <link rel="modulepreload" href="./records.js?v=1.4.4">
+  <link rel="modulepreload" href="./app.js?v=1.4.4">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.4"></script>
+  <script defer src="./start.js?v=1.4.4"></script>
 </head>
 <body>
   <header class="site-header">
@@ -113,6 +113,8 @@
           <div class="stage-content" id="productStage">
           <div class="source-choice" id="collectionChoice" hidden>
             <label>关联已有藏品<select id="originItem"><option value="">独立购入</option></select></label>
+            <label id="collectionUnitsField" hidden>本单成交件数<input name="collectionUnits" type="number" min="1" step="1" inputmode="numeric"></label>
+            <label id="returnedUnitsField" hidden>退款后已实际收回件数<input name="returnedUnits" type="number" min="0" step="1" inputmode="numeric" placeholder="未收回填 0"></label>
             <small id="sourceHint">关联后沿用原藏品的付款日期和成本，不再记一次购入。</small>
           </div>
           <label class="field">商品名 <span class="required">*</span><input name="name" maxlength="90" placeholder="如 模型 A" required></label>
