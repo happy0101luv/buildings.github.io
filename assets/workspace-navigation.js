@@ -130,6 +130,19 @@
     location.replace(target);
   }
 
+  async function prepareWorkspaceRelease(version) {
+    if (local || !versionPattern.test(version) || !navigator.serviceWorker || !window.caches) return;
+    const registration = await workspaceRegistration;
+    if (!registration) throw new Error("暂时无法准备新版工作台，请重试");
+    await registration.update();
+    const cacheName = `shoufang-workspace:${root.pathname}:${version}:${root.pathname}`;
+    const deadline = Date.now() + 20000;
+    while (!await caches.match(new URL("index.html", root), { cacheName })) {
+      if (Date.now() >= deadline) throw new Error("新版首页和买手尚未准备好，请稍后重试");
+      await new Promise(resolve => setTimeout(resolve, 250));
+    }
+  }
+
   function showReleaseNotice() {
     const next = activeRelease();
     let notice = document.getElementById("workspaceReleaseNotice");
@@ -166,13 +179,14 @@
       window.parent.WanwuWorkspaceShell?.follow(window, link, click);
     }));
   }
-  window.WanwuWorkspace = { view, setView, url, watch, local, pane, release, installedRelease, compareVersions, verifyRelease, switchToRelease, followLink };
+  let workspaceRegistration;
+  window.WanwuWorkspace = { view, setView, url, watch, local, pane, release, installedRelease, compareVersions, verifyRelease, switchToRelease, prepareWorkspaceRelease };
   if (!pane && navigator.serviceWorker && (!local || release)
     && (!location.pathname.includes('/mini%20program/') || new URLSearchParams(location.search).get('workspace') === '1')) {
     const worker = new URL(local ? '/workspace-offline.js' : 'workspace-offline.js', site);
     if (local) worker.searchParams.set('release', release);
     const scope = local ? '/' : root.pathname;
-    navigator.serviceWorker.getRegistration(new URL(scope, location.origin).href).then(registration => {
+    workspaceRegistration = navigator.serviceWorker.getRegistration(new URL(scope, location.origin).href).then(registration => {
       const active = registration?.active || registration?.waiting || registration?.installing;
       const installed = active && new URL(active.scriptURL).searchParams.get('release');
       if (local && versionPattern.test(installed) && compareVersions(installed, release) > 0) return;

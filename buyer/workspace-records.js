@@ -3,21 +3,24 @@ import '../mini%20program/collection-ledger.js?v=1.3.41';
 import '../mini%20program/data-utils.js?v=1.3.18';
 import '../mini%20program/workspace-business.js?v=1';
 import '../mini%20program/buyer-backup.js?v=1.3.41';
-import '../mini%20program/operation-store.js?v=1.3.41';
+import '../mini%20program/operation-store.js?v=1.3.44';
 import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.3.41';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
 const store = new globalThis.MiniOperation.Store();
+export const listReadTimeout = 3000;
 const changed = new EventTarget();
 const thumbnails = new Map();
 let opening;
+let firstOrders;
 let cached;
 let generation = 0;
 
 function invalidate(notify = true) {
   generation++;
   cached = undefined;
+  firstOrders = undefined;
   if (notify) changed.dispatchEvent(new Event('change'));
 }
 
@@ -26,7 +29,11 @@ addEventListener('pageshow', event => { if (event.persisted) invalidate(); });
 export const observeOrders = listener => changed.addEventListener('change', listener);
 
 function ready() {
-  opening ??= store.open(business.loadLegacy).catch(error => {
+  const version = generation;
+  opening ??= store.open(business.loadLegacy, { adoptSnapshot: false, timeout: listReadTimeout }).then(({ snapshot, revision }) => {
+    if (version === generation) firstOrders = { orders: snapshot.buyerOrders ?? [], revision };
+  }).catch(error => {
+    store.db?.close();
     opening = undefined;
     throw error;
   });
@@ -57,17 +64,21 @@ export function accounting(order) {
 export const statusOf = order => accounting(order).stage;
 
 async function orderIndex(signal) {
-  signal?.throwIfAborted();
+  if (signal?.aborted) throw signal.reason || new DOMException('读取已取消', 'AbortError');
   const version = generation;
-  const request = cached ??= readCurrent().then(({ snapshot, revision }) => indexOrderCards(snapshot.buyerOrders ?? [], revision, accounting));
-  try {
-    const index = await request;
-    signal?.throwIfAborted();
-    return version === generation ? index : orderIndex(signal);
-  } catch (error) {
-    if (cached === request && !signal?.aborted) cached = undefined;
+  const request = cached ??= ready().then(async () => {
+    const initial = firstOrders;
+    firstOrders = undefined;
+    if (initial) return indexOrderCards(initial.orders, initial.revision, accounting);
+    const { snapshot, revision } = await store.getState('current', { timeout: listReadTimeout });
+    return indexOrderCards(snapshot.buyerOrders ?? [], revision, accounting);
+  });
+  const index = await request.catch(error => {
+    if (cached === request) cached = undefined;
     throw error;
-  }
+  });
+  if (signal?.aborted) throw signal.reason || new DOMException('读取已取消', 'AbortError');
+  return version === generation ? index : orderIndex(signal);
 }
 
 export async function getDashboard({ limit = 30, signal, ...filter } = {}) {

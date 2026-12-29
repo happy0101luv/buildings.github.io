@@ -31,13 +31,13 @@ if (!sharedBuyer && !legacyBuyer) {
   await new Promise(() => {});
 }
 const inWorkspace = sharedBuyer || backupHandoff;
-if (sharedBuyer) await import(new URL('../assets/workspace-navigation.js?v=7', location.href).href);
+if (sharedBuyer) await import(new URL('../assets/workspace-navigation.js?v=8', location.href).href);
 const workspace = window.WanwuWorkspace;
 if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:\?|$)/.test(location.hash))) {
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.3.41') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.3.44') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -58,7 +58,6 @@ const pageSize = 30;
 let pageLimit = pageSize;
 let readController;
 let readTimer;
-let listRetry;
 let detailGeneration = 0;
 let openedDetail;
 let detailPhotoUrls = [];
@@ -263,14 +262,14 @@ function renderStorageNotice() {
   let text = '';
   if (dataState === 'blocked') text = '正在等待其他买手页面释放本机存储，释放后会自动继续。';
   else if (dataState === 'newer') text = '本机存储已升级，请刷新页面。';
-  else if (readError) text = readError;
+  else if (readError) text = fromCache ? `已显示上次保存的交易。${readError}` : readError;
   else if (migrationError) text = `旧资料整理暂缓。${migrationError}`;
   else if (fromCache) text = '已显示上次保存的交易，正在更新。';
   else if (dashboard && !dashboard.overview.complete) text = `正在整理旧记录，已整理 ${dashboard.overview.total} 件。`;
   else if (slowRead) text = '本机记录仍在读取，可先新增商品或打开数据与备份。';
   byId('storageNotice').hidden = !text;
   byId('storageNoticeText').textContent = text;
-  byId('retryRecords').hidden = !(readError || migrationError || slowRead || ['blocked', 'newer'].includes(dataState));
+  byId('retryRecords').hidden = !(readError || migrationError || ['blocked', 'newer'].includes(dataState));
 }
 
 function renderEstimatedTotal(amountId, countId, amount, count) {
@@ -301,11 +300,13 @@ function renderList() {
   byId('listCount').textContent = view ? `${view.overview.complete ? '' : '已整理 '}${view.total} 件商品` : '';
   let markup;
   if (visible.length) markup = visible.map(renderCard).join('');
-  else if (readError || migrationError && !waitingForList) markup = '';
-  else if (waitingForList || view && !view.overview.complete || !view) {
+  else if (readError || migrationError && !waitingForList) {
+    markup = '<div class="empty-state"><h3>暂时无法确认本机订单</h3></div>';
+  } else if (waitingForList) {
     markup = '<p class="loading">正在读取本机记录…</p>';
-  }
-  else if (view?.overview.total === 0 && criteria.home) {
+  } else if (view && !view.overview.complete) {
+    markup = '<p class="loading">正在整理旧记录…</p>';
+  } else if (view?.overview.total === 0 && criteria.home) {
     markup = legacyBuyer ? '<div class="empty-state"><h3>旧版买手没有交易记录</h3></div>'
       : '<div class="empty-state"><span class="empty-mark" aria-hidden="true"></span><h3>还没有交易记录</h3><p>先记下商品和购入费用，成交后再补买家与发货信息。</p><button class="text-button" type="button" data-new>新增第一件商品</button></div>';
   } else {
@@ -415,20 +416,27 @@ async function renderProfitBoard() {
   }
 }
 
-async function refreshRecords(quiet = false) {
+async function refreshRecords() {
   clearTimeout(readTimer);
-  clearTimeout(listRetry);
   readController?.abort();
   const controller = new AbortController();
   readController = controller;
   const criteria = listCriteria();
   waitingForList = true;
   slowRead = false;
-  if (!quiet) readError = '';
+  readError = '';
   renderList();
   const slowTimer = setTimeout(() => { if (controller === readController) { slowRead = true; renderStorageNotice(); } }, 550);
+  let deadline;
   try {
-    const stored = await getDashboard({ ...criteria, limit: pageLimit, signal: controller.signal });
+    const loading = getDashboard({ ...criteria, limit: pageLimit, signal: controller.signal });
+    const waitLimit = new Promise((_, reject) => {
+      deadline = setTimeout(() => {
+        reject(new Error('本机记录读取超时，请重试。'));
+        controller.abort();
+      }, records.listReadTimeout ?? 5000);
+    });
+    const stored = await Promise.race([loading, waitLimit]);
     if (controller !== readController) return;
     dashboard = stored;
     if (sharedBuyer) dataState = 'ready';
@@ -438,13 +446,11 @@ async function refreshRecords(quiet = false) {
     if (criteria.home) writeDashboardCache(stored);
   } catch (error) {
     if (controller === readController && error.name !== 'AbortError') {
-      readError = `读取本机记录暂缓。${error.message}`;
-      if (error.code === 'STORAGE_WAIT' && dataState === 'ready') {
-        listRetry = setTimeout(() => { void refreshRecords(true); }, 2000);
-      }
+      readError = error.message || '本机记录读取失败，请重试。';
     }
   } finally {
     clearTimeout(slowTimer);
+    clearTimeout(deadline);
     if (controller === readController) {
       waitingForList = false;
       slowRead = false;
@@ -459,8 +465,8 @@ function filterRecords() {
   readController?.abort();
   readController = undefined;
   clearTimeout(readTimer);
-  clearTimeout(listRetry);
   waitingForList = true;
+  readError = '';
   renderList();
   readTimer = setTimeout(() => { void refreshRecords(); }, 90);
 }
@@ -2117,6 +2123,8 @@ if (legacyBuyer) observeStorage((next) => {
     startStorageMigration();
   }
 });
+newButton.disabled = false;
+byId('toggleOrderSelection').disabled = false;
 renderList();
 if (backupHandoff) openLocalBackup();
 void refreshRecords();

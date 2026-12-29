@@ -12,8 +12,9 @@
   <link rel="stylesheet" href="./styles.css?v=1.3.41">
   <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.3.39">
   <link rel="modulepreload" href="./records.js?v=1.3.41">
+  <link rel="modulepreload" href="./app.js?v=1.3.44">
   <script defer src="../assets/workspace-dialog.js?v=1.3.39"></script>
-  <script type="module" src="./app.js?v=1.3.43"></script>
+  <script defer src="./start.js?v=1.3.44"></script>
 </head>
 <body>
   <header class="site-header">
@@ -36,9 +37,9 @@
         <span id="estimatedOrderCount" class="profit-description"></span>
       </div>
       <div class="overview-actions" aria-label="当前待办">
-        <button data-filter="ship" type="button"><span>待发货</span><strong id="shipCount">0</strong></button>
-        <button data-filter="confirm" type="button"><span>待确认</span><strong id="confirmCount">0</strong></button>
-        <button data-filter="payout" type="button"><span>待到账</span><strong id="payoutCount">0</strong></button>
+        <button data-filter="ship" type="button"><span>待发货</span><strong id="shipCount">—</strong></button>
+        <button data-filter="confirm" type="button"><span>待确认</span><strong id="confirmCount">—</strong></button>
+        <button data-filter="payout" type="button"><span>待到账</span><strong id="payoutCount">—</strong></button>
       </div>
     </section>
 
@@ -46,8 +47,8 @@
       <div class="list-heading">
         <div><h2 id="listTitle">交易记录</h2><p id="listCount" aria-live="polite"></p></div>
         <div class="list-heading-actions">
-          <button class="button button-light" type="button" id="toggleOrderSelection" aria-pressed="false" aria-controls="orderSelectionBar">多选订单</button>
-          <button class="button button-primary" type="button" id="newRecord"><span aria-hidden="true">＋</span> 新增商品</button>
+          <button class="button button-light" type="button" id="toggleOrderSelection" aria-pressed="false" aria-controls="orderSelectionBar" disabled>多选订单</button>
+          <button class="button button-primary" type="button" id="newRecord" disabled><span aria-hidden="true">＋</span> 新增商品</button>
         </div>
       </div>
       <div class="list-controls">
@@ -55,7 +56,7 @@
         <label class="channel-field"><span class="visually-hidden">筛选渠道</span><select id="channelFilter"><option value="">全部渠道</option><option value="xianyu">闲鱼</option><option value="wechat">微信</option><option value="both">闲鱼＋微信</option></select></label>
       </div>
       <nav class="filters" id="filters" aria-label="交易状态筛选">
-        <button data-filter="all" type="button">全部</button><button data-filter="unsold" type="button">待卖出</button><button data-filter="ship" type="button">待发货</button><button data-filter="confirm" type="button">待确认</button><button data-filter="payout" type="button">待到账</button><button data-filter="review" type="button">待核对</button><button data-filter="settled" type="button">已结算</button><button data-filter="cancelled" type="button">已取消</button><button data-filter="archived" type="button">已归档</button>
+        <button data-filter="all" type="button" aria-pressed="true">全部</button><button data-filter="unsold" type="button">待卖出</button><button data-filter="ship" type="button">待发货</button><button data-filter="confirm" type="button">待确认</button><button data-filter="payout" type="button">待到账</button><button data-filter="review" type="button">待核对</button><button data-filter="settled" type="button">已结算</button><button data-filter="cancelled" type="button">已取消</button><button data-filter="archived" type="button">已归档</button>
       </nav>
       <div class="storage-notice" id="storageNotice" hidden><span id="storageNoticeText" role="status"></span><button class="text-button" id="retryRecords" type="button" hidden>重试读取</button></div>
       <div class="order-selection-bar" id="orderSelectionBar" hidden>
@@ -66,7 +67,12 @@
           <button class="button button-primary" type="button" id="openProfitBoard">生成收益看板</button>
         </div>
       </div>
-      <div id="recordList" class="record-list" aria-busy="true"><p class="loading">正在读取本机记录…</p></div>
+      <div id="recordList" class="record-list" aria-busy="true">
+        <div class="empty-state" id="buyerStartup">
+          <p role="status">买手页面尚未就绪</p>
+          <a class="button button-light" id="retryBuyerStartup" href="?wanwu-version-check=1">重新加载买手</a>
+        </div>
+      </div>
       <div class="record-pagination" id="recordPagination" hidden><button class="button button-light" id="loadMoreRecords" type="button">加载更多</button></div>
     </section>
   </main>

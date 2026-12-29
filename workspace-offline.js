@@ -3,13 +3,13 @@ const local = self.location.hostname === '127.0.0.1' && self.location.port === '
 const base = new URL(local ? `/workspace/releases/${requestedRelease}/` : './', self.location.href);
 const scope = new URL(local ? '/workspace/' : self.registration.scope, self.location.href);
 const prefix = `shoufang-workspace:${scope.pathname}:`;
-const build = '1.3.43';
+const build = '1.3.44';
 const cacheName = `${prefix}${build}:${base.pathname}`;
 const entries = ['index.html', 'buyer/index.html', 'view/index.html', 'mini%20program/index.html', 'mini%20program/workspace.html'];
 
 async function warmWorkspace() {
   const documents = new Map();
-  const dependencies = new Set(['manifest.json', 'buyer/records.js?v=1.3.41', 'buyer/workspace-records.js?v=1.3.41',
+  const dependencies = new Set(['manifest.json', 'buyer/records.js?v=1.3.41', 'buyer/workspace-records.js?v=1.3.44',
     'assets/brand/shoufang-180.png', 'assets/brand/shoufang-192.png', 'assets/brand/shoufang-512.png',
     'assets/brand/wanwu-entry.webp', 'assets/brand/wanwu_mark.png', 'assets/brand/wanwu_full_logo_light.png'].map(path => new URL(path, base).href));
   for (const name of entries) {
@@ -21,7 +21,8 @@ async function warmWorkspace() {
     const html = await response.clone().text();
     if (name === 'index.html' && !html.includes(`name="workspace-version" content="${build}"`)
       || (name.startsWith('mini') || name.startsWith('view/')) && !html.includes(`name="wanwu-app-version" content="${build}"`)
-      || name.startsWith('buyer') && !html.includes(`./app.js?v=${build}"`)) throw Error('Workspace release is incomplete');
+      || name.startsWith('buyer') && (!html.includes(`./app.js?v=${build}"`)
+        || !html.includes(`./start.js?v=${build}"`))) throw Error('Workspace release is incomplete');
     documents.set(url.href, response);
     for (const match of html.matchAll(/<(?:script|link)\b[^>]*\s(?:src|href)="([^"]+)"[^>]*>/gi)) {
       const asset = new URL(match[1], url);

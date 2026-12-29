@@ -323,10 +323,18 @@
       this.restoreEpoch = current.restoreEpoch || 0;
       this.backups = current.backups || [];
     }
-    async open(loadLegacy) {
+    async open(loadLegacy, { adoptSnapshot = true, timeout = 0 } = {}) {
       this.db = await new Promise((resolve, reject) => {
         const request = indexedDB.open(this.name, 2);
+        let abandoned = false;
+        const fail = message => {
+          abandoned = true;
+          clearTimeout(timer);
+          reject(Error(message));
+        };
+        const timer = timeout && setTimeout(() => fail('本机记录读取超时，请重试。'), timeout);
         request.onupgradeneeded = () => {
+          if (abandoned) { request.transaction.abort(); return; }
           const db = request.result;
           if (!db.objectStoreNames.contains('state')) db.createObjectStore('state', { keyPath: 'id' });
           const events = db.objectStoreNames.contains('events') ? request.transaction.objectStore('events') : db.createObjectStore('events', { keyPath: 'id' });
@@ -336,33 +344,51 @@
           if (!db.objectStoreNames.contains('assets')) db.createObjectStore('assets', { keyPath: 'id' });
           const cursor = events.openCursor(); cursor.onsuccess = () => { if (!cursor.result) return; const row = cursor.result.value; if (!Number.isSafeInteger(row.sequence)) cursor.result.update({ ...row, sequence: 0 }); cursor.result.continue(); };
         };
-        request.onsuccess = () => { request.result.onversionchange = () => request.result.close(); resolve(request.result); };
-        request.onerror = () => reject(Error('无法打开本机操作日志存储，请允许浏览器保存站点数据'));
-        request.onblocked = () => reject(Error('日志存储正在升级，请关闭其他页面后重试'));
-      });
-      const found = await this.getState();
-      if (found) {
-        this.adopt(found);
-        return { snapshot: clone(this.snapshot), migrated: false };
-      }
-      const { snapshot, original } = loadLegacy();
-      const history = await prepare(legacy(original));
-      let migrated = false;
-      await new Promise((resolve, reject) => {
-        const tx = this.db.transaction(['state', 'events', 'assets'], 'readwrite');
-        const request = tx.objectStore('state').get('current');
         request.onsuccess = () => {
-          if (request.result) { this.adopt(request.result); return; }
-          this.snapshot = clone(snapshot); this.revision = 1;
-          migrated = true;
-          tx.objectStore('state').add({ id: 'current', revision: 1, snapshot: this.snapshot });
-          history.events.forEach(event => tx.objectStore('events').put({ ...event, sequence: 0 })); history.assets.forEach(asset => tx.objectStore('assets').put(asset));
+          clearTimeout(timer);
+          if (abandoned) { request.result.close(); return; }
+          request.result.onversionchange = () => request.result.close();
+          resolve(request.result);
         };
-        tx.oncomplete = resolve; tx.onabort = () => reject(Error('原有数据迁移失败，原存储仍保留，请重试'));
+        request.onerror = () => fail('无法打开本机操作日志存储，请允许浏览器保存站点数据');
+        request.onblocked = () => fail('日志存储正在升级，请关闭其他页面后重试');
       });
-      return { snapshot: clone(this.snapshot), migrated };
+      let current = await this.getState('current', { timeout });
+      let migrated = false;
+      if (!current) {
+        const { snapshot, original } = loadLegacy();
+        const history = await prepare(legacy(original));
+        await new Promise((resolve, reject) => {
+          const tx = this.db.transaction(['state', 'events', 'assets'], 'readwrite');
+          const request = tx.objectStore('state').get('current');
+          request.onsuccess = () => {
+            current = request.result;
+            if (current) return;
+            current = { id: 'current', revision: 1, snapshot };
+            migrated = true;
+            tx.objectStore('state').add(current);
+            history.events.forEach(event => tx.objectStore('events').put({ ...event, sequence: 0 }));
+            history.assets.forEach(asset => tx.objectStore('assets').put(asset));
+          };
+          tx.oncomplete = resolve;
+          tx.onabort = () => reject(Error('原有数据迁移失败，原存储仍保留，请重试'));
+        });
+      }
+      if (adoptSnapshot) this.adopt(current);
+      return { snapshot: current.snapshot, revision: current.revision, migrated };
     }
-    getState(id = 'current') { return new Promise((resolve, reject) => { const request = this.db.transaction('state').objectStore('state').get(id); request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error); }); }
+    getState(id = 'current', { timeout = 0 } = {}) {
+      return new Promise((resolve, reject) => {
+        const transaction = this.db.transaction('state');
+        const request = transaction.objectStore('state').get(id);
+        const timer = timeout && setTimeout(() => {
+          reject(Error('本机记录读取超时，请重试。'));
+          try { transaction.abort(); } catch {}
+        }, timeout);
+        request.onsuccess = () => { clearTimeout(timer); resolve(request.result); };
+        request.onerror = () => { clearTimeout(timer); reject(request.error); };
+      });
+    }
     readBackupHistory() {
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction('state');

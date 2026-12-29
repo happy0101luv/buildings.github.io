@@ -1620,6 +1620,19 @@ function profileSavingsCard() {
   </div>`;
 }
 
+function profileVersionMarkup() {
+  return `<div class="account-card app-version-card" id="appVersionCard">
+      <div><h3>${unifiedRelease ? "收放有度" : "当前版本"} ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
+      <button class="app-version-button" id="refreshAppVersion" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>检查更新</span></button>
+    </div>
+    <section class="app-update-progress" id="appUpdateProgress" aria-labelledby="appUpdateTitle" hidden>
+      <div class="app-update-heading"><h3 id="appUpdateTitle"></h3><strong id="appUpdatePercent"></strong></div>
+      <progress aria-label="版本更新进度"></progress>
+      <p id="appUpdateStatus" role="status"></p>
+      <details id="appUpdateDetails"${profileVersion.detailsOpen ? " open" : ""}><summary>查看更新明细</summary><ol></ol></details>
+    </section>`;
+}
+
 function profileView() {
   const activeRecords = state.records.filter(record => !record.archived);
   const count = activeRecords.reduce((sum, record) => sum + quantity(record), 0);
@@ -1632,16 +1645,7 @@ function profileView() {
   const wishCount = Array.isArray(wishes) ? new Set(wishes).size : 0;
   return `<section class="page">
     <div class="profile-head"><div class="avatar">${state.profileAvatar ? `<img src="${escapeHtml(state.profileAvatar)}" alt="当前头像" />` : `<span id="profileInitial">${escapeHtml(username.slice(0, 1))}</span>`}</div><div class="profile-name"><h2><span id="profileUsername">${escapeHtml(username)}</span> <span class="login-badge">已登录</span></h2><p>收藏与储蓄数据已保存在当前设备</p></div><button class="avatar-action" id="changeAvatar" type="button">更换头像 ›</button><input id="profileAvatarFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /></div>
-    <div class="account-card app-version-card" id="appVersionCard">
-      <div><h3>${unifiedRelease ? "收放有度" : "当前版本"} ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
-      <button class="app-version-button" id="refreshAppVersion" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>检查更新</span></button>
-    </div>
-    <section class="app-update-progress" id="appUpdateProgress" aria-labelledby="appUpdateTitle" hidden>
-      <div class="app-update-heading"><h3 id="appUpdateTitle"></h3><strong id="appUpdatePercent"></strong></div>
-      <progress aria-label="版本更新进度"></progress>
-      <p id="appUpdateStatus" role="status"></p>
-      <details id="appUpdateDetails"${profileVersion.detailsOpen ? " open" : ""}><summary>查看更新明细</summary><ol></ol></details>
-    </section>
+    ${profileVersionMarkup()}
     ${profileSavingsCard()}
     <p class="profile-section-title">收藏画像</p>
     <div class="collection-portrait"><p class="eyebrow">MY COLLECTION</p><h3>${escapeHtml(count ? `${favorite}收藏者` : "等待第一件收藏")}</h3><p>${count ? `最常收藏 ${favorite}` : "从第一件藏品开始生成收藏画像"}</p><div class="portrait-stats"><div><strong>${count}</strong><span>件收藏</span></div><div><strong>${yearCount}</strong><span>今年新增</span></div><div><strong>${preorders}</strong><span>仍在预定</span></div></div><div class="portrait-actions"><div class="portrait-link" data-go="collection" role="button" tabindex="0">打开收藏库 <b>›</b></div><button type="button" data-go="collection-wall">生成收藏墙</button></div></div>
@@ -3533,7 +3537,7 @@ function prepareProfileUpdate(serviceWorker, version) {
     };
     const requestUpdate = () => {
       if (!serviceWorker.controller) return;
-      if (workspace?.pane && new URL(serviceWorker.controller.scriptURL).pathname !== new URL("./offline-worker.js", location.href).pathname) return;
+      if (new URL(serviceWorker.controller.scriptURL).pathname !== new URL("./offline-worker.js", location.href).pathname) return;
       channel?.port1.close();
       channel = new MessageChannel();
       channel.port1.onmessage = event => {
@@ -3613,6 +3617,9 @@ async function updateFromProfile() {
     profileVersion.message = sameVersion ? "正在检查本机离线资源…" : `正在获取 v${version}…`;
     renderProfileVersionStatus();
     if (serviceWorker?.controller) {
+      if (new URL(serviceWorker.controller.scriptURL).pathname !== new URL("./offline-worker.js", location.href).pathname) {
+        await serviceWorker.register("./offline-worker.js", { updateViaCache: "none" });
+      }
       const prepared = await prepareProfileUpdate(serviceWorker, version);
       if (prepared !== version) throw new Error("新版资料暂未准备好");
       if (sameVersion) {
@@ -3621,6 +3628,7 @@ async function updateFromProfile() {
         return;
       }
       if (state.route === "profile" && !operationSaving) {
+        if (inWorkspace && !workspace?.pane) await workspace?.prepareWorkspaceRelease(prepared);
         profileVersion.progress.stage = "restarting";
         renderAppUpdateProgress();
         try { sessionStorage.setItem(APP_UPDATE_TARGET_KEY, prepared); } catch {}
@@ -3629,6 +3637,7 @@ async function updateFromProfile() {
       }
       else profileVersion.message = `新版 v${prepared} 已准备好，需要重启`;
     } else if (!operationSaving) {
+      if (inWorkspace && !workspace?.pane) await workspace?.prepareWorkspaceRelease(version);
       profileVersion.progress.stage = "restarting";
       renderAppUpdateProgress();
       try { sessionStorage.setItem(APP_UPDATE_TARGET_KEY, version); } catch {}
@@ -3647,12 +3656,16 @@ async function updateFromProfile() {
   }
 }
 
-function bindProfileEvents() {
+function bindProfileVersion() {
   content.querySelector("#refreshAppVersion").addEventListener("click", updateFromProfile);
   content.querySelector("#appUpdateDetails").addEventListener("toggle", event => {
     if (event.target.isConnected) profileVersion.detailsOpen = event.target.open;
   });
   renderProfileVersionStatus();
+}
+
+function bindProfileEvents() {
+  bindProfileVersion();
   if (!profileVersion.applying && (profileVersion.checkedAt == null || Date.now() - profileVersion.checkedAt > 30000)) checkProfileVersion();
   const avatarFile = content.querySelector("#profileAvatarFile");
   const avatarButton = content.querySelector("#changeAvatar");
@@ -4092,11 +4105,6 @@ headerBack.addEventListener("click", () => {
 window.addEventListener("hashchange", restoreRouteState);
 window.addEventListener("popstate", restoreRouteState);
 window.addEventListener("pagehide", () => { rememberFormDraft(); rememberRouteState(); });
-window.addEventListener("workspace-pane-leave", () => { rememberFormDraft(); rememberRouteState(); });
-window.addEventListener("workspace-show-backup", () => {
-  if (state.route !== "profile") location.replace("#/profile");
-  window.wanwuReady.then(() => requestAnimationFrame(() => content.querySelector(".data-vault")?.scrollIntoView({ block: "start" })));
-});
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void refreshWorkspaceData().catch(() => {});
   if (!document.hidden && state.route === "profile" && !profileVersion.applying) checkProfileVersion();
@@ -4169,6 +4177,11 @@ window.wanwuReady = (async () => {
   if (legacyBackupRoute || (openBackupPanel && !location.hash)) history.replaceState(history.state, "", "#/profile");
   state.route = currentRoute();
   refreshWorkspaceLayout();
+  if (state.route === "profile") {
+    document.getElementById("workspaceInitial")?.insertAdjacentHTML("afterbegin", profileVersionMarkup());
+    bindProfileVersion();
+    window.lucide?.createIcons?.();
+  }
   const { snapshot, migrated } = await operationStore.open(workspaceBusiness.loadLegacy);
   applyBusinessSnapshot(snapshot);
   const savedCovers = await operationStore.getState("recovered-collection-covers").catch(() => null);
@@ -4215,6 +4228,12 @@ window.wanwuReady = (async () => {
   hydrateProfileSnapshot();
   void refreshWorkspaceData().catch(() => {});
 })().catch(error => {
+  const initialStatus = document.getElementById("workspaceInitialStatus");
+  if (initialStatus) {
+    initialStatus.textContent = error.message || "无法读取本机资料，请重试。";
+    document.getElementById("retryWorkspaceInitial").hidden = false;
+    return;
+  }
   content.innerHTML = `<section class="page"><div class="empty-state"><p>${escapeHtml(error.message)}</p><button type="button" id="retryOperationStorage">重新加载</button></div></section>`;
   content.querySelector('#retryOperationStorage').onclick = () => location.reload();
 });

@@ -7,13 +7,19 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(new URL("../../../auto/package.json", import.meta.url));
-const { chromium, expect } = await import("@playwright/test").catch(() => require("@playwright/test"));
+const { chromium, webkit, devices, expect } = await import("@playwright/test").catch(() => require("@playwright/test"));
+const useWebKit = process.env.WORKSPACE_TEST_WEBKIT === "1";
 const root = resolve(fileURLToPath(new URL("../", import.meta.url)));
 const image = await readFile(new URL("../assets/brand/shoufang-180.png", import.meta.url));
 let server, browser, origin;
+let disconnect = false;
 
 before(async () => {
   server = createServer(async (request, response) => {
+    if (disconnect) {
+      request.socket.destroy();
+      return;
+    }
     const path = decodeURIComponent(new URL(request.url, "http://localhost").pathname);
     const file = resolve(root, `.${path.endsWith("/") ? `${path}index.html` : path}`);
     if (!file.startsWith(root + sep)) return response.writeHead(403).end();
@@ -27,7 +33,7 @@ before(async () => {
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}`;
-  browser = await chromium.launch();
+  browser = await (useWebKit ? webkit : chromium).launch();
 });
 
 after(async () => {
@@ -35,8 +41,12 @@ after(async () => {
   await new Promise(resolve => server.close(resolve));
 });
 
-async function contextFor(t) {
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, locale: "zh-CN", timezoneId: "Asia/Shanghai" });
+async function contextFor(t, options) {
+  const context = await browser.newContext({
+    ...(useWebKit ? devices["iPhone 13"] : {}),
+    viewport: { width: 390, height: 844 }, locale: "zh-CN", timezoneId: "Asia/Shanghai",
+    ...options,
+  });
   t.after(() => context.close());
   return context;
 }
@@ -199,55 +209,115 @@ test("the standalone entry and both modules open offline without the HTTP cache"
   const context = await contextFor(t);
   const home = await open(context);
   await home.waitForFunction(() => navigator.serviceWorker.controller);
-  await context.setOffline(true);
+  disconnect = true;
+  t.after(() => { disconnect = false; });
+  if (!useWebKit) await context.setOffline(true);
   const cold = await context.newPage();
-  const cdp = await context.newCDPSession(cold);
-  await cdp.send("Network.enable");
-  await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+  if (!useWebKit) {
+    const cdp = await context.newCDPSession(cold);
+    await cdp.send("Network.enable");
+    await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+  }
   await cold.goto(`${origin}/`);
   const logo = cold.locator("#wanwuEntry img");
   await expect.poll(() => logo.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
-  const buyer = cold.frameLocator('iframe[data-screen="buyer"]');
   await cold.locator("#buyerEntry").click();
-  await expect(buyer.locator("#recordList")).toHaveAttribute("aria-busy", "false");
-  await buyer.locator("#workspaceHome").click();
-  const wanwu = cold.frameLocator('iframe[data-screen="wanwu"]');
+  await expect(cold.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+  await expect(cold.getByText("还没有交易记录")).toBeVisible();
+  await cold.locator("#workspaceHome").click();
   await cold.locator("#wanwuEntry").click();
-  await expect(wanwu.locator("#tabbar")).toBeVisible();
-  await expect(wanwu.locator("#pageTitle")).toHaveText("总览");
-  await wanwu.locator("#floatingAdd").click();
-  await expect(wanwu.locator(".ant-picker-input input").first()).toBeVisible();
-  await wanwu.locator("#workspaceHome").click();
-  await cold.locator("#myEntry").click();
-  await expect(cold.frameLocator('iframe[data-screen="my"]').locator("#pageTitle")).toHaveText("我的");
+  await expect(cold.locator("#tabbar")).toBeVisible();
+  await expect(cold.locator("#pageTitle")).toHaveText("总览");
+  await cold.locator("#floatingAdd").click();
+  await expect(cold.locator(".ant-picker-input input").first()).toBeVisible();
+  await cold.locator("#workspaceHome").click();
+  await cold.locator("#myEntry, #workspaceTabMy").click();
+  await expect(cold.locator("#pageTitle")).toHaveText("我的");
 });
 
-test("the workbench reuses the home and warm sections, supports history and applies the shared view", async t => {
+test("top-level navigation keeps Buyer filters and restores the mobile tab geometry", async t => {
   const context = await contextFor(t);
   const page = await open(context);
   const home = page.locator("#wanwuEntry img");
   await expect.poll(() => home.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
-  await home.evaluate(img => { window.testEntryImage = img; });
   await expect(page.locator("#buyerEntry strong")).toHaveCSS("color", "rgb(255, 254, 250)");
-  const buyer = page.frameLocator('iframe[data-screen="buyer"]');
-  const my = page.frameLocator('iframe[data-screen="my"]');
 
   await page.locator("#buyerEntry").click();
-  const search = buyer.locator("#search");
+  await expect(page).toHaveURL(/\/buyer\//);
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+  const search = page.locator('input[placeholder="搜商品、买家、店铺或单号"]:visible');
+  await expect(page.locator(".buyer-control input").first()).toBeVisible();
   await search.fill("保留筛选");
-  const started = await search.evaluate(() => performance.timeOrigin);
   await page.goBack();
   await expect(home).toBeVisible();
-  assert.equal(await home.evaluate(img => window.testEntryImage === img), true);
   await page.goForward();
   await expect(search).toHaveValue("保留筛选");
-  await buyer.locator("#workspaceHome").click();
+  await page.locator("#workspaceHome").click();
   await page.locator("#myEntry").click();
-  await expect(my.locator("#pageTitle")).toHaveText("我的");
-  await my.locator("#workspaceTabHome").click();
+  await expect(page.locator("#pageTitle")).toHaveText("我的");
+  await expect(page.locator("#workspaceHome")).toBeHidden();
+  await expect(page.locator("#exportBackup")).toBeVisible();
+  const before = await page.locator("#workspaceTabs").boundingBox();
+  await page.locator("#workspaceTabHome").click();
+  await expect(page.locator("#switchView")).toBeVisible();
+  assert.deepEqual(await page.locator("#workspaceTabs").boundingBox(), before);
   await page.locator("#switchView").click();
   await page.locator("#buyerEntry").click();
-  await expect(buyer.locator("html")).toHaveAttribute("data-view", "web");
+  await expect(page.locator("html")).toHaveAttribute("data-view", "web");
   await expect(search).toHaveValue("保留筛选");
-  assert.equal(await search.evaluate(() => performance.timeOrigin), started);
+  await page.goto(`${origin}/?screen=wanwu`);
+  await expect(page.locator("#pageTitle")).toHaveText("总览");
+  await expect(page.locator("#tabbar")).toBeVisible();
+  assert.equal(await page.locator("#tabbar").evaluate(bar => Math.round(bar.getBoundingClientRect().bottom)), 844);
+  assert.equal(await page.locator("#tabbar").evaluate(bar => bar.offsetHeight), 56);
+  assert.equal(page.frames().length, 1);
+});
+
+test("Buyer offers a retry when a module fails to load", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const page = await context.newPage();
+  const bundle = "**/buyer/app.js?*";
+  await page.route(bundle, route => route.abort());
+  await page.goto(`${origin}/buyer/?workspace=1&view=mini`);
+  await expect(page.locator("#buyerStartup")).toContainText("买手页面资源加载失败");
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator("#workspaceHome")).toBeVisible();
+  await page.unroute(bundle);
+  await page.locator("#retryBuyerStartup").click();
+  await expect(page.getByText("还没有交易记录")).toBeVisible();
+  await expect(page.locator("#shipCount")).toHaveText("0");
+});
+
+test("a stalled buyer database stops loading, keeps the editor accessible, and can reopen storage", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  await context.addInitScript(() => {
+    const open = IDBFactory.prototype.open;
+    const success = Object.getOwnPropertyDescriptor(IDBRequest.prototype, "onsuccess");
+    IDBFactory.prototype.open = function (name, version) {
+      const request = open.call(this, name, version);
+      if (!location.pathname.includes("/buyer/") || name !== "wanwu-operation-journal-v1") return request;
+      window.buyerStorageOpens = (window.buyerStorageOpens || 0) + 1;
+      if (window.buyerStorageOpens > 1) return request;
+      Object.defineProperty(request, "onsuccess", {
+        set(callback) {
+          success.set.call(this, event => { window.releaseBuyerRead = () => callback.call(this, event); });
+        },
+      });
+      return request;
+    };
+  });
+  const page = await context.newPage();
+  await page.goto(`${origin}/buyer/?workspace=1&view=mini`);
+  await expect(page.locator("#newRecord")).toBeEnabled();
+  await page.locator("#newRecord").click();
+  await expect(page.locator("#editor")).toBeVisible();
+  await page.locator('[data-close="editor"]').click();
+  await expect(page.locator("#storageNoticeText")).toHaveText("本机记录读取超时，请重试。");
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator("#shipCount")).toHaveText("—");
+  await page.locator("#retryRecords").click();
+  await page.evaluate(() => window.releaseBuyerRead());
+  await expect(page.getByText("还没有交易记录")).toBeVisible();
+  await expect(page.locator("#shipCount")).toHaveText("0");
+  assert.equal(await page.evaluate(() => window.buyerStorageOpens), 2);
 });
