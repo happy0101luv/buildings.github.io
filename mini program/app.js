@@ -1945,9 +1945,13 @@ function render() {
     discard.className = "inv-outline-button";
     discard.type = "button";
     discard.textContent = "清除草稿";
-    discard.addEventListener("click", () => {
+    discard.addEventListener("click", async () => {
       if (!form.draftConflicts && !form.dataset.coverEdit && MiniOperation.equal(formValues(form), form.draftBaseline)) return showToast("当前没有修改");
-      if (!confirm("清除这份未保存的表单草稿？")) return;
+      const confirmed = await WorkspaceDialog.confirm({
+        title: "清除草稿", message: "这份草稿中未保存的修改将被清除。",
+        confirmText: "清除草稿", danger: true,
+      });
+      if (!confirmed || !form.isConnected) return;
       discardFormDraft(form);
       render();
     });
@@ -2926,7 +2930,14 @@ function bindAddEvents() {
         if (!sale) throw new Error("找不到本次出售记录，请重新打开藏品");
         prepared = collectionLedger.setReceipt(prepared, sale.id, { amount: data.get("actualSaleAmount"), date: data.get("actualSaleDate") });
       }
-      if (correctPurchasePrice && !window.confirm(`将原购买金额从 ¥${formatMoney(MiniInvestment.paidCents(existing) / 100)} 更正为 ¥${formatMoney(newTotal / 100)}？这会更新原付款及关联账目。`)) return;
+      if (correctPurchasePrice) {
+        const confirmed = await WorkspaceDialog.confirm({
+          title: "更正购买金额",
+          message: `将原购买金额从 ¥${formatMoney(MiniInvestment.paidCents(existing) / 100)} 更正为 ¥${formatMoney(newTotal / 100)}，并更新原付款及关联账目。`,
+          confirmText: "确认更正",
+        });
+        if (!confirmed || !form.isConnected) return;
+      }
     } catch (error) { return showToast(error.message); }
     const categoryResult = MiniProgramData.ensureCategoryConfig(state.collectionCategories, prepared.category);
     prepared.category = categoryResult.name || "高达模型";
@@ -2958,7 +2969,13 @@ function bindAddEvents() {
     const stage = preorderStage(existing);
     const pending = stage === "payment" ? "这条预定还有商家尾款，归档后可在预定待办继续登记。"
       : stage === "arrival" ? "这条预定尚未到货，归档后可在预定待办确认到货。" : "";
-    if (!confirm(archived ? `归档「${existing.name}」并保留关联账单和售出记录？${pending ? "\n" + pending : ""}` : `确定删除「${existing.name}」吗？`)) return;
+    const action = archived ? "归档收藏" : "删除收藏";
+    const confirmed = await WorkspaceDialog.confirm({
+      title: action,
+      message: archived ? `归档「${existing.name}」后会保留关联账单和售出记录。${pending ? "\n" + pending : ""}` : `确定删除「${existing.name}」吗？`,
+      confirmText: action, danger: !archived,
+    });
+    if (!confirmed || !form.isConnected) return;
     const previousRecords = state.records;
     const updatedAt = new Date(Math.max(Date.now(), (Date.parse(existing.updatedAt) || 0) + 1)).toISOString();
     state.records = archived ? state.records.map(record => record === existing ? { ...record, archived: true, updatedAt } : record) : state.records.filter(record => record !== existing);
@@ -2973,8 +2990,11 @@ function bindAddEvents() {
 function bindLifeAddEvents() {
   const form = content.querySelector("#lifeExpenseForm");
   if (!form) return;
-  form.querySelector("#copyDeletedExpense")?.addEventListener("click", () => {
-    if (!confirm("将当前草稿另存为一笔新支出？")) return;
+  form.querySelector("#copyDeletedExpense")?.addEventListener("click", async () => {
+    const confirmed = await WorkspaceDialog.confirm({
+      title: "另存为新支出", message: "将使用这份草稿新建一笔支出，可在核对后保存。", confirmText: "继续另存",
+    });
+    if (!confirmed || !form.isConnected) return;
     const params = new URLSearchParams(location.hash.split("?")[1] || "");
     params.delete("edit");
     history.replaceState({ ...history.state, editingExpenseId: "", copyExpenseDraft: true }, "", `#/life-add${params.size ? `?${params}` : ""}`);
@@ -3065,7 +3085,12 @@ function bindLifeAddEvents() {
       if ((!match || -match.cents !== amountCents) && !preservesAmounts) {
         return showToast("金额与关联付款不同，请更正原收藏付款，或改为独立支出");
       }
-      if (!preservesAmounts && dateMismatch(match, date) && !window.confirm(`${dateWarning(match)}确认将这笔支出保存为关联凭证吗？`)) return;
+      if (!preservesAmounts && dateMismatch(match, date)) {
+        const confirmed = await WorkspaceDialog.confirm({
+          title: "保存关联凭证", message: `${dateWarning(match)}确认将这笔支出保存为关联凭证吗？`, confirmText: "保存凭证",
+        });
+        if (!confirmed || !form.isConnected) return;
+      }
       next.collectionPaymentRef = paymentRef;
     } else if (existing?.collectionPaymentRef) next.collectionPaymentRef = "";
     if (existing && MiniOperation.equal(MiniOperation.life(existing), MiniOperation.life(next))) return showToast("内容没有变化");
@@ -3084,7 +3109,11 @@ function bindLifeAddEvents() {
   });
   content.querySelector("#deleteExpense")?.addEventListener("click", async () => {
     const existing = state.lifeRecords.find((record) => String(record.id) === String(state.editingExpenseId));
-    if (!existing || !confirm(`确定删除「${existing.name}」吗？`)) return;
+    if (!existing) return;
+    const confirmed = await WorkspaceDialog.confirm({
+      title: "删除生活支出", message: `确定删除「${existing.name}」吗？`, confirmText: "删除支出", danger: true,
+    });
+    if (!confirmed || !form.isConnected) return;
     state.lifeRecords = state.lifeRecords.filter((record) => String(record.id) !== String(existing.id));
     if (!await saveLifeRecords("删除生活支出")) return;
     discardFormDraft(form);
@@ -3271,7 +3300,10 @@ async function restorePreviousData(selected = null, revision = null) {
     }
     const buyerOrders = version.legacy || version.collectionOnly ? state.buyerOrders : snapshot.buyerOrders ?? [];
     const scope = version.collectionOnly ? `${records.length} 条收藏` : `${records.length} 条收藏、${snapshot.lifeRecords.length} 笔生活支出、${buyerOrders?.length ?? 0} 笔买手订单和该版本的储蓄记录`;
-    if (!window.confirm(`恢复${selected ? "所选" : "上一个"}版本吗？将恢复 ${scope}，当前版本会继续保留。`)) return;
+    if (!await WorkspaceDialog.confirm({
+      title: selected ? "恢复所选版本" : "恢复上一个版本",
+      message: `将恢复 ${scope}。当前版本会保留在历史版本中。`, confirmText: "确认恢复", danger: true,
+    })) return;
     const latest = await operationStore.getState();
     if (latest?.revision !== expectedRevision) return showToast("本机数据已变化，请重新选择恢复");
     const categories = MiniProgramData.normalizeCategoryConfig(snapshot.collectionCategories, records, DEFAULT_COLLECTION_CATEGORIES);
@@ -3593,7 +3625,14 @@ function bindProfileEvents() {
   content.querySelector("#clearTestData")?.addEventListener("click", MiniInvestmentUI.clearFixtures);
   content.querySelector("#clearBusinessData")?.addEventListener("click", async () => {
     if (!state.records.length && !state.lifeRecords.length) return showToast("当前没有可清空的收藏或生活记账");
-    if (!window.confirm(`清空当前设备的 ${state.records.length} 条收藏和 ${state.lifeRecords.length} 笔生活支出？清空前会保存历史版本，储蓄继续保留。`)) return;
+    const revision = operationStore.revision;
+    const confirmed = await WorkspaceDialog.confirm({
+      title: "清空收藏与生活记账",
+      message: `将清空当前设备的 ${state.records.length} 条收藏和 ${state.lifeRecords.length} 笔生活支出。清空前会保存历史版本，储蓄继续保留。`,
+      confirmText: "确认清空", danger: true,
+    });
+    if (!confirmed) return;
+    if (operationStore.revision !== revision) return showToast("本机数据已变化，请重新确认清空范围");
     const categories = DEFAULT_COLLECTION_CATEGORIES.map((name) => ({ name, hidden: false }));
     try {
       await persistAllData([], [], "清空收藏与生活记账", categories, state.savings);

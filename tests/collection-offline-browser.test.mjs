@@ -446,8 +446,8 @@ test("a recovered legacy cover travels in the downloaded backup and displays aft
   const imported = await destination.newPage();
   await imported.goto(origin + appPath + "#/profile");
   await imported.evaluate(() => window.wanwuReady);
-  imported.once("dialog", dialog => dialog.accept());
   await imported.locator("#backupImportFile").setInputFiles({ name: download.suggestedFilename(), mimeType: "application/json", buffer: archive });
+  await imported.locator(".workspace-dialog[open] [data-workspace-confirm]").click();
   await expect.poll(() => imported.evaluate(() => state.records.find(record => record.id === "legacy-backup-cover")?.imageUrl)).toBe(image)
     .catch(async error => { throw new Error(await imported.locator("#pageContent").innerText(), { cause: error }); });
   await openSection(imported, "collection");
@@ -587,8 +587,8 @@ test("a different open tab exports recovered cached bytes and the imported image
   const imported = await destination.newPage();
   await imported.goto(origin + appPath + "#/profile");
   await imported.evaluate(() => window.wanwuReady);
-  imported.once("dialog", dialog => dialog.accept());
   await imported.locator("#backupImportFile").setInputFiles({ name: "portable-cover.json", mimeType: "application/json", buffer: archive });
+  await imported.locator(".workspace-dialog[open] [data-workspace-confirm]").click();
   await expect.poll(() => imported.evaluate(() => state.records.find(record => record.id === "portable-cover")?.imageUrl)).toBe(image);
   await openSection(imported, "collection");
   await expect(imported.locator('[data-record-id="portable-cover"] img.loaded')).toHaveCount(1);

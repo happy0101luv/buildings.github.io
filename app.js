@@ -2619,14 +2619,22 @@ async function updateContributionStatus(id, status) {
   if (!id || !status) return;
   const body = { status };
   if (status === "rejected") {
-    const reason = window.prompt("请填写未采纳原因，用户会在“我的贡献”里看到。");
+    const reason = await WorkspaceDialog.prompt({
+      title: "不采纳本次贡献", message: "用户会在“我的贡献”里看到这条说明。",
+      inputLabel: "未采纳原因", confirmText: "确认不采纳", danger: true,
+    });
+    if (reason === null) return;
     if (!reason || !reason.trim()) {
       showToast("拒绝贡献需要填写原因");
       return;
     }
     body.adminNote = reason.trim();
   } else if (status === "needs_more") {
-    const note = window.prompt("请写一句需要补充的内容，用户会在“我的贡献”里看到。");
+    const note = await WorkspaceDialog.prompt({
+      title: "请用户补充资料", message: "用户会在“我的贡献”里看到这条说明。",
+      inputLabel: "需要补充的内容", confirmText: "发送说明",
+    });
+    if (note === null) return;
     if (!note || !note.trim()) {
       showToast("请填写需要补充的说明");
       return;
@@ -3166,9 +3174,14 @@ function renderAdminPickupSubmissions(ops = {}) {
 
 async function reviewPickupSubmission(id, action) {
   if (!isAdmin || !id || !action) return;
-  if (action === "reject" && !window.confirm("驳回这份投稿?")) return;
   let adminNote = "";
-  if (action === "reject") adminNote = window.prompt("驳回理由(选填,会记录):") || "";
+  if (action === "reject") {
+    const note = await WorkspaceDialog.prompt({
+      title: "驳回这份投稿", inputLabel: "驳回理由（选填）", confirmText: "确认驳回", danger: true,
+    });
+    if (note === null) return;
+    adminNote = note.trim();
+  }
   try {
     const response = await fetch(`${ADMIN_PICKUP_SUBMISSION_ENDPOINT}/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -4656,8 +4669,12 @@ ui.adminCatalogSubmissionOps?.addEventListener("click", async (event) => {
     return;
   }
   if (action === "needs_more" || action === "reject") {
-    const promptText = action === "needs_more" ? "请写明需要投稿人补充的内容：" : "请写明不采纳的原因：";
-    const note = window.prompt(promptText);
+    const needsMore = action === "needs_more";
+    const note = await WorkspaceDialog.prompt({
+      title: needsMore ? "请投稿人补充资料" : "不采纳这份投稿",
+      inputLabel: needsMore ? "需要补充的内容" : "不采纳的原因",
+      confirmText: needsMore ? "发送说明" : "确认不采纳", danger: !needsMore,
+    });
     if (!note?.trim()) return;
     updateCatalogSubmissionReview(card, action, { adminNote: note.trim() });
     return;
@@ -4665,7 +4682,9 @@ ui.adminCatalogSubmissionOps?.addEventListener("click", async (event) => {
   if (action === "merge") {
     const targetCatalogId = String(button.dataset.catalogSubmissionTarget || "").trim();
     if (!targetCatalogId) return;
-    const note = window.prompt("合并说明（可留空）：");
+    const note = await WorkspaceDialog.prompt({
+      title: "合并图鉴投稿", inputLabel: "合并说明（选填）", confirmText: "确认合并",
+    });
     if (note === null) return;
     updateCatalogSubmissionReview(card, "merge", { targetCatalogId, adminNote: note.trim() });
   }

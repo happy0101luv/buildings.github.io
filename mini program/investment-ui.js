@@ -573,7 +573,11 @@
   async function restoreOriginal() {
     const saved = safeParse(localStorage.getItem(CHECKPOINT_KEY), null);
     if (!saved?.archive) return showToast('没有写入测试数据前的备份');
-    if (!confirm('恢复首次写入测试数据前的全部本机数据吗？测试期间的修改将由导出备份保留。')) return;
+    if (!await WorkspaceDialog.confirm({
+      title: '恢复测试前资料',
+      message: '将恢复首次写入测试数据前的本机资料，并导出测试期间的数据备份。',
+      confirmText: '恢复资料', danger: true,
+    })) return;
     downloadArchive(await buildDataArchive(), `wanwu-before-test-restore-${I.today()}.json`);
     try {
       const archive = saved.archive;
@@ -587,7 +591,11 @@
     if (run?.isolated) return restoreOriginal();
     const count = state.records.filter(F.isFixture).length;
     if (!count) return showToast("当前没有带标记的投资测试数据");
-    if (!confirm(`仅清理 ${count} 条带标记的投资测试数据吗？其他收藏、生活记账和储蓄继续保留。`)) return;
+    if (!await WorkspaceDialog.confirm({
+      title: '清理投资测试数据',
+      message: `将清理 ${count} 条带标记的投资测试数据。`,
+      confirmText: '清理测试数据', danger: true,
+    })) return;
     const previous = state.records;
     state.records = state.records.filter((record) => !F.isFixture(record));
     if (!await saveRecords("清理投资测试数据")) { state.records = previous; return; }

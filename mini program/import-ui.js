@@ -221,9 +221,15 @@
     }
   }
 
-  function start(file) {
+  async function start(file) {
     if (!file || usable() || operationSaving) return;
-    if (!window.confirm(`确定导入「${file.name}」（${formatSize(file.size)}）？\n\n无冲突的记录会合并到本机，有冲突的记录留待处理。导入前会保留本机版本。`)) return;
+    const confirmed = await WorkspaceDialog.confirm({
+      title: "合并导入备份",
+      detail: `${file.name}（${formatSize(file.size)}）`,
+      message: "导入前会保留本机版本。无冲突的记录会合并到本机，有冲突的记录留待处理。",
+      confirmText: "开始导入",
+    });
+    if (!confirmed || usable() || operationSaving) return;
     return runImport(file);
   }
 

@@ -147,11 +147,21 @@ async function importArchiveFile(page, buffer) {
   await expect(page.locator('#importPage h2')).toHaveText('导入完成');
   await openSection(page, "profile");
 }
+async function answerConfirmation(page, accept = true) {
+  const dialog = page.locator(".workspace-dialog[open]");
+  await dialog.locator(accept ? "[data-workspace-confirm]" : "[data-workspace-cancel]").click();
+  await expect(dialog).toHaveCount(0);
+}
 async function beginImport(page, archive, confirmation = "accept") {
   await openSection(page, "profile");
-  page.once("dialog", dialog => confirmation === "accept" ? dialog.accept() : dialog.dismiss());
   const buffer = Buffer.isBuffer(archive) ? archive : Buffer.from(JSON.stringify(archive));
   await page.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer });
+  if (confirmation !== "accept") {
+    const dialog = page.getByRole("dialog", { name: "合并导入备份" });
+    await expect(dialog).toContainText("backup.json");
+    await expect(dialog.getByRole("button", { name: "取消" })).toBeFocused();
+  }
+  await answerConfirmation(page, confirmation === "accept");
 }
 const confirmedMonth = (salary, actual) => ({ salary, actual, confirmed: true, confirmedAt: `${baseDate}T02:00:00Z` });
 
@@ -418,8 +428,8 @@ test("collection ledger keeps undated receipts visible and archives an unsplit o
   });
   await page.getByRole("button", { name: "编辑资料", exact: true }).click();
   await expect(page.locator("#deleteRecord")).toHaveText("归档这条收藏");
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#deleteRecord").click();
+  await answerConfirmation(page);
   await expect(page.locator("#toast")).toContainText("账单已保留");
   await openCollectionLedger(page);
   await page.locator("#ledgerYearSelect").selectOption("all");
@@ -1453,12 +1463,12 @@ test("a cross-year voucher shows the payment's posting date and waits for confir
   await setDate("2025-12-12");
   await expect(warning).toBeHidden();
   await setDate(baseDate);
-  page.once("dialog", dialog => dialog.dismiss());
   await page.locator("#formSaveButton").click();
+  await answerConfirmation(page, false);
   await expect(form).toBeVisible();
   assert.equal(await page.evaluate(() => state.lifeRecords.length), 0);
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#formSaveButton").click();
+  await answerConfirmation(page);
   await expect(form).toHaveCount(0);
   assert.deepEqual(await page.evaluate(() => {
     const rows = allLifeExpenses();
@@ -1845,8 +1855,8 @@ test("an expense draft cannot recreate a deleted original without explicitly sav
   await b.goto(`${origin}/mini%20program/index.html#/life`);
   await b.evaluate(() => window.wanwuReady);
   await b.getByRole("button", { name: "查看 已删除的草稿来源" }).click();
-  b.once("dialog", dialog => dialog.accept());
   await b.locator("#deleteExpense").click();
+  await answerConfirmation(b);
   await expect(b.locator("#toast")).toContainText("支出已删除");
   await a.reload();
   await a.evaluate(() => window.wanwuReady);
@@ -1855,8 +1865,8 @@ test("an expense draft cannot recreate a deleted original without explicitly sav
   await expect(a.locator("#formSaveButton")).toBeDisabled();
   await expect(form.locator('[name="note"]')).toHaveValue("保留尚未写入的备注");
   assert.equal(await a.evaluate(() => state.lifeRecords.length), 0);
-  a.once("dialog", dialog => dialog.accept());
   await form.getByRole("button", { name: "另存为新支出" }).click();
+  await answerConfirmation(a);
   await expect(form.locator('[name="amount"]')).toHaveValue("42");
   await a.locator("#formSaveButton").click();
   await expect(a.locator("#toast")).toContainText("支出已保存");
@@ -2191,8 +2201,8 @@ test("archived collections require restoration for a new sale and keep existing 
   await page.locator('[data-record-id="archived-waiting-cash"]').click();
   await page.getByRole("button", { name: "编辑资料", exact: true }).click();
   await expect(page.locator("#deleteRecord")).toHaveText("归档这条收藏");
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#deleteRecord").click();
+  await answerConfirmation(page);
   await expect(page.locator("#pageTitle")).toHaveText("收藏库");
   await page.locator('#statusSegment [data-status="已卖出"]').click();
   await expect(page.locator('[data-record-id="archived-waiting-cash"]')).toHaveCount(0);
@@ -2230,10 +2240,9 @@ test("archived merchant orders stay in preorder tasks until payment and arrival 
   ]) {
     await page.evaluate(id => navigate("add", { editingId: id }), id);
     await expect(page.locator("#deleteRecord")).toHaveText("归档这条收藏");
-    const prompt = page.waitForEvent("dialog");
-    page.once("dialog", dialog => dialog.accept());
     await page.locator("#deleteRecord").click();
-    assert.match((await prompt).message(), new RegExp(hint));
+    await expect(page.locator(".workspace-dialog[open]")).toContainText(hint);
+    await answerConfirmation(page);
     await expect(page.locator("#pageTitle")).toHaveText("收藏库");
   }
   const copy = await pageFor(t, null, 390, false);
@@ -2302,8 +2311,8 @@ test("archiving a reservation preserves its refund task until the last refund is
     await persistBusiness({ ...businessSnapshot(), records: [canceled] }, "合成测试", { mode: "fixture" });
     navigate("add", { editingId: canceled.id });
   });
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#deleteRecord").click();
+  await answerConfirmation(page);
   await expect(page.locator("#toast")).toContainText("已归档");
   await openSection(page, "dashboard");
   await expect(page.locator(".annual-meta")).toContainText("当前 1 项待办");
@@ -2967,8 +2976,8 @@ test("reapplying the same file after restoring a backup replenishes the existing
   await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
   const oldResult = page.url();
   await openSection(page, "profile");
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#restorePrevious").click();
+  await answerConfirmation(page);
   await expect(page.locator("#toast")).toContainText("已恢复上版");
   assert.equal((await stored(page)).length, 0);
   await page.getByRole("button", { name: /上次导入结果.*待重新校验/ }).click();
@@ -3259,8 +3268,8 @@ test("older backups ask before restoring explicitly deleted collections", async 
   await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 主动删除的藏品", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#deleteRecord").click();
+  await answerConfirmation(page);
   await expect.poll(async () => (await stored(page)).length).toBe(0);
   await page.reload();
   await page.evaluate(() => window.wanwuReady);
@@ -4017,8 +4026,8 @@ test("clearing business data invalidates an existing import batch before it can 
   const oldConflictUrl = page.url();
   const previousEpoch = await page.evaluate(() => operationStore.restoreEpoch);
   await openSection(page, "profile");
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#clearBusinessData").click();
+  await answerConfirmation(page);
   await expect(page.locator("#toast")).toContainText("收藏与生活记账已清空");
   assert.equal(await page.evaluate(() => operationStore.restoreEpoch), previousEpoch + 1);
   await page.goto(oldConflictUrl);
@@ -4052,8 +4061,8 @@ test("backup history refreshes across tabs and refuses to restore an outdated se
     assert.deepEqual(await other.evaluate(async () => (await operationStore.getState()).snapshot.lifeRecords.map(row => row.name)), ["另页第一笔", "另页第二笔"]);
     await page.locator("#backupHistory").click();
     await expect(dialog.locator("option")).toHaveCount(2);
-    page.once("dialog", prompt => prompt.accept());
     await dialog.getByRole("button", { name: "恢复所选版本" }).click();
+    await answerConfirmation(page);
     await expect(page.locator("#toast")).toContainText("已恢复上版");
     assert.deepEqual(await page.evaluate(() => state.lifeRecords.map(row => row.name)), ["另页第一笔"]);
   } finally { await other.close(); }
@@ -4073,8 +4082,8 @@ test("restoring recent versions repeatedly preserves older snapshots and lets th
   const counts = () => page.evaluate(() => Promise.all(operationStore.backups.map(async entry => (await operationStore.getState(entry.id)).snapshot.lifeRecords.length)));
   assert.deepEqual(await counts(), [2, 1, 0]);
   for (const expected of [2, 3, 2, 3]) {
-    page.once("dialog", dialog => dialog.accept());
     await page.locator("#restorePrevious").click();
+    await answerConfirmation(page);
     await expect.poll(() => page.evaluate(() => operationStore.snapshot.lifeRecords.length)).toBe(expected);
   }
   assert.deepEqual(await counts(), [2, 1, 0]);
@@ -4082,8 +4091,8 @@ test("restoring recent versions repeatedly preserves older snapshots and lets th
   const listing = page.locator("#backupHistoryDialog");
   const requested = await listing.getByRole("option", { name: /1 笔支出/ }).getAttribute("value");
   await listing.locator("select").selectOption(requested);
-  page.once("dialog", dialog => dialog.accept());
   await listing.getByRole("button", { name: "恢复所选版本" }).click();
+  await answerConfirmation(page);
   await expect.poll(() => page.evaluate(() => operationStore.snapshot.lifeRecords.map(row => row.name))).toEqual(["第一笔"]);
   assert.deepEqual(await counts(), [3, 2, 0]);
 });
@@ -4191,11 +4200,11 @@ test("confirming a purchase price correction updates the original cash event, no
   await page.getByRole("button", { name: "编辑 现货藏品", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
   await page.locator('#collectionForm [name="price"]').fill("110");
-  page.once("dialog", dialog => dialog.dismiss());
   await page.locator("#formSaveButton").click();
+  await answerConfirmation(page, false);
   assert.equal((await stored(page))[0].paid, 100);
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#formSaveButton").click();
+  await answerConfirmation(page);
   await expect(page.locator("#toast")).toContainText("收藏已更新");
   const archive = await page.evaluate(() => operationStore.archive());
   assert.equal(archive.snapshot.records[0].price, 110);
@@ -4226,9 +4235,9 @@ test("merging divergent price corrections and descriptive edits preserves both i
     await page.getByRole("button", { name: "编辑资料" }).click();
   };
   await edit(main);
-  main.once("dialog", dialog => dialog.accept());
   await main.locator('#collectionForm [name="price"]').fill("120");
   await main.locator("#formSaveButton").click();
+  await answerConfirmation(main);
   await expect(main.locator("#toast")).toContainText("收藏已更新");
   await other.clock.setFixedTime(new Date(`${baseDate}T04:05:00Z`));
   await edit(other);
@@ -4370,8 +4379,8 @@ test("a zero-price purchase correction creates a dated original payment and an e
   await page.getByRole("button", { name: "编辑 零元误录", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
   await page.locator('#collectionForm [name="price"]').fill("50");
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#formSaveButton").click();
+  await answerConfirmation(page);
   await expect(page.locator("#toast")).toContainText("收藏已更新");
   const saved = await page.evaluate(() => operationStore.archive());
   assert.deepEqual(saved.snapshot.records[0].payments.map(p => [p.id, p.type, p.amount, p.date]), [["initial-free-correction", "purchase", 50, baseDate]]);
@@ -4700,8 +4709,8 @@ test("restoring a savings month makes its stale draft review the amount and tran
     await actual.fill("400");
 
     await openSection(page, "profile");
-    page.once("dialog", dialog => dialog.accept());
     await page.locator("#restorePrevious").click();
+    await answerConfirmation(page);
     await expect(page.locator("#toast")).toContainText("已恢复上版");
     await openSection(page, "savings");
     await expect(actual).toHaveValue("200");
@@ -4962,8 +4971,8 @@ test("identical backup imports leave another tab writable and stale imports expl
   await other.locator('#lifeExpenseForm [name="amount"]').fill("10");
   await other.locator("#formSaveButton").click();
   await expect(other.locator("#toast")).toContainText("支出已保存");
-  page.once("dialog", dialog => dialog.accept());
   await page.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer: archive });
+  await answerConfirmation(page);
   await expect(page.locator("#toast")).toContainText("其他页面已更新资料，请刷新后再保存");
 });
 
@@ -4999,8 +5008,8 @@ test("deleting the last expense of a selected year keeps the monthly ledger and 
   await page.getByRole("button", { name: "按月", exact: true }).click();
   await page.locator("#lifeMonthSelect").selectOption("1");
   await page.getByRole("button", { name: "查看 旧年最后一条支出", exact: true }).click();
-  page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "删除这笔支出", exact: true }).click();
+  await answerConfirmation(page);
   await expect(page.locator(".life-card-title")).toHaveText("2024 年 01 月生活支出");
   await expect(page.locator("#lifeYearSelect")).toHaveValue("2024");
   await expect(page.locator("#lifeExpenseResults")).toContainText("这个期间还没有流水");
@@ -5367,12 +5376,17 @@ test("profile separates tagged test cleanup from clearing collection and living 
   await page.locator('#clearTestData').click();
   assert.deepEqual(await stored(page), before);
   assert.equal(await page.evaluate(() => state.lifeRecords.length), 1);
-  page.once('dialog', dialog => dialog.dismiss()); await page.locator('#clearBusinessData').click(); assert.deepEqual(await stored(page), before);
-  page.once('dialog', dialog => dialog.accept()); await page.locator('#clearBusinessData').click();
+  await page.locator('#clearBusinessData').click();
+  await answerConfirmation(page, false);
+  assert.deepEqual(await stored(page), before);
+  await page.locator('#clearBusinessData').click();
+  await answerConfirmation(page);
+  await expect(page.locator('#toast')).toContainText('收藏与生活记账已清空');
   assert.deepEqual(await stored(page), []); assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), lifeKey), []);
   assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), savingsKey), savingsBefore);
   await page.reload(); await expect(page.locator('.data-actions button')).toHaveCount(6); assert.deepEqual(await stored(page), []);
-  page.once('dialog', dialog => dialog.accept()); await page.locator('#restorePrevious').click();
+  await page.locator('#restorePrevious').click();
+  await answerConfirmation(page);
   await expect.poll(() => stored(page)).toMatchObject(before);
   const restored = await page.evaluate(async () => (await operationStore.archive()).snapshot);
   expect(restored.lifeRecords).toMatchObject(life);
@@ -5591,11 +5605,14 @@ test('log archives round-trip with image references, deduplicate, reject conflic
   const corrupted = structuredClone(archive); corrupted.lifeRecords[0].name = '不应保存的篡改'; corrupted.operationLogs[0].amountCents = -99900;
   await copy.locator('#toast').evaluate(element => element.textContent = ''); await importFile(corrupted);
   assert.deepEqual(await copy.evaluate(() => operationStore.archive()), first);
-  copy.once("dialog", dialog => dialog.accept());
-  await copy.locator('#clearBusinessData').click(); await copy.waitForFunction(() => !operationSaving); assert.equal(await copy.evaluate(() => state.lifeRecords.length), 0);
+  await copy.locator('#clearBusinessData').click();
+  await answerConfirmation(copy);
+  await expect(copy.locator('#toast')).toContainText('收藏与生活记账已清空');
+  assert.equal(await copy.evaluate(() => state.lifeRecords.length), 0);
   const cleared = await copy.evaluate(() => operationStore.all()); assert.ok(cleared.operationLogs.some(entry => entry.type === 'clear')); assert.ok(cleared.operationLogs.some(entry => entry.id === archive.operationLogs[0].id));
-  copy.once("dialog", dialog => dialog.accept());
-  await copy.locator('#restorePrevious').click(); await expect(copy.locator('#toast')).toContainText('已恢复上版'); assert.equal(await copy.evaluate(() => state.lifeRecords.length), 1);
+  await copy.locator('#restorePrevious').click();
+  await answerConfirmation(copy);
+  await expect(copy.locator('#toast')).toContainText('已恢复上版'); assert.equal(await copy.evaluate(() => state.lifeRecords.length), 1);
   assert.ok((await copy.evaluate(() => operationStore.all())).operationLogs.some(entry => entry.type === 'restore'));
   await copy.locator('#openOperationLogs').click(); await expect(copy.locator('.op-row')).not.toHaveCount(0); const parent = await copy.evaluate(async () => (await operationStore.all()).operationLogs.find(entry => entry.type === 'restore'));
   await copy.evaluate(id => navigate('operation-detail', { id }), parent.id); await expect(copy.locator('.op-batch .op-row')).not.toHaveCount(0); await copy.screenshot({ path: `${output}/operation-batch-detail-390.png` });
@@ -5778,7 +5795,6 @@ test("test writer preserves real/life/savings data, repeats without duplicates a
   const page = await pageFor(t, seed);
   const migrated = await stored(page);
   const migratedSavings = await page.evaluate(key => localStorage.getItem(key), savingsKey);
-  page.on("dialog", (dialog) => dialog.accept());
   await writeFixtures(page);
   assert.equal((await stored(page)).length, 44);
   assert.equal(await page.evaluate((key) => localStorage.getItem(key), lifeKey), seed[lifeKey]);
@@ -5786,9 +5802,12 @@ test("test writer preserves real/life/savings data, repeats without duplicates a
   await writeFixtures(page);
   assert.equal((await stored(page)).length, 44);
   await page.locator("#clearInvestmentTestData").click();
+  await answerConfirmation(page);
+  await expect(page.locator("#toast")).toContainText("已清理");
   assert.deepEqual(await stored(page), migrated);
   assert.ok(await page.evaluate((key) => localStorage.getItem(key), checkpointKey));
   await page.locator("#restoreInvestmentTestData").click();
+  await answerConfirmation(page);
   await expect(page.locator("#restoreInvestmentTestData")).toBeDisabled();
   assert.deepEqual(await stored(page), migrated);
 });
@@ -6362,8 +6381,8 @@ for (const source of ["detail", "quick"]) test(`explained overpayment from ${sou
   await page.locator("#exportBackup").click();
   const archive = JSON.parse(await readFile(await (await downloading).path(), "utf8"));
   assert.deepEqual(archive.records[0].operationLogs[0], expectedLog);
-  page.on("dialog", (dialog) => dialog.accept());
   await page.locator("#backupImportFile").setInputFiles({ name: "overpayment.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(archive)) });
+  await answerConfirmation(page);
   await expect(page.locator("#toast")).toContainText("合并完成");
   record = (await stored(page))[0];
   assert.equal(record.payments.length, 2);
@@ -6452,13 +6471,13 @@ test("empty isolation restores exact original data; guide and fixture download a
   const real = { id: "real", name: "恢复样本", category: "其他", series: "原始", date: baseDate, status: "已入库", price: 1, paid: 1 };
   const original = JSON.stringify([real]);
   const page = await pageFor(t, { [key]: original });
-  page.on("dialog", (dialog) => dialog.accept());
   await writeFixtures(page, "empty", "isolated");
   assert.equal((await stored(page)).length, 0);
   await openSection(page, "investment");
   await expect(page.locator("#pageContent")).toContainText("预定待办已全部处理。");
   await openSection(page, "profile");
   await page.locator("#restoreInvestmentTestData").click();
+  await answerConfirmation(page);
   await expect(page.locator("#restoreInvestmentTestData")).toBeDisabled();
   expect(await stored(page)).toMatchObject(JSON.parse(original));
   const download = page.waitForEvent("download");
@@ -6471,11 +6490,11 @@ test("empty isolation restores exact original data; guide and fixture download a
 test("repeated JSON import preserves event ids and does not duplicate fixture collections", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page);
-  page.on("dialog", (dialog) => dialog.accept());
   const fixture = globalThis.MiniInvestmentFixtures.create(baseDate);
   for (let index = 0; index < 2; index++) {
     await openSection(page, "profile");
     await page.locator("#backupImportFile").setInputFiles({ name: "fixtures.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ version: 4, records: fixture.records })) });
+    await answerConfirmation(page);
     await expect(page.locator("#toast")).toContainText("合并完成");
     assert.equal((await stored(page)).length, 43);
   }

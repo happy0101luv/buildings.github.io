@@ -1256,16 +1256,21 @@ byId('parseShipping').addEventListener('click', async (event) => {
   message.textContent = filled.length ? `已填${filled.join('、')}。${missed.length ? `请核对${missed.join('、')}。` : ''}` : '请核对原文中的收件人、手机号和地址，再试一次。';
 });
 
-byId('cancelDeal').addEventListener('click', () => {
-  if (saving) return;
+byId('cancelDeal').addEventListener('click', async () => {
+  if (saving || !editing) return;
   if (dirty) {
     byId('editorMessage').textContent = '请先保存当前修改。';
     return;
   }
-  if (window.confirm(`取消「${editing.buyer}」的成交？购入资料与小票会保留。`)) {
-    setFilter('cancelled');
-    void persistDraft(cancelSale(editing), '成交已取消');
-  }
+  const order = editing;
+  const confirmed = await WorkspaceDialog.confirm({
+    title: '取消成交',
+    message: `取消「${order.buyer || order.name}」的成交？购入资料与小票会保留。`,
+    confirmText: '取消成交', cancelText: '保留成交', danger: true,
+  });
+  if (!confirmed || saving || dirty || !editor.open || order !== editing) return;
+  setFilter('cancelled');
+  await persistDraft(cancelSale(order), '成交已取消');
 });
 
 byId('archiveRecord').addEventListener('click', () => {

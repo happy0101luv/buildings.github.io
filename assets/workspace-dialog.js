@@ -1,0 +1,68 @@
+(() => {
+  let activeDialog;
+
+  function open({ title, detail, message, confirmText, cancelText = "取消", danger = false, inputLabel }) {
+    if (activeDialog) return Promise.resolve(null);
+
+    const dialog = document.createElement("dialog");
+    dialog.className = "workspace-dialog";
+    if (danger) dialog.setAttribute("role", "alertdialog");
+    dialog.setAttribute("aria-labelledby", "workspace-dialog-title");
+    dialog.setAttribute("aria-describedby", detail ? "workspace-dialog-detail workspace-dialog-message" : "workspace-dialog-message");
+    dialog.innerHTML = `
+      <form class="workspace-dialog-form">
+        <header class="workspace-dialog-header">
+          <span class="workspace-dialog-mark" aria-hidden="true">!</span>
+          <h2 id="workspace-dialog-title"></h2>
+        </header>
+        <div class="workspace-dialog-body">
+          <p id="workspace-dialog-detail" hidden></p>
+          <p id="workspace-dialog-message"></p>
+          <label class="workspace-dialog-field" hidden>
+            <span></span>
+            <textarea rows="3"></textarea>
+          </label>
+        </div>
+        <footer class="workspace-dialog-actions">
+          <button type="button" data-workspace-cancel></button>
+          <button type="submit" data-workspace-confirm></button>
+        </footer>
+      </form>`;
+    dialog.querySelector("h2").textContent = title;
+    const detailText = dialog.querySelector("#workspace-dialog-detail");
+    detailText.textContent = detail || "";
+    detailText.hidden = !detail;
+    const messageText = dialog.querySelector("#workspace-dialog-message");
+    messageText.textContent = message || "";
+    messageText.hidden = !message;
+    const field = dialog.querySelector(".workspace-dialog-field");
+    field.hidden = !inputLabel;
+    field.querySelector("span").textContent = inputLabel || "";
+    const input = field.querySelector("textarea");
+    const cancelButton = dialog.querySelector("[data-workspace-cancel]");
+    cancelButton.textContent = cancelText;
+    dialog.querySelector("[data-workspace-confirm]").textContent = confirmText;
+    (inputLabel ? input : cancelButton).autofocus = true;
+
+    cancelButton.addEventListener("click", () => dialog.close());
+    dialog.querySelector("form").addEventListener("submit", (event) => {
+      event.preventDefault();
+      dialog.close("confirmed");
+    });
+    return new Promise((resolve) => {
+      dialog.addEventListener("close", () => {
+        activeDialog = undefined;
+        dialog.remove();
+        resolve(dialog.returnValue === "confirmed" ? (inputLabel ? input.value : true) : null);
+      }, { once: true });
+      document.body.append(dialog);
+      dialog.showModal();
+      activeDialog = dialog;
+    });
+  }
+
+  window.WorkspaceDialog = {
+    confirm: async (options) => (await open(options)) === true,
+    prompt: open,
+  };
+})();
