@@ -13,6 +13,33 @@
     return url.href;
   }
 
+  // Both entry pages and the drill-down lists use the same dates and exclusions.
+  function monthActivity(snapshot, month) {
+    const life = (snapshot.lifeRecords || []).filter(row => row.date?.startsWith(month));
+    const collection = (snapshot.records || []).filter(record =>
+      !record.archived && MiniInvestment.purchaseDateOf(record).startsWith(month));
+    const orders = (snapshot.buyerOrders || []).filter(order =>
+      !order.archived && order.sold && order.dealDate?.startsWith(month));
+    return {
+      life: { rows: life, count: life.length },
+      collection: { rows: collection, count: collection.reduce((n, record) => n + (Number(record.quantity) || 1), 0) },
+      "buyer-orders": { rows: orders, count: orders.length },
+    };
+  }
+
+  function showActivity(home, snapshot) {
+    const panel = home.querySelector(".home-activity");
+    if (!panel) return;
+    const month = MiniInvestment.today().slice(0, 7);
+    const activity = monthActivity(snapshot, month);
+    panel.hidden = !Object.values(activity).some(group => group.count);
+    for (const link of panel.querySelectorAll("[data-activity]")) {
+      const route = link.dataset.activity;
+      link.href = target(route + "?activity=" + month);
+      link.querySelector("b").textContent = activity[route].count;
+    }
+  }
+
   function showTasks(home, snapshot) {
     const tasks = home.querySelector(".home-tasks");
     if (!tasks || !snapshot || !window.MiniInvestment || !window.MiniBuyerBackup) return;
@@ -39,6 +66,7 @@
       return link;
     }));
     tasks.hidden = !items.length;
+    showActivity(home, snapshot);
   }
 
   // Leave a fresh install to the normal workspace migration, even if Home opens first.
@@ -80,7 +108,7 @@
     return refresh;
   }
 
-  window.WanwuWorkspaceHome = { bind };
+  window.WanwuWorkspaceHome = { bind, monthActivity };
   const home = document.querySelector("[data-workspace-home]");
   if (!home) {
     const initial = document.getElementById("workspaceInitial");
@@ -129,6 +157,7 @@
     channel.onmessage = () => readTasks(home);
     addEventListener("pagehide", event => { if (!event.persisted) channel.close(); });
   }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) render(); });
   workspace.watch(render);
   render();
 })();

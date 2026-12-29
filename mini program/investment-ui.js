@@ -99,7 +99,18 @@
   }
   function recentPrompt(extra = "") {
     const records = preorderCards();
-    return `<section class="inv-panel inv-recent"><header class="inv-panel-head"><div><h2>近期要处理</h2><p>${preorderTaskCounts(records)}</p></div><button class="text-action" type="button" data-inv-more="preorder">查看全部 ›</button></header>${extra}${records.length ? records.slice(0, 3).map((record) => recordCard(record)).join("") : extra ? "" : empty("近期没有待处理事项")}</section>`;
+    const add = '<div class="dashboard-add-slot"></div>';
+    if (!records.length && !extra) {
+      return `<section class="inv-panel inv-recent inv-recent-empty">
+        <button type="button" data-inv-more="preorder" aria-label="近期没有待处理事项，查看全部预定待办">
+          <strong>近期要处理</strong><span>暂无待办　›</span>
+        </button>${add}
+      </section>`;
+    }
+    return `<section class="inv-panel inv-recent"><header class="inv-panel-head">
+      <div><h2>近期要处理</h2>${records.length ? `<p>${preorderTaskCounts(records)}</p>` : ""}</div>
+      <button class="text-action" type="button" data-inv-more="preorder">查看全部 ›</button>${add}
+      </header>${extra}${records.slice(0, 3).map((record) => recordCard(record)).join("")}</section>`;
   }
   function boardView() {
     const preorders = preorderCards();

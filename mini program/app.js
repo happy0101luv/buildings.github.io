@@ -638,13 +638,13 @@ function goBack() {
   else if (state.route === "operation-detail") navigate("operation-logs");
   else if (state.route === "operation-logs") navigate("profile");
   else if (state.route === "buyer-order-detail") navigate("buyer-orders");
-  else if (state.route === "buyer-orders") navigate("profile");
+  else if (state.route === "buyer-orders") navigate(content.querySelector(".month-activity") ? "workspace-home" : "profile");
   else if (state.route === "collection-ledger") navigate("collection");
   else if (["monthly-investment", "investment-records"].includes(state.route)) navigate("dashboard");
   else navigate(state.route === "test-data-guide" ? "profile" : ["preorder-notes", "sale-notes", "investment-calendar", "record-detail"].includes(state.route) ? "investment" : state.addReturnRoute || "collection");
 }
 
-function recordCard(record, index) {
+function recordCard(record, index, { showPurchase = false } = {}) {
   const image = getRecordImage(record);
   const price = recordPrice(record);
   const isSold = record.status === "已卖出";
@@ -652,8 +652,8 @@ function recordCard(record, index) {
   const profit = isSold ? saleProfit(record) : 0;
   const arrivalDate = MiniInvestment.dateValue(record.arrivalCompletedDate);
   const purchaseDate = MiniInvestment.dateValue(record.purchaseDate) || (!record.arrivalCompletedAt && !arrivalDate ? MiniInvestment.dateValue(record.date) : "");
-  const dateLabel = record.status === "预定中" ? "预定于" : arrivalDate ? "入库于" : "购买于";
-  const displayDate = record.status === "预定中" ? purchaseDate : arrivalDate || purchaseDate;
+  const dateLabel = record.status === "预定中" ? "预定于" : arrivalDate && !showPurchase ? "入库于" : "购买于";
+  const displayDate = showPurchase || record.status === "预定中" ? purchaseDate : arrivalDate || purchaseDate;
   const sideValue = isSold
     ? payment.waitingForReceipt ? `<strong aria-label="成交价">${ledgerMoney(payment.remaining)}</strong>`
       : profit == null ? '<strong class="price-pending-value">商家付款待核对</strong>'
@@ -670,7 +670,7 @@ function recordCard(record, index) {
       </div>
       <div class="record-main">
         <h3>${escapeHtml(record.name || "未命名收藏")}</h3>
-        <p>${escapeHtml([record.category, record.series, record.archived ? "已归档" : ""].filter(Boolean).join(" · ") || "未填写分类")}</p>
+        <p>${escapeHtml([showPurchase && quantity(record) + " 件", record.category, record.series, record.archived ? "已归档" : ""].filter(Boolean).join(" · ") || "未填写分类")}</p>
         <time>${displayDate ? `${dateLabel} ${escapeHtml(formatDate(displayDate))}` : "日期待核对"}</time>
       </div>
       <div class="record-side">
@@ -786,16 +786,36 @@ function buyerLedgerCard(row) {
     <dl class="buyer-ledger-money"><div><dt>${row.periodLabel ? "本期支出" : "支出"}</dt><dd>${price(row.expenseCents)}</dd></div><div><dt>${row.periodLabel ? "本期净收入" : "净收入"}</dt><dd>${price(row.incomeCents)}</dd></div><div><dt>${row.periodLabel ? "本期盈亏" : row.profitCents != null ? "最终盈亏" : "预计收益"}</dt><dd class="${profitClass(row.profitCents ?? row.estimatedProfit)}">${row.profitCents != null || row.estimatedProfit != null ? signedMoney((row.profitCents ?? row.estimatedProfit) / 100) : "待核对"}</dd></div></dl></article>`;
 }
 
+function buyerOrderCard(order, deal = false) {
+  const facts = MiniBuyerBackup.summary(order);
+  const date = deal ? order.dealDate : facts.posted ? facts.settledDate : "";
+  return buyerLedgerCard({ id: `buyer:${order.id}`, sourceId: order.id, name: order.name, date,
+    note: [facts.status, order.archived && "已归档", MiniBuyerBackup.channels[order.channel]].filter(Boolean).join(" · "),
+    expenseCents: facts.posted ? facts.expense : null, incomeCents: facts.posted ? facts.netReceipt : null, profitCents: facts.profit, estimatedProfit: facts.estimatedProfit });
+}
+
 function buyerOrdersView() {
   const orders = [...(state.buyerOrders ?? [])].sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
-  const rows = orders.map(order => {
-    const facts = MiniBuyerBackup.summary(order);
-    return buyerLedgerCard({ id: `buyer:${order.id}`, sourceId: order.id, name: order.name, date: facts.posted ? facts.settledDate : "",
-      note: [facts.status, order.archived && "已归档", MiniBuyerBackup.channels[order.channel]].filter(Boolean).join(" · "),
-      expenseCents: facts.posted ? facts.expense : null, incomeCents: facts.posted ? facts.netReceipt : null, profitCents: facts.profit, estimatedProfit: facts.estimatedProfit });
-  });
+  const rows = orders.map(order => buyerOrderCard(order));
   return `<section class="page"><div class="archive-intro"><h2>买手订单 <small>${orders.length} 单</small></h2><p>收支按实际日期入账，每单在当期账单显示一行。</p></div>
     ${rows.length ? `<div class="expense-list">${rows.join("")}</div>` : '<div class="empty-state"><p>暂无买手订单</p></div>'}</section>`;
+}
+
+function activityView(month) {
+  const { rows, count } = WanwuWorkspaceHome.monthActivity(state, month)[state.route];
+  const [title, unit, date, card, more] = {
+    life: ["生活记账", "笔", row => row.date, row => expenseCard({ ...row, sourceType: "life" }), "查看全部生活账单"],
+    collection: ["新增收藏", "件", MiniInvestment.purchaseDateOf, (row, i) => recordCard(row, i, { showPurchase: true }), "查看收藏库"],
+    "buyer-orders": ["买手成交", "单", order => order.dealDate, order => buyerOrderCard(order, true), "查看全部买手订单"],
+  }[state.route];
+  rows.sort((a, b) => date(b).localeCompare(date(a)));
+  return `<section class="page month-activity"><div class="archive-intro">
+    <h2>${month.replace("-", " 年 ")} 月${title} <small>${count} ${unit}</small></h2>
+    </div>
+    <button type="button" class="finance-link" data-go="${state.route}">${more}<span>›</span></button>
+    ${rows.length ? `<div class="${state.route === "collection" ? "record-list" : "expense-list"}">${rows.map(card).join("")}</div>`
+      : '<div class="empty-state"><p>这个月暂无记录</p></div>'}
+  </section>`;
 }
 
 function buyerUrl(action, id) {
@@ -1360,12 +1380,12 @@ function bindCollectionTimeline() {
   });
 }
 
-function brandRow() {
+function brandRow(ledger = allLifeExpenses()) {
   const currentYear = Number(MiniInvestment.today().slice(0, 4));
   const monthly = state.dashboardPeriod === "month";
   const selectedYear = monthly && state.selectedYear === "all" ? currentYear : state.selectedYear;
   const { total: tasks, collections } = MiniInvestmentUI.preorderTaskTotal(state.records);
-  const ledgerYears = allLifeExpenses().flatMap(row => (row.parts ? row.parts.map(part => part.date) : [row.date, row.profitDate]).filter(Boolean).map(date => Number(date.slice(0, 4))));
+  const ledgerYears = ledger.flatMap(row => (row.parts ? row.parts.map(part => part.date) : [row.date, row.profitDate]).filter(Boolean).map(date => Number(date.slice(0, 4))));
   const years = [...new Set([currentYear, ...state.records.map(yearOf), ...ledgerYears, ...MiniInvestment.calendarEvents(state.records).map((event) => Number(event.date.slice(0, 4))), ...(state.selectedYear === "all" ? [] : [Number(state.selectedYear)])])].filter((year) => Number.isInteger(year) && year > 1900 && year < 10000).sort((a, b) => b - a);
   return `
     <div class="brand-row">
@@ -1389,6 +1409,52 @@ function dashboardTrendView() {
       ${MiniInvestmentUI.trendChartMarkup(monthKey, { expanded: state.dashboardTrendExpanded })}
     <section class="trend-month-details" id="dashboardTrendDetails" ${state.dashboardTrendExpanded ? "" : "hidden"}><header><h3>${year} 年 ${String(selectedMonth).padStart(2, "0")} 月明细</h3>${events.length > 3 ? `<button type="button" class="trend-view-all" data-trend-more="${monthKey}">查看全部${events.length}条 ›</button>` : `<span>${events.length} 条</span>`}</header>${events.length ? events.slice(0, 3).map(MiniInvestmentUI.trendEventRow).join("") : `<p class="trend-empty">${year} 年 ${String(selectedMonth).padStart(2, "0")} 月暂无投资记录</p>`}${events.length > 3 ? `<p class="trend-preview-count">已展示 3 / ${events.length} 条</p>` : ""}</section>
   </div>`;
+}
+
+function recentCollectionCash(ledger, month, limit) {
+  const cash = [];
+  function add(row, date, cents, label) {
+    if (!cents || !/^\d{4}-\d{2}-\d{2}$/.test(date) || !collectionLedger.forPeriod(date, month)) return;
+    cash.push({ id: row.id, sourceType: row.sourceType, sourceId: row.sourceId || row.id,
+      name: row.name, date, cents, label });
+  }
+  for (const row of ledger) {
+    if (row.category !== "收藏") continue;
+    if (row.parts) {
+      // One order can have several cash dates. A profit posting is never a second receipt.
+      for (const part of row.parts) {
+        const cents = (part.revenue ?? 0) - (part.payment ?? 0) - (part.buyerRefund ?? 0);
+        add(row, part.date, cents, "买手" + (part.kind || (cents < 0 ? "退款" : "补收")));
+      }
+    } else if (["payment", "merchant-refund", "manual", "sale", "buyer-refund"].includes(row.type)) {
+      add(row, row.date, row.cents, row.type === "manual" ? "手工支出" : row.label);
+    }
+  }
+  return cash.sort(byLedgerDate).slice(0, limit);
+}
+
+function dashboardCashView(ledger, month) {
+  const monthly = state.dashboardPeriod === "month";
+  const rows = recentCollectionCash(ledger, month, monthly ? 4 : 2);
+  const [year, number] = month.split("-").map(Number);
+  const title = (year === businessYear() ? "" : year + " 年 ") + number + " 月收藏收支";
+  const totals = collectionLedger.totals(ledger, month);
+  const summary = [
+    ["paid", "实付净额", ledgerMoney(totals.paidNet)],
+    ["profit", "售出盈亏", signedMoney(totals.profit / 100), profitClass(totals.profit)],
+    ["all", "净投入", ledgerMoney(totals.net)],
+  ];
+  return `<section class="dashboard-cash" data-month="${month}">
+    <header><h2>${title}</h2><button type="button" data-month-ledger="all">查看账单 ›</button></header>
+    ${monthly ? "" : `<div class="cash-summary">${summary.map(([filter, label, amount, tone]) =>
+      `<button type="button" data-month-ledger="${filter}">${label}<strong class="${tone || ""}">${fittedMoney(amount)}</strong></button>`).join("")}</div>`}
+    ${rows.map(row => `<button type="button" class="cash-row" data-expense-id="${escapeHtml(row.id)}"
+      data-expense-source="${escapeHtml(row.sourceType)}" data-source-id="${escapeHtml(row.sourceId)}">
+      <time datetime="${row.date}">${row.date.slice(5).replace("-", ".")}</time>
+      <span>${escapeHtml(row.label)} · ${escapeHtml(row.name || "收藏")}</span>
+      <strong class="${row.cents > 0 ? "profit" : ""}">${ledgerCash(row)}</strong>
+    </button>`).join("") || '<p>本月暂无收付流水</p>'}
+  </section>`;
 }
 
 function dashboardView() {
@@ -1447,13 +1513,16 @@ function dashboardView() {
     : state.selectedYear === "all" ? "全部年份收藏净投入" : `${state.selectedYear} 年收藏净投入`;
   const countLabel = state.dashboardPeriod === "month" ? "本月新增" : state.selectedYear === "all" ? "全部新增" : "本年新增";
   return `<section class="page">
-    ${brandRow()}
+    ${brandRow(ledger)}
     <div class="annual-card${recentImage ? " has-thumb" : ""}">
       <div class="money-card-heading">
         <p class="eyebrow">ANNUAL ACQUISITION REPORT</p>
         <div class="annual-toggle"><button data-dashboard-period="year" class="${state.dashboardPeriod === "year" ? "active" : ""}" type="button">全年</button><button data-dashboard-period="month" class="${state.dashboardPeriod === "month" ? "active" : ""}" type="button">本月</button></div>
       </div>
-      <h3>${reportTitle}</h3>
+      <div class="annual-report-title">
+        <h3>${reportTitle}</h3>
+        <button type="button" data-statement="all" aria-label="查看收藏账单，含买手与独立支出">查看账单 ›</button>
+      </div>
       <p class="annual-amount" role="button" tabindex="0" data-statement="all"><small>${finance.net < 0 ? "−¥" : "¥"}</small><strong>${fittedMoney(formatMoney(Math.abs(finance.net) / 100))}</strong></p>
       <div class="annual-footer">
         <div class="annual-details">
@@ -1463,13 +1532,13 @@ function dashboardView() {
         ${recentImage ? `<div class="annual-thumb"><img src="${escapeHtml(recentImage)}" alt="最近收藏" /><span>最近收藏</span></div>` : ""}
       </div>
     </div>
-    <button class="finance-link" type="button" data-statement="all">查看收藏账单 <span>含买手与独立支出 ›</span></button>
     <div class="stat-grid">
       <div class="stat-card"><p>${countLabel}</p><strong>${count}</strong> 件<small>${count - preorderCount - soldCount - canceledCount} 已入库 · ${preorderCount} 预定${soldCount ? ` · ${soldCount} 已卖出` : ""}${canceledCount ? ` · ${canceledCount} 已取消` : ""}</small></div>
       <div class="stat-card"><p>当前待补款</p><strong>${paymentPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small class="stat-payment">${fittedMoney(`¥${formatMoney(due)}`)} 待支付${dueUnknown ? ` · ${dueUnknown} 笔金额待确认` : ""}</small></div>
       <div class="stat-card"><p>当前待到货</p><strong>${arrivalPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small>查看到货进度</small></div>
     </div>
     ${MiniInvestmentUI.recentPrompt(reminders.join(""))}
+    ${dashboardCashView(ledger, monthKey)}
     ${dashboardTrendView()}
     <div class="section-heading"><h2>最近收藏</h2><button class="text-action" type="button" data-go="collection">查看收藏库 ›</button></div>
     <div class="recent-list">${recent.map(recordCard).join("")}</div>
@@ -2154,7 +2223,10 @@ function render() {
   rememberFormDraft();
   collectionCoverObserver?.disconnect();
   state.route = currentRoute();
-  const editId = new URLSearchParams(location.hash.split("?")[1] || "").get("edit") || "";
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const editId = params.get("edit") || "";
+  const activity = params.get("activity");
+  const showActivity = ["life", "collection", "buyer-orders"].includes(state.route) && /^\d{4}-(0[1-9]|1[0-2])$/.test(activity);
   if (state.route === "add") state.editingId = editId;
   if (state.route === "life-add") state.editingExpenseId = editId;
   if (state.route !== "savings") state.savingsEditing = false;
@@ -2187,7 +2259,10 @@ function render() {
       refreshWorkspaceHome = window.WanwuWorkspaceHome.bind(workspaceHomeElement, refreshWorkspaceLayout);
     }
     if (!workspaceHomeElement.isConnected) content.replaceChildren(workspaceHomeElement);
-  } else content.innerHTML = views[state.route]();
+  } else content.innerHTML = showActivity ? activityView(activity) : views[state.route]();
+  const addSlot = content.querySelector(".dashboard-add-slot");
+  if (addSlot) addSlot.append(floatingAdd);
+  else if (floatingAdd.parentElement !== shell) shell.insertBefore(floatingAdd, tabbar);
   refreshWorkspaceLayout();
   const form = formMode && content.querySelector(".form-page");
   if (form) {
@@ -2646,7 +2721,7 @@ function bindExpenseCards(results) {
       }
     };
     card.addEventListener("click", open);
-    card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") open(); });
+    if (card.tagName !== "BUTTON") card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") open(); });
   });
 }
 
@@ -4254,11 +4329,14 @@ function bindViewEvents() {
   content.querySelectorAll('[data-statement][role="button"]').forEach(button => button.addEventListener("keydown", event => {
     if (event.key === "Enter" || event.key === " ") { event.preventDefault(); button.click(); }
   }));
-  content.querySelectorAll("[data-statement]").forEach(button => button.addEventListener("click", () => {
-    const period = state.route === "dashboard" ? [state.selectedYear, state.dashboardPeriod, businessMonth()]
+  if (state.route === "dashboard") bindExpenseCards(content);
+  content.querySelectorAll("[data-statement], [data-month-ledger]").forEach(button => button.addEventListener("click", () => {
+    const cashMonth = button.closest(".dashboard-cash")?.dataset.month.split("-").map(Number);
+    const period = cashMonth ? [cashMonth[0], "month", cashMonth[1]]
+      : state.route === "dashboard" ? [state.selectedYear, state.dashboardPeriod, businessMonth()]
       : state.route === "life" ? [state.lifeYear, state.lifePeriod, state.lifeMonth] : ["all","year",businessMonth()];
     const [year, range, month] = period;
-    state.ledger = { year, period: range, month, source: "", filter: button.dataset.statement, search: "", limit: 40 };
+    state.ledger = { year, period: range, month, source: "", filter: button.dataset.monthLedger || button.dataset.statement, search: "", limit: 40 };
     navigate("collection-ledger");
   }));
   content.querySelector("[data-month-expenses]")?.addEventListener("click", () => {

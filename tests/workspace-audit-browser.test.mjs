@@ -287,7 +287,7 @@ test("top-level navigation keeps Buyer filters and restores the mobile tab geome
   await expect(page.locator("#pageTitle")).toHaveText("总览");
   await expect(page.locator("#tabbar")).toBeVisible();
   assert.equal(await page.locator("#tabbar").evaluate(bar => Math.round(bar.getBoundingClientRect().bottom)), 844);
-  assert.equal(await page.locator("#tabbar").evaluate(bar => bar.offsetHeight), 56);
+  assert.equal(await page.locator("#tabbar").evaluate(bar => bar.offsetHeight), 50);
   assert.equal(page.frames().length, 1);
 });
 
@@ -518,4 +518,100 @@ test("a long life ledger paginates the view while search and category totals cov
   await page.locator("#lifeSearch").fill("最后一笔");
   await expect(page.locator("#lifeExpenseResults .expense-card")).toHaveCount(1);
   await expect(page.locator("#lifeExpenseResults")).toContainText("最后一笔");
+});
+
+test("mobile overview keeps navigation at the bottom and opens real monthly cash entries", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", viewport: { width: 430, height: 932 } });
+  await context.clock.setFixedTime(new Date("2026-01-20T04:00:00Z"));
+  await seedOrder(await open(context, "buyer"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const record = MiniInvestment.prepareRecord({ id: "monthly", name: "限定模型", category: "高达模型", quantity: 4,
+      status: "已入库", price: 320, paid: 320, date: "2026-01-11" }, null, "2026-01-11");
+    const expenses = ["2026-01-03", "2026-01-02", "2025-12-31"].map((date, index) =>
+      ({ id: "manual" + index, date, amount: 10, name: "配件" + index, category: "收藏" }));
+    await persistAllData([record], [...expenses, { id: "food", date: "2026-01-15", name: "晚饭", amount: 12, category: "食" }], "测试");
+    render();
+  });
+  await expect(page.locator(".inv-recent-empty")).toContainText("暂无待办");
+  const rows = page.locator(".cash-row");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("限定模型");
+  await expect(rows.last()).toContainText("买手到账");
+  await expect(rows.last()).toContainText("+¥596.40");
+  await expect(page.locator(".cash-summary strong")).toHaveText(["¥340", "+¥101.40", "¥238.60"]);
+  for (const [width, height] of [[320, 640], [390, 844], [430, 980], [430, 932]]) {
+    await page.setViewportSize({ width, height });
+    const tab = await page.locator("#tabbar").boundingBox();
+    const scroll = await page.locator("#pageContent").boundingBox();
+    const plus = await page.locator("#floatingAdd").boundingBox();
+    const card = await page.locator(".dashboard-cash").boundingBox();
+    assert.equal(tab.y + tab.height, height);
+    assert.equal(scroll.y + scroll.height, tab.y);
+    assert.ok(plus.y + plus.height <= card.y);
+    if (width >= 390) assert.ok(card.y + card.height <= tab.y);
+  }
+  await rows.last().click();
+  await expect(page.locator("[data-buyer-detail]")).toContainText("审计样例订单");
+  await page.locator("#headerBack").click();
+  await rows.first().click();
+  await expect(page.locator(".inv-detail")).toContainText("限定模型");
+  await page.locator("#headerBack").click();
+  await page.locator("[data-month-ledger=paid]").click();
+  await expect(page.locator("#ledgerMonthSelect")).toHaveValue("1");
+  await expect(page.locator("#ledgerYearSelect")).toHaveValue("2026");
+  assert.equal(await page.evaluate(() => state.ledger.filter), "paid");
+  await page.locator("#headerBack").click();
+  await page.locator("[data-dashboard-period=month]").click();
+  await expect(page.locator(".cash-summary")).toHaveCount(0);
+  await expect(rows).toHaveCount(4);
+  await rows.last().click();
+  await expect(page.locator("#lifeExpenseForm")).toBeVisible();
+  assert.equal(await page.evaluate(() => state.editingExpenseId), "manual1");
+});
+
+test("Home activity hides an empty month, counts quantities and links only to that month's entries", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  await context.clock.setFixedTime(new Date("2026-01-20T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.locator("#workspaceHome").click();
+  await expect(page.locator(".home-activity")).toBeHidden();
+  await seedOrder(await open(context, "buyer"));
+  await page.reload();
+  await page.waitForFunction(() => Boolean(window.wanwuReady));
+  await page.evaluate(() => window.wanwuReady);
+  await page.evaluate(async () => {
+    const records = ["2026-01-08", "2025-12-29"].map((date, i) => MiniInvestment.prepareRecord({
+      id: "test" + i, name: "模型" + i, category: "高达模型", quantity: 4,
+      status: "已入库", price: 80, paid: 80, date,
+    }, null, date));
+    const life = ["2026-01-08", "2026-01-17", "2025-12-29"].map((date, i) =>
+      ({ id: "l" + i, date, category: "食", amount: 20, name: "午饭" + i }));
+    await persistAllData(records, life, "测试");
+    render();
+  });
+  const panel = page.locator(".home-activity");
+  await expect(panel.locator("b")).toHaveText(["2", "4", "1"]);
+  for (const [route, title, selector, count] of [
+    ["life", "生活记账", ".expense-card", 2], ["collection", "新增收藏", ".record-card", 1], ["buyer-orders", "买手成交", ".buyer-ledger-card", 1],
+  ]) {
+    await page.goto(origin + "/?view=mini");
+    await expect(panel.locator("b")).toHaveText(["2", "4", "1"]);
+    await expect(panel).not.toContainText("¥");
+    await panel.locator('[data-activity="' + route + '"]').click();
+    await expect(page.locator(".archive-intro h2")).toContainText("2026 年 01 月" + title);
+    await expect(page.locator(selector)).toHaveCount(count);
+    await page.locator(selector).first().click();
+    await expect(page.locator("#headerBack")).toBeVisible();
+    await page.locator("#headerBack").click();
+    await expect(page.locator(selector)).toHaveCount(count);
+    if (route === "collection") await expect(page.locator(".record-main")).toContainText("4 件");
+    if (route === "buyer-orders") {
+      await page.locator("#headerBack").click();
+      await expect(panel).toBeVisible();
+      await panel.locator("[data-activity=buyer-orders]").click();
+    }
+    await page.locator("[data-go=" + route + "]").click();
+    await expect(page).toHaveURL(new RegExp("#/" + route + "$"));
+  }
 });

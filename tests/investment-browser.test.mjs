@@ -5535,7 +5535,7 @@ test("empty app includes five business tabs, three board sections, and the empty
   const page = await pageFor(t);
   assert.equal(await page.locator("#tabbar button").count(), 5);
   await openSection(page, "dashboard");
-  await expect(page.locator(".inv-recent")).toContainText("近期没有待处理事项");
+  await expect(page.locator(".inv-recent-empty")).toContainText("暂无待办");
   await page.locator('.inv-recent [data-inv-more="preorder"]').click();
   await expect(page.locator("#pageTitle")).toHaveText("预定待办");
   await expect(page.locator("#tabbar")).toBeVisible();
