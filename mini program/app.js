@@ -11,7 +11,10 @@ const STORAGE_COMPACTED_KEY = "wanwu-storage-compacted-v2";
 const COVER_RETRY_PARAMETER = "wanwu-cover-retry";
 const appVersion = document.querySelector('meta[name="wanwu-app-version"]')?.content || "";
 const APP_UPDATE_TARGET_KEY = "wanwu-app-update-target";
-const profileVersion = { latest: "", message: "", checkedAt: null, request: null, applying: false, progress: null, detailsOpen: false };
+const versionCheckKey = "wanwu-last-version-check:" + location.pathname;
+let lastVersionCheck = 0;
+try { lastVersionCheck = Number(localStorage.getItem(versionCheckKey)) || 0; } catch {}
+const profileVersion = { successAt: lastVersionCheck, retry: null, failed: false, latest: "", message: "", checkedAt: null, request: null, applying: false, progress: null, detailsOpen: false };
 const COMPRESSED_IMAGE_MAX_BYTES = 180 * 1024;
 const COMPRESSED_IMAGE_MAX_SIDE = 1280;
 const businessYear = () => Number(MiniInvestment.today().slice(0, 4));
@@ -1026,7 +1029,7 @@ function lifeExpensePeriods() {
   return { expenses, periodExpenses, profitDetails, period, totals: collectionLedger.totals(expenses, period.key) };
 }
 
-function lifeExpenseResults({ periodExpenses, profitDetails }) {
+function lifeExpenseResults({ periodExpenses, profitDetails, period }) {
   const search = state.lifeSearch.trim().toLowerCase();
   const matches = item => {
     const matchesCategory = state.lifeCategory === "全部" || item.category === state.lifeCategory;
@@ -1038,18 +1041,30 @@ function lifeExpenseResults({ periodExpenses, profitDetails }) {
   const limit = state.lifeLimit || 40;
   const subtotal = !["全部","收藏"].includes(state.lifeCategory)
     ? ledgerMoney(collectionLedger.totals(periodExpenses.filter(item => item.category === state.lifeCategory)).lifeExpense) : "";
+  const matched = search && collectionLedger.totals(filtered, period.key);
+  const excluded = search ? filtered.filter(row => row.type === "manual-review" || row.type === "historical-sale").length : 0;
+  const searchSummary = search ? [
+    `匹配 ${filtered.length} 笔`,
+    `支出 ${ledgerMoney(matched.manual + matched.payment + matched.buyerRefund)}`,
+    matched.revenue || matched.merchantRefund ? `收入 ${ledgerMoney(matched.revenue + matched.merchantRefund)}` : "",
+    excluded ? `${excluded} 笔待核对未计入` : "",
+    relatedProfit.length ? `${relatedProfit.length} 条跨期盈亏不计收支` : "",
+  ].filter(Boolean).join(" · ") : "";
   const dated = filtered.filter(row => row.date?.length === 10).slice(0, limit);
   const undated = filtered.filter(row => row.date?.length !== 10).slice(0, limit - dated.length);
   const profitCard = row => expenseCard({ ...row, profitOnly: true, label: "售出盈亏",
     note: [`${row.type === "sale" ? "实际到账" : row.label} ${ledgerDate(row.date)} · ${ledgerCash(row)}`, row.note].filter(Boolean).join(" · "),
     periodLabel: `盈亏归 ${ledgerDate(row.profitDate)}` });
-  return `<div class="list-meta"><span>${subtotal ? `${escapeHtml(state.lifeCategory)}类合计 ${subtotal} · ` : ""}当前显示 ${filtered.length} 笔${relatedProfit.length ? ` · ${relatedProfit.length} 条跨期盈亏` : ""}</span></div>
-    ${filtered.length || relatedProfit.length ? `<div class="expense-list">
+  return search ? `<div class="list-meta"><span><strong>${searchSummary}</strong>${subtotal ? `<br>${escapeHtml(state.lifeCategory)}类合计 ${subtotal}` : ""}</span></div>` + cards()
+    : `<div class="list-meta"><span>${subtotal ? `${escapeHtml(state.lifeCategory)}类合计 ${subtotal} · ` : ""}当前显示 ${filtered.length} 笔${relatedProfit.length ? ` · ${relatedProfit.length} 条跨期盈亏` : ""}</span></div>` + cards();
+  function cards() {
+    return filtered.length || relatedProfit.length ? `<div class="expense-list">
       ${dated.map(expenseCard).join("")}
       ${undated.length ? `<h3 class="ledger-undated">日期未补全</h3>${undated.map(expenseCard).join("")}` : ""}
       ${relatedProfit.length && limit > filtered.length ? `<h3 class="ledger-undated">跨期售出盈亏</h3>${relatedProfit.slice(0,limit-filtered.length).map(profitCard).join("")}` : ""}
       ${moreRows("life", filtered.length + relatedProfit.length, limit)}
-    </div>` : '<div class="empty-state"><p>这个期间还没有流水</p></div>'}`;
+    </div>` : `<div class="empty-state"><p>${search ? "没有匹配的流水" : "这个期间还没有流水"}</p></div>`;
+  }
 }
 
 function historicalSummary(rows, link = false) {
@@ -1998,7 +2013,7 @@ function profileSavingsCard() {
 
 function profileVersionMarkup() {
   return `<div class="account-card app-version-card" id="appVersionCard">
-      <div><h3>${unifiedRelease ? "收放有度" : "当前版本"} ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
+      <div><h3>${unifiedRelease ? "收放有度" : "当前版本"} ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p><small id="appVersionChecked"></small></div>
       <button class="app-version-button" id="refreshAppVersion" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>检查更新</span></button>
     </div>
     <section class="app-update-progress" id="appUpdateProgress" aria-labelledby="appUpdateTitle" hidden>
@@ -3868,6 +3883,9 @@ function renderProfileVersionStatus() {
   const button = card.querySelector("#refreshAppVersion");
   card.dataset.updateAvailable = String(updateAvailable);
   card.querySelector("#appVersionStatus").textContent = profileVersion.message;
+  const when = new Date(profileVersion.successAt);
+  card.querySelector("#appVersionChecked").textContent = profileVersion.successAt && Number.isFinite(when.getTime())
+    ? "上次检查成功 " + when.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   button.disabled = Boolean(profileVersion.request || profileVersion.applying);
   button.querySelector("span").textContent = profileVersion.applying ? "正在更新…"
     : profileVersion.progress?.stage === "failed" ? "重试更新" : updateAvailable ? "更新并重启" : "检查更新";
@@ -3926,9 +3944,16 @@ function renderAppUpdateProgress() {
   }).join("");
 }
 
-function checkProfileVersion() {
+function autoCheckVersion(recovered = false) {
+  if (document.hidden || state.route !== "profile" || profileVersion.applying || profileVersion.request) return;
+  if (!recovered && profileVersion.checkedAt != null && Date.now() - profileVersion.checkedAt < 30000) return;
+  return checkProfileVersion({ automatic: true });
+}
+
+function checkProfileVersion({ automatic = false, retry = false } = {}) {
   if (profileVersion.request) return profileVersion.request;
-  profileVersion.message = "正在检查更新…";
+  window.clearTimeout(profileVersion.retry);
+  if (!retry) profileVersion.message = "正在检查更新…";
   profileVersion.checkedAt = Date.now();
   profileVersion.request = (async () => {
     const url = new URL("./index.html", document.baseURI);
@@ -3936,17 +3961,23 @@ function checkProfileVersion() {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 8000);
     try {
+      // Always yield before finally clears the shared request, even when already offline.
+      await Promise.resolve();
+      if (!navigator.onLine) throw Error("offline");
       let version;
       if (unifiedRelease) {
         profileVersion.manifest = await workspace.installedRelease(controller.signal);
         version = profileVersion.manifest.version;
       } else {
         const response = await fetch(url, { cache: "no-store", signal: controller.signal });
-        if (!response.ok) throw new Error("Version check failed");
+        if (!response.ok) throw new Error("HTTP " + response.status);
         const latestPage = new DOMParser().parseFromString(await response.text(), "text/html");
         version = latestPage.querySelector('meta[name="wanwu-app-version"]')?.content;
       }
       if (!/^\d+\.\d+\.\d+$/.test(version || "")) throw new Error("Version is unavailable");
+      profileVersion.successAt = Date.now();
+      profileVersion.failed = false;
+      try { localStorage.setItem(versionCheckKey, String(profileVersion.successAt)); } catch {}
       if (appVersion && compareAppVersions(version, appVersion) < 0) {
         profileVersion.latest = appVersion;
         profileVersion.message = `当前已运行较新的 v${appVersion}`;
@@ -3955,8 +3986,26 @@ function checkProfileVersion() {
       profileVersion.latest = version;
       profileVersion.message = version === appVersion ? "已是最新版" : `发现新版 v${version}，需要重启`;
       return version;
-    } catch {
-      profileVersion.message = navigator.onLine ? "暂时无法检查更新，请重试" : "当前离线，联网后可检查更新";
+    } catch (error) {
+      profileVersion.failed = true;
+      const offline = !navigator.onLine || error.message === "offline";
+      const invalid = error.message === "Version is unavailable" || error instanceof SyntaxError || error.message?.includes("发布清单");
+      const unavailable = /^HTTP /.test(error.message) || error.message?.includes("本机服务");
+      const hint = offline ? "当前离线，联网后可检查更新"
+        : controller.signal.aborted ? "检查超时，请稍后重试"
+        : invalid ? "版本信息不完整，请稍后重试"
+        : unavailable ? "更新服务暂不可用，请稍后重试" : "无法连接更新服务，请检查网络";
+      if (automatic && !retry && !offline && !invalid) {
+        profileVersion.message = "正在重新连接更新服务…";
+        profileVersion.retry = window.setTimeout(() => {
+          if (state.route === "profile" && !document.hidden && !profileVersion.applying)
+            void checkProfileVersion({ automatic: true, retry: true });
+          else {
+            profileVersion.message = hint;
+            renderProfileVersionStatus();
+          }
+        }, 1600);
+      } else profileVersion.message = hint;
       return "";
     } finally {
       window.clearTimeout(timeout);
@@ -4018,7 +4067,7 @@ async function updateFromProfile() {
   try {
     const version = await checkProfileVersion();
     if (!version) {
-      Object.assign(profileVersion.progress, { stage: "failed", error: profileVersion.message });
+      profileVersion.progress = null;
       return;
     }
     if (state.route !== "profile") {
@@ -4114,7 +4163,7 @@ function bindProfileVersion() {
 
 function bindProfileEvents() {
   bindProfileVersion();
-  if (!profileVersion.applying && (profileVersion.checkedAt == null || Date.now() - profileVersion.checkedAt > 30000)) checkProfileVersion();
+  autoCheckVersion();
   const avatarFile = content.querySelector("#profileAvatarFile");
   const avatarButton = content.querySelector("#changeAvatar");
   avatarButton.addEventListener("click", () => avatarFile.click());
@@ -4587,7 +4636,7 @@ window.addEventListener("popstate", restoreRouteState);
 window.addEventListener("pagehide", () => { rememberFormDraft(); rememberRouteState(); });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void refreshWorkspaceData().catch(() => {});
-  if (!document.hidden && state.route === "profile" && !profileVersion.applying) checkProfileVersion();
+  autoCheckVersion();
 });
 function markCollectionCoverLoaded(image) {
   if (!image.matches?.("img[data-record-image]") || !image.complete || !image.naturalWidth || image.classList.contains("loaded")) return;
@@ -4637,6 +4686,10 @@ content.addEventListener("error", (event) => {
   window.lucide?.createIcons?.();
 }, true);
 window.addEventListener("online", () => {
+  if (profileVersion.failed) {
+    profileVersion.checkedAt = null;
+    autoCheckVersion(true);
+  }
   if (state.route !== "collection" || !state.failedCovers.size) return;
   const scrollTop = content.scrollTop;
   retryCollectionCovers();
