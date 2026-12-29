@@ -5585,6 +5585,7 @@ test('data and logs commit together; failed mirror or IndexedDB writes and stale
     assert.equal(result, false); assert.deepEqual(await page.evaluate(() => operationStore.archive()), initial); assert.equal(await page.evaluate(key => JSON.parse(localStorage.getItem(key))[0].amount, lifeKey), 18);
   }
   const second = await page.context().newPage(); await second.goto(page.url()); await second.evaluate(() => window.wanwuReady);
+  await second.evaluate(() => navigate("life-add", { editingId: "atomic" }));
   await page.evaluate(async () => { state.lifeRecords[0].amount = 20; await saveLifeRecords(); });
   const stale = await second.evaluate(async () => { state.lifeRecords[0].amount = 80; return await saveLifeRecords(); }); assert.equal(stale, false);
   await second.reload(); await second.evaluate(() => window.wanwuReady); assert.equal(await second.evaluate(() => state.lifeRecords[0].amount), 20);
