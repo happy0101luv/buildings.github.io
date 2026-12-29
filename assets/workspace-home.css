@@ -46,3 +46,13 @@
   .view-controls { gap: 6px; }
   .view-controls button { padding-inline: 8px; font-size: 12px; }
 }
+
+.workspace-main { padding-block:clamp(24px,6vh,62px) 16px }
+.home-extras{padding-bottom:26px}.home-quick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.home-quick a,.home-tasks{background:#fffefa;border:1px solid var(--line);border-radius:13px}
+.home-quick a{display:grid;place-items:center;padding:13px 2px;font-size:14px;font-weight:650;color:#593937}
+.home-tasks{margin-top:16px;padding:4px 18px 8px}
+.home-tasks h2{font-size:16px;margin:12px 0 8px}.home-tasks a{display:flex;align-items:center;justify-content:space-between;font-size:14px;padding:12px 0;border-top:1px solid var(--line)}
+.home-tasks a::after{content:"›";color:var(--red);font-weight:bold}
+.home-quick a:hover,.home-tasks a:hover{color:var(--red)}
+@container(max-width:380px){.home-quick{gap:5px}.home-quick a{font-size:12px}}

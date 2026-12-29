@@ -100,6 +100,30 @@
       return [{ title, businessDate: (receipt || previous).date, amountCents: previous && receipt && !delta ? null : delta }];
     });
   }
+  function buyerAction(old, next, meta) {
+    if (!next) return ['删除买手订单', ''];
+    const facts = scope.MiniBuyerBackup.summary(next);
+    if (!old) return ['新增买手订单', next.purchaseDate || next.dealDate || ''];
+    if (!equal(old.adjustments ?? [], next.adjustments ?? [])) {
+      const changed = (next.adjustments ?? []).find(row => !old.adjustments?.some(item => equal(item, row)));
+      const removed = (old.adjustments ?? []).find(row => !next.adjustments?.some(item => item.id === row.id));
+      return [!changed ? '移除买手售后款项' : changed.cents < 0 ? '买手售后退款' : '买手售后补收', changed?.date || removed?.date || ''];
+    }
+    if (facts.receiptDate && (next.receiptReviewed !== old.receiptReviewed || facts.receiptDate !== scope.MiniBuyerBackup.summary(old).receiptDate
+      || next.payoutAmount !== old.payoutAmount || next.wechatAmount !== old.wechatAmount)) {
+      return [facts.needsReceipt ? '登记买手预计到账' : '核实买手到账', facts.receiptDate];
+    }
+    if (meta.buyerReview) return [meta.reason || '核对买手账单', next.purchaseDate || ''];
+    if (old.confirmedDate !== next.confirmedDate) return [next.confirmedDate ? '买家确认收货' : '撤回买家确认', next.confirmedDate || old.confirmedDate];
+    if (old.shippedDate !== next.shippedDate) return [next.shippedDate ? '登记买手发货' : '撤回买手发货', next.shippedDate || old.shippedDate];
+    if (old.sellerPostage !== next.sellerPostage || old.sellerPostageDate !== next.sellerPostageDate) return ['修改买手实付运费', facts.freightDate || ''];
+    if (old.sold !== next.sold) return [next.sold ? '登记买手成交' : '取消买手成交', next.dealDate || old.dealDate || ''];
+    if (old.afterSale !== next.afterSale) return [next.afterSale ? '标记售后待处理' : '结束售后处理', ''];
+    if (old.purchaseDate !== next.purchaseDate || old.cost !== next.cost) return ['更正买手购入', next.purchaseDate || ''];
+    if (old.overlapPending !== next.overlapPending) return ['重新核对买手收付', next.purchaseDate || ''];
+    return ['修改买手订单', ''];
+  }
+
   function derive(before, after, meta = {}) {
     const at = meta.occurredAt || new Date().toISOString(); const actionId = meta.actionId || uuid(); const result = [];
     const emit = event => result.push({ version: 1, id: `op:${actionId}:${result.length}`, actionId, occurredAt: at, sortAt: at, actor: meta.actor || '本地镜像', source: meta.mode || 'manual', parentId: '', amountCents: null, businessDate: '', ...event });
@@ -235,8 +259,8 @@
       if (equal(old, next)) continue;
       const previous = scope.MiniBuyerBackup.logFields(old), current = scope.MiniBuyerBackup.logFields(next);
       const type = !old ? 'create' : !next ? 'delete' : 'edit';
-      emit({ module: 'buyer', type, title: meta.buyerReview ? '核对买手账单' : `${types[type]}买手订单`, entityId: id, entityName: next?.name || old?.name,
-        businessDate: current?.结算日 || next?.confirmedDate || next?.dealDate || next?.purchaseDate || '', before: previous, after: current, changes: changes(previous, current) });
+      const [title, businessDate] = buyerAction(old, next, meta);
+      emit({ module: 'buyer', type, title, entityId: id, entityName: next?.name || old?.name, businessDate, before: previous, after: current, changes: changes(previous, current) });
     }
     const categoryChange = changes({ 分类设置: categories(before.collectionCategories) }, { 分类设置: categories(after.collectionCategories) });
     if (categoryChange.length) {

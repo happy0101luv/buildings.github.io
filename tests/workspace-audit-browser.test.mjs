@@ -110,6 +110,10 @@ test("an after-sales flag preserves earnings and dated refunds update one order 
   await buyer.locator("[data-adjustment-date]").fill("2026-02-03");
   await saveOrder(buyer);
   await expect(buyer.locator("#profitValue")).toHaveText("+¥81.40");
+  await buyer.locator("#profitPeriod").selectOption("2026-02");
+  await expect(buyer.locator("#profitValue")).toHaveText("−¥20.00");
+  await buyer.locator("#profitPeriod").selectOption("2026-01");
+  await expect(buyer.locator("#profitValue")).toHaveText("+¥101.40");
   const totals = () => account.evaluate(() => {
     const rows = allLifeExpenses();
     return [rows.length, ...["2025-12", "2026-01", "2026-02"].map(period => {
@@ -199,6 +203,20 @@ test("Buyer restores edited text and unsaved receipts and recognizes address-fir
   await buyer.reload();
   await expect(name).toHaveValue("未保存的测试订单");
   await expect(buyer.locator("#receiptCount")).toHaveText("1 / 5 张");
+  await buyer.locator("[data-remove-photo]").click();
+  await expect(buyer.locator("#receiptCount")).toHaveText("0 / 5 张");
+  await buyer.reload();
+  await expect(name).toHaveValue("未保存的测试订单");
+  await expect(buyer.locator("#receiptCount")).toHaveText("0 / 5 张");
+  await buyer.locator("#receipts").setInputFiles({ name: "replacement.png", mimeType: "image/png", buffer: image });
+  await expect(buyer.locator("#receiptCount")).toHaveText("1 / 5 张");
+  await buyer.reload();
+  await expect(buyer.locator("#receiptCount")).toHaveText("1 / 5 张");
+  await buyer.locator("#saveRecord").click();
+  await expect(buyer.locator("#editor")).toBeHidden();
+  await buyer.reload();
+  await buyer.locator(".card-title").click();
+  await expect(buyer.locator(".detail-receipts img")).toHaveCount(1);
   const { parseShippingDetails } = await import("../buyer/shipping-address.mjs");
   assert.deepEqual(parseShippingDetails("深圳市测试花园A7栋904 陈小明 13800000000"), {
     recipient: "陈小明", phone: "13800000000", address: "深圳市测试花园A7栋904",
@@ -320,4 +338,184 @@ test("a stalled buyer database stops loading, keeps the editor accessible, and c
   await expect(page.getByText("还没有交易记录")).toBeVisible();
   await expect(page.locator("#shipCount")).toHaveText("0");
   assert.equal(await page.evaluate(() => window.buyerStorageOpens), 2);
+});
+
+test("a manual purchase stays single before settlement, after reload and after later settlement", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const buyer = await open(context, "buyer");
+  const page = await open(context, "my");
+  const expense = () => page.evaluate(() => savingsExpenseTotal("2026-02"));
+  await page.evaluate(async () => {
+    await persistAllData([], [{ id: "manual", name: "模型 A", category: "收藏", amount: 320, date: "2026-02-10" }], "新增支出");
+    render();
+  });
+  const saved = await buyer.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    return saveRecord(normalizeRecord({ id: crypto.randomUUID(), name: "模型 A", purchaseDate: "2026-02-10", cost: 32000 }));
+  });
+  await page.locator('[data-go="buyer-orders"]').click();
+  await page.locator(".buyer-ledger-card").click();
+  assert.equal(await expense(), 320);
+  await page.locator('input[name="links"]').check();
+  await page.locator('select[name="choice"]').selectOption("link");
+  await page.locator('[data-buyer-review] button[type=submit]').click();
+  await expect(page.locator("[data-buyer-review]")).toHaveCount(0);
+  assert.equal(await expense(), 320);
+  await page.reload();
+  await expect(page.locator("[data-unlink-order]")).toBeVisible();
+  assert.equal(await expense(), 320);
+  await buyer.evaluate(async id => {
+    const { getRecordDetail, saveRecord } = await import("./workspace-records.js");
+    const before = await getRecordDetail(id);
+    await saveRecord({ ...before, sold: true, buyer: "测试", channel: "xianyu", dealDate: "2026-03-01", shippedDate: "2026-03-02",
+      confirmedDate: "2026-03-05", payoutDate: "2026-03-07", price: 42000, payoutAmount: 42000, expectedFee: 0,
+      sellerPostage: 0, mailMode: "collect", shippingBasis: "by-method" });
+  }, saved.id);
+  await expect.poll(() => page.evaluate(() => collectionLedger.totals(allLifeExpenses(), "2026-03").profit)).toBe(10000);
+  assert.equal(await expense(), 320);
+  await page.locator("[data-unlink-order]").click();
+  await page.getByRole("dialog").getByRole("button", { name: "解除合并" }).click();
+  await expect.poll(expense).toBe(640);
+});
+
+test("an estimated payout date alone cannot settle an order, and a verified amount survives re-editing", async t => {
+  const page = await open(await contextFor(t), "buyer");
+  const id = await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const record = await saveRecord(normalizeRecord({ id: crypto.randomUUID(), name: "模型 B", purchaseDate: "2026-02-10", cost: 32000,
+      sold: true, buyer: "买家", channel: "xianyu", dealDate: "2026-03-01", shippedDate: "2026-03-02", confirmedDate: "2026-03-05",
+      price: 42000, mailMode: "collect", shippingBasis: "by-method", feeBasis: "xianyu-estimate", payoutBasis: "calculated" }));
+    return record.id;
+  });
+  await page.reload();
+  const enter = async (name, value) => {
+    await page.locator(".card-title").click();
+    await page.locator("#editRecord").click();
+    await page.locator('[name="' + name + '"]').evaluate((input, value) => {
+      input.value = value;
+      for (const name of ["input", "change"]) input.dispatchEvent(new Event(name, { bubbles: true }));
+    }, value);
+    await saveOrder(page);
+  };
+  const summary = () => page.evaluate(async id => {
+    const { accounting, getRecordDetail } = await import("./workspace-records.js");
+    const facts = accounting(await getRecordDetail(id));
+    return [facts.needsReceipt, facts.posted, facts.profit];
+  }, id);
+  await enter("payoutDate", "2026-03-07");
+  assert.deepEqual(await summary(), [true, false, null]);
+  await expect(page.locator("#reviewCount")).toHaveText("1");
+  await enter("verifiedPayout", "415");
+  assert.deepEqual(await summary(), [false, true, 9500]);
+  await enter("price", "430");
+  assert.deepEqual(await summary(), [false, true, 9500]);
+});
+
+test("collection handoff retains the original payment and the ledger can explain its source", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const item = MiniInvestment.prepareRecord({ id: "source-a", name: "模型 C", category: "高达模型", quantity: 1,
+      status: "已入库", price: 320, paid: 320, date: "2026-02-10" }, null, "2026-02-10");
+    await persistAllData([item], [], "收藏购入");
+    navigate("record-detail", { kind: "collection", id: item.id });
+  });
+  await page.locator("[data-buyer-handoff]").click();
+  await expect(page.locator("#originItem")).toHaveValue("source-a");
+  await expect(page.locator('[name="name"]')).toHaveValue("模型 C");
+  await page.locator("#saveRecord").click();
+  await expect(page.locator("#editor")).toBeHidden();
+  await page.getByRole("link", { name: "返回原页" }).click();
+  await expect(page.locator("[data-buyer-handoff]")).toContainText("打开关联买手订单");
+  const account = await open(context, "wanwu");
+  await account.locator("#yearSelect").selectOption("2026");
+  await account.locator('[data-statement="paid"]').click();
+  await expect(account.locator("#ledgerYearSelect")).toHaveValue("2026");
+  await expect(account.locator("#ledgerRows")).toContainText("藏品 ¥320 · 买手 ¥0 · 手工 ¥0");
+  assert.equal(await account.evaluate(() => state.buyerOrders[0].collectionId), "source-a");
+  await account.locator("#ledgerSource").selectOption("collection");
+  await expect(account.locator("#ledgerRows .expense-card")).toHaveCount(1);
+});
+
+test("home tasks open the matching Buyer filter, and a buyer-only ledger has a dashboard", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const buyer = await open(context, "buyer");
+  await buyer.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    await saveRecord(normalizeRecord({ id: crypto.randomUUID(), name: "待发货样例", purchaseDate: "2026-02-10", cost: 32000,
+      sold: true, channel: "xianyu", buyer: "买家", price: 42000, dealDate: "2026-03-01" }));
+  });
+  const home = await open(context);
+  await expect(home.locator(".home-tasks")).toContainText("1 单待发货");
+  await home.locator(".home-tasks a").first().click();
+  await expect(home.locator('#filters [data-filter="ship"]')).toHaveAttribute("aria-pressed", "true");
+  const page = await open(context, "wanwu");
+  await page.locator("#yearSelect").selectOption("2026");
+  await expect(page.locator(".annual-amount")).toContainText("320");
+  await expect(page.locator(".inv-recent")).toContainText("买手 · 待发货");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+});
+
+test("independent double-purchase, stale edit and backup comparison", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const b = await open(context, "buyer");
+  const saved = await seedOrder(b);
+  const page = await open(context, "my");
+  const editor = await open(context, "wanwu");
+  await editor.evaluate(() => navigate("life-add"));
+  const form = editor.locator("#lifeExpenseForm");
+  await form.locator('[name="name"]').fill("审计样例订单");
+  await form.locator('[data-life-pick="收藏"]').click();
+  await form.locator('[name="amount"]').fill("495");
+  await form.locator('[name="date"]').evaluate(input => { input.value = "2025-12-24"; input.dispatchEvent(new Event("change")); });
+  await editor.locator("#formSaveButton").click();
+  await editor.getByRole("dialog", { name: "已有一笔相同的买手付款" }).getByRole("button", { name: "确认为独立支出" }).click();
+  const total = () => page.evaluate(() => collectionLedger.totals(allLifeExpenses()).payment);
+  await expect.poll(total).toBe(99000);
+  const stale = await b.evaluate(async old => {
+    const { saveRecord } = await import("./workspace-records.js");
+    try { await saveRecord({ ...old, name: "不应覆盖" }); return false; } catch (error) { return error.message.includes("其他页面"); }
+  }, saved);
+  assert.equal(stale, true);
+  const archive = await page.evaluate(() => buildDataArchive());
+  const target = await open(await contextFor(t, { serviceWorkers: "block" }), "my");
+  const upload = p => p.locator("#backupImportFile").setInputFiles({ name: "copy.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(archive)) });
+  await upload(target);
+  await target.locator("[data-workspace-confirm]").click();
+  await target.locator("[data-buyer-import-confirm]").click();
+  await expect.poll(() => target.evaluate(() => collectionLedger.totals(allLifeExpenses()).payment)).toBe(99000);
+  archive.buyerOrders[0].address = "新地址保密测试";
+  archive.buyerOrders[0].sellerPostage = 1200;
+  archive.buyerOrders[0].sellerPostageDate = "2026-01-03";
+  await upload(page);
+  await page.locator("[data-workspace-confirm]").click();
+  const diff = page.locator("[data-buyer-preview-row] details");
+  await expect(diff).toContainText("实付运费");
+  await expect(diff).toContainText("内容已隐藏");
+  await expect(diff).not.toContainText("新地址保密测试");
+  await expect(page.locator("[data-buyer-use]")).not.toBeChecked();
+  await page.locator("[data-import-cancel]").click();
+  assert.equal(await total(), 99000);
+});
+
+test("a long life ledger paginates the view while search and category totals cover all records", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(() => {
+    state.lifeRecords = Array.from({ length: 3000 }, (_, index) => ({
+      id: "l" + index, name: index === 2999 ? "最后一笔" : "午饭", amount: 12, category: "食",
+      date: index === 2999 ? "2026-02-01" : "2026-02-02",
+    }));
+    Object.assign(state, { lifeYear: 2026, lifePeriod: "year", lifeCategory: "食" });
+    navigate("life");
+  });
+  await expect(page.locator("#lifeExpenseResults .expense-card")).toHaveCount(40);
+  await expect(page.locator("#lifeExpenseResults")).toContainText("食类合计 ¥36,000");
+  await page.locator("[data-load-rows]").click();
+  await expect(page.locator("#lifeExpenseResults .expense-card")).toHaveCount(80);
+  await page.locator("#lifeSearch").fill("最后一笔");
+  await expect(page.locator("#lifeExpenseResults .expense-card")).toHaveCount(1);
+  await expect(page.locator("#lifeExpenseResults")).toContainText("最后一笔");
 });

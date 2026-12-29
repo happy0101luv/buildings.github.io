@@ -886,7 +886,14 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .buyer-ledger-money dt, .buyer-detail-fields dt { color: var(--muted); font-size: .75rem; }
 .buyer-ledger-money dd, .buyer-detail-fields dd { margin: 3px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; font-weight: 650; }
 .buyer-detail-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.buyer-detail .ledger-statement { margin-bottom: 12px; }
+.buyer-detail .ledger-statement { margin-bottom: 12px; padding: 14px; }
+.buyer-detail .ledger-statement h3 { margin: 0 0 12px; font-size: 16px; }
+.buyer-detail .finance-actions { margin-bottom: 12px; }
+.buyer-detail .buyer-detail-fields { row-gap: 14px; }
+.buyer-detail .buyer-review { justify-items: stretch; }
+.buyer-review input { accent-color: var(--red); }
+.buyer-review select { width: 100%; min-height: 40px; }
+.buyer-review [role="alert"] { color: var(--red); margin: 0; }
 .buyer-detail [data-buyer-receipt-preview] img { display: block; max-width: 100%; max-height: 70vh; margin-top: 10px; object-fit: contain; }
 .buyer-receipts { display: flex; flex-wrap: wrap; gap: 8px; }
 .buyer-review { display: grid; gap: 10px; justify-items: start; }
@@ -944,3 +951,23 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 }
 :root[data-workspace-section="home"] .mini-header { display: none; }
 :root[data-workspace-section="home"] .page-scroll { top: 0; scroll-behavior: auto; }
+
+.finance-link,.finance-note{display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;color:#50483e;font-size:13px;text-align:left;line-height:1.5;flex-wrap:wrap}
+.finance-link{padding:12px 14px;background:#fffefa;border:1px solid #e0d9cd;border-radius:12px;font-weight:650;text-decoration:none;cursor:pointer;min-height:44px}
+.finance-link span,.finance-link small,.finance-note{font-weight:400;color:#71685e}
+.finance-link:hover{border-color:#c6ab96}.finance-note{margin:6px 0 10px}
+.finance-actions{display:grid;gap:8px}
+button.savings-expense-row{width:100%;text-align:left;cursor:pointer;background:transparent}
+.expense-list,.collection-list{padding-bottom:64px}
+@media(min-width:940px){html[data-workspace-view="web"] .page:has(>.annual-card){display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);align-content:start;align-items:start;column-gap:18px}
+html[data-workspace-view="web"] .page:has(>.annual-card)>*{grid-column:1/-1}
+html[data-workspace-view="web"] .page:has(>.annual-card)>.annual-card{grid-column:1;grid-row:2}
+html[data-workspace-view="web"] .page:has(>.annual-card)>.inv-panel{grid-column:2;grid-row:2;margin-top:0;align-self:stretch}}
+.annual-card + .finance-link, .inv-recent .finance-link { margin-top: 10px; }
+
+[data-statement][role="button"] { cursor: pointer; }
+.ledger-record-tools .year-select { min-height: 40px; width: 100%; max-width: none; }
+.ledger-record-tools .ledger-toggle button { padding-inline: 3px; min-width: 0; }
+.ledger-record-tools small { color: var(--muted); }
+.buyer-import-item details { overflow-wrap: anywhere; font-size: 13px; }
+.buyer-import-item summary { cursor: pointer; padding-block: 8px; }

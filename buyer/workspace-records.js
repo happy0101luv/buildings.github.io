@@ -1,10 +1,10 @@
 import '../mini%20program/investment-data.js?v=1.3.28';
-import '../mini%20program/collection-ledger.js?v=1.3.41';
+import '../mini%20program/collection-ledger.js?v=1.4.0';
 import '../mini%20program/data-utils.js?v=1.3.18';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.3.41';
-import '../mini%20program/operation-store.js?v=1.3.44';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.3.41';
+import '../mini%20program/buyer-backup.js?v=1.4.0';
+import '../mini%20program/operation-store.js?v=1.4.0';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.0';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -45,20 +45,36 @@ async function readCurrent() {
   return store.getState();
 }
 
+export async function collectionSources(orderId) {
+  const { snapshot } = await readCurrent();
+  const used = new Set((snapshot.buyerOrders ?? []).filter(order => order.id !== orderId).map(order => order.collectionId));
+  const ledger = globalThis.MiniCollectionLedger;
+  return snapshot.records.filter(row => row.status === '已入库' && !row.archived && !used.has(String(row.id)))
+    .map(row => {
+      const rows = ledger.paymentRows(row);
+      return { id: String(row.id), name: row.name, date: globalThis.MiniInvestment.purchaseDateOf(row),
+        cost: ledger.totals(rows).paidNet, store: row.preorderShop || '', paid: rows.length > 0 || row.paid === 0 };
+    }).filter(row => row.paid && row.cost >= 0);
+}
+
 export async function readDraftPhotos(id) {
   await ready();
-  return (await store.getState(id))?.photos;
+  return (await store.getState(id))?.photos?.map(photo => photo.bytes
+    ? { name: photo.name, blob: new Blob([photo.bytes], { type: photo.type }) } : photo);
 }
 
 export async function saveDraftPhotos(id, photos) {
   await ready();
-  return store.saveBuyerDraftPhotos(id, photos);
+  // WebKit may reject Blob/File in IndexedDB. Preserve the compressed bytes and MIME type.
+  const serialized = photos && await Promise.all(photos.map(async photo => photo.blob
+    ? { name: photo.name, type: photo.blob.type, bytes: await photo.blob.arrayBuffer() } : photo));
+  return store.saveBuyerDraftPhotos(id, serialized);
 }
 
 export function accounting(order) {
   const facts = data.summary(order);
   const stage = tradeStatus(order);
-  return { ...facts, stage: order.afterSale ? 'review' : facts.posted ? 'settled' : stage === 'settled' ? 'review' : stage };
+  return { ...facts, stage: order.afterSale || facts.needsOverlap || facts.needsReceipt ? 'review' : facts.posted ? 'settled' : stage === 'settled' ? 'review' : stage };
 }
 
 export const statusOf = order => accounting(order).stage;

@@ -7,6 +7,7 @@ import { extname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 await import("../mini program/investment-data.js");
+await import("../mini program/collection-ledger.js");
 await import("../mini program/data-utils.js");
 await import("../mini program/operation-store.js");
 await import("../mini program/investment-fixtures.js");
@@ -619,32 +620,32 @@ test("ordinary cached covers travel in a backup without creating a cover conflic
   await expect(copy.locator('[data-record-id="packed-ordinary-cover"] img')).toHaveAttribute("src", testImage);
 });
 
-test("collection ledger defaults a V3 sale, lets it be verified, and round-trips the same sale", async t => {
+test("collection ledger stages a V3 sale, lets it be verified, and round-trips the same sale", async t => {
   const sold = { id: "legacy-sold-example", name: "历史藏品", category: "其他", series: "旧档", status: "已卖出", quantity: 1, price: 520, paid: 520, soldPrice: 514, date: "2026-02-10" };
   const other = { ...sold, id: "legacy-buy-example", name: "普通收藏", status: "已入库", price: 9480, paid: 9480, soldPrice: null };
   const original = { version: 3, records: [sold, other], lifeRecords: [{ id: "manual-only", name: "餐费", category: "食", amount: 20, date: "2026-11-01" }] };
   const page = await pageFor(t, { [key]: JSON.stringify(original.records), [lifeKey]: JSON.stringify(original.lifeRecords) }, 390, false);
   await openSection(page, "life");
   await page.locator('[data-life-category="收藏"]').click();
-  await expect(page.locator(".life-investment .big-money")).toHaveText("¥10,006");
+  await expect(page.locator(".life-investment .big-money")).toHaveText("¥10,000");
   await expect(page.getByText("查看金额明细", { exact: true })).toHaveCount(0);
   await expect(page.getByText("历史到账已默认补录", { exact: true })).toHaveCount(0);
   await openSection(page, "dashboard");
-  await expect(page.getByRole("button", { name: /收藏账单/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /查看收藏账单/ })).toBeVisible();
   await openCollectionLedger(page);
   const net = page => page.locator(".ledger-statement-head strong");
-  await expect(net(page)).toHaveText("¥10,006");
+  await expect(net(page)).toHaveText("¥10,000");
   await expect(page.locator(".ledger-amounts")).toContainText("收藏现金净流出");
   await page.locator('[data-ledger-period="month"]').click();
   await expect(net(page)).toHaveText("¥0");
   await page.locator('[data-ledger-period="year"]').click();
   await page.locator('[data-ledger-filter="history"]').click();
-  await expect(page.locator("#ledgerRows")).toContainText("按旧成交价及 2026 年默认补录");
+  await expect(page.locator("#ledgerRows")).toContainText("按成交价估算，未计入收支");
   await page.locator("[data-ledger-review]").check();
   await page.locator("#ledgerHistoryBatch").click();
   const dialog = page.locator("dialog.inv-modal");
   await expect(dialog.locator('[name="amount-0"]')).toHaveValue("514");
-  await expect(dialog.locator('[name="date-0"]')).toHaveValue("2026");
+  await expect(dialog.locator('[name="date-0"]')).toHaveValue("");
   await dialog.locator('[name="date-0"]').fill("");
   await dialog.getByRole("button", { name: "确认保存" }).click();
   await expect(dialog).toHaveCount(0);
@@ -654,6 +655,7 @@ test("collection ledger defaults a V3 sale, lets it be verified, and round-trips
   await page.locator("#ledgerHistoryBatch").click();
   await expect(dialog.locator('[name="amount-0"]')).toHaveValue("514");
   await dialog.locator('[name="date-0"]').fill("2026-10-01");
+  await expect(dialog.locator("[data-receipt-preview]")).toContainText("2026");
   await dialog.getByRole("button", { name: "确认保存" }).click();
   await expect(net(page)).toHaveText("¥10,006");
   await page.locator('[data-ledger-filter="profit"]').click();
@@ -680,10 +682,10 @@ test("collection ledger defaults a V3 sale, lets it be verified, and round-trips
   await beginImport(copy, original);
   await expect(copy.locator("#importPage h2")).toHaveText("导入完成");
   const report = copy.locator("#importLegacyReceipts");
-  await expect(report.locator("summary")).toHaveText("已补录 1 笔历史售出");
+  await expect(report.locator("summary")).toHaveText("1 笔历史售出待核对");
   await report.locator("summary").click();
   await expect(report.locator("dd")).toContainText("¥514");
-  await expect(report.locator("dd")).toContainText("2026 年到账");
+  await expect(report.locator("dd")).toContainText("成交参考 · 未计入实收");
   await importArchiveFile(copy, backup);
   await importArchiveFile(copy, backup);
   await beginImport(copy, original);
@@ -2435,10 +2437,10 @@ test("collection ledger round-trips the supplied V3 sample in an isolated browse
   const page = await pageFor(t, null, 390, false);
   await beginImport(page, buffer);
   await expect(page.locator("#importPage h2")).toHaveText("导入完成");
-  await expect(page.locator("#importLegacyReceipts summary")).toHaveText(`已补录 ${expected.history} 笔历史售出`);
+  await expect(page.locator("#importLegacyReceipts summary")).toHaveText(`${expected.history} 笔历史售出待核对`);
   const totals = page => page.evaluate(year => {
     const rows = allLifeExpenses();
-    const history = rows.filter(row => row.defaultedReceipt);
+    const history = rows.filter(row => row.type === "historical-sale");
     return { paid: collectionLedger.totals(rows).payment, paidInYear: collectionLedger.totals(rows, year).payment,
       history: history.length, historicalProfit: history.reduce((sum, row) => sum + row.profitCents, 0), life: state.lifeRecords.length };
   }, year);
@@ -2446,9 +2448,9 @@ test("collection ledger round-trips the supplied V3 sample in an isolated browse
   await openSection(page, "life");
   await page.locator('#lifeYearSelect').selectOption(year);
   await page.locator('[data-life-category="收藏"]').click();
-  await expect(page.locator(".life-investment .big-money")).toHaveText(asMoney(expected.paidInYear - expected.historicalProfit));
+  await expect(page.locator(".life-investment .big-money")).toHaveText(asMoney(expected.paidInYear));
   const sign = expected.historicalProfit < 0 ? "-" : expected.historicalProfit > 0 ? "+" : "";
-  await expect(page.locator(".investment-split")).toContainText(sign + asMoney(expected.historicalProfit));
+  await expect(page.locator("[data-statement=history]")).toContainText(sign + asMoney(expected.historicalProfit));
   await openCollectionLedger(page);
   await page.locator('[data-ledger-filter="history"]').click();
   await expect(page.locator("[data-ledger-review]")).toHaveCount(expected.history);
@@ -2462,6 +2464,26 @@ test("collection ledger round-trips the supplied V3 sample in an isolated browse
   await importArchiveFile(copy, buffer);
   assert.deepEqual(await totals(copy), expected);
   assert.equal(await copy.evaluate(() => collectionLedger.totals(allLifeExpenses(), "2027").profit), 0);
+  const nextYear = await pageFor(t, null, 390, false, { instant: "2027-01-02T04:00:00Z" });
+  await importArchiveFile(nextYear, buffer);
+  assert.deepEqual(await totals(nextYear), expected);
+  const reviewed = await page.evaluate(async () => {
+    const row = allLifeExpenses().find(item => item.type === "historical-sale" && item.profitCents === -600);
+    if (!row) return false;
+    state.records = state.records.map(record => record.id === row.recordId
+      ? collectionLedger.setReceipt(record, row.saleId, { amount: row.cents / 100, date: "2026-12-03" }) : record);
+    if (!await saveRecords("核实历史实收")) throw Error("未能保存核实结果");
+    return true;
+  });
+  if (reviewed) {
+    const verified = await downloadBackup(page);
+    const restored = await pageFor(t, null, 390, false);
+    await importArchiveFile(restored, verified);
+    await importArchiveFile(restored, buffer);
+    const data = await totals(restored);
+    assert.equal(data.history, expected.history - 1);
+    assert.equal(await restored.evaluate(() => collectionLedger.totals(allLifeExpenses(), "2026").net), expected.paidInYear + 600);
+  }
 });
 
 const auditPreorder = (id, price = 1000, paid = 100, date = "2026-12-01") => auditInvestment.prepareRecord({
@@ -2621,6 +2643,12 @@ test("money cards keep six-digit amounts and cents on one line at phone widths",
     { ...base, id: "wide-profit", name: "盈利高金额", status: "已卖出", price: 0, paid: 0, soldPrice: limit },
     { ...base, id: "wide-stock", name: "库存高金额", status: "已入库", price: limit, paid: limit },
   ].map(record => auditInvestment.prepareRecord(record, null, baseDate));
+  // These are verified receipts. A historical deal price on its own cannot create earnings.
+  const { MiniCollectionLedger: ledger } = globalThis;
+  for (const index of [0, 1]) {
+    const sold = ledger.migrateRecord(records[index], baseDate);
+    records[index] = ledger.setReceipt(sold, ledger.salePaymentState(sold).sale.id, { amount: limit, date: baseDate });
+  }
   records.push(auditInvestment.beginPreorderSale(preorder, { id: "wide-buyer", date: baseDate, platform: "闲鱼", expectedAmount: limit }, baseDate));
   const page = await pageFor(t, { [key]: JSON.stringify(records), [savingsKey]: JSON.stringify({ currentBalance: limit }) }, 320, false);
   const tab = route => openSection(page, route);

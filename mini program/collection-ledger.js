@@ -13,6 +13,8 @@
     : sale.actualAmountCents - activeRefunds(sale).reduce((sum, refund) => sum + refund.amountCents, 0);
   const saleClosed = sale => Boolean(sale?.closed || sale?.returned || sale?.voided);
   const isDefaultReceipt = sale => sale.dateSource === "legacy_default";
+  const isHistorical = sale => sale?.source === "legacy_deal" && !sale.receiptCleared && !saleClosed(sale)
+    && sale.actualAmountCents == null && !activeReceipts(sale).length && !activeRefunds(sale).length;
   const hasValue = (item, key) => item?.[key] != null && item[key] !== "";
   const refundLimit = sale => Math.max(sale.actualAmountCents ?? 0, sale.orderAmountCents ?? 0,
     sale.source === "preorder" ? 0 : sale.dealAmountCents ?? 0);
@@ -256,12 +258,13 @@
     const corrected = reconcileLegacyParts(record);
     const sales = requiresSale ? [...savedSales, ordinarySale(record, legacySaleId)]
       : restoreHiddenSale && duplicateDefault ? savedSales.slice(0, -1) : record.saleTransactions;
-    const year = today.slice(0, 4);
     const transactions = sales?.map(sale => {
       if (restoreHiddenSale && sale === hidden) return { ...sale, voided: false, reviewedCancellation: sale.saleStateChangedAt || "" };
-      if (sale.source !== "legacy_deal" || saleClosed(sale) || sale.receiptCleared || sale.receiptReviewedAt || sale.actualAmountCents != null
-        || !validCents(sale.dealAmountCents) || activeRefunds(sale).length || (sale.dealDate || "").slice(0, 4) > year) return sale;
-      return { ...sale, actualAmountCents: sale.dealAmountCents, actualDate: year, dateSource: "legacy_default" };
+      // Preserve reviewed, split and refunded sales. Only retract the old synthetic receipt.
+      if (!isDefaultReceipt(sale) || sale.source !== "legacy_deal" || saleClosed(sale) || sale.receiptCleared
+        || sale.receiptReviewedAt || sale.receipts || activeRefunds(sale).length || sale.actualAmountCents !== sale.dealAmountCents) return sale;
+      const { actualAmountCents, actualDate, dateSource, ...facts } = sale;
+      return { ...facts, legacyDefaultYear: actualDate };
     });
     const salesChanged = requiresSale || transactions?.some((sale, index) => sale !== sales[index]);
     if (!requiresPayment && !salesChanged && !fixCancelledStock && !falseStock) return corrected;
@@ -351,7 +354,7 @@
     const sale = sales.findLast(entry => !saleClosed(entry)) || sales.at(-1);
     const received = sale?.actualAmountCents ?? null;
     const expected = sale?.dealAmountCents ?? I.cents(record.soldPrice, true) ?? 0;
-    const open = !saleClosed(sale) && (Boolean(sale) || record.status === "已卖出");
+    const open = !isHistorical(sale) && !saleClosed(sale) && (Boolean(sale) || record.status === "已卖出");
     const remaining = open && (received == null || buyer || sale?.receiptPlanOpen) ? Math.max(0, expected - (received ?? 0)) : 0;
     const waitingForReceipt = open && (!buyer ? received == null || Boolean(sale?.receiptPlanOpen) && remaining > 0 : Boolean(buyer.buyerConfirmedDate) && (received == null || remaining > 0));
     const buyerTask = !buyer ? "" : !buyer.buyerConfirmedDate ? "buyer" : waitingForReceipt ? "receipt" : "settlement";
@@ -616,13 +619,12 @@
 
   function saleRows(record) {
     return salesOf(record).flatMap(sale => {
-      const hasActual = sale.actualAmountCents != null;
       const usesCurrentCostDate = I.isPreorder(record) && (!saleClosed(sale) || sale.unsettledCost);
       const costDate = unsettledCostReleaseDate(sale) || (usesCurrentCostDate
         ? I.dateValue(I.paymentCompletionDate(record) || record.paymentCompletedDate) : sale.costConfirmedDate || "");
       const cost = saleCost(record, sale);
       const costCents = cost ?? I.netPaidCents(record);
-      const historical = !hasActual && sale.source === "legacy_deal" && !sale.receiptCleared;
+      const historical = isHistorical(sale);
       const entries = historical ? [{ id: initialReceiptId, amountCents: sale.dealAmountCents, date: sale.dealDate || "" }] : activeReceipts(sale).sort(receiptOrder);
       const profitDay = date => date && costDate && costDate.slice(0, date.length) > date ? costDate : date;
       const profitDate = profitDay(entries[0]?.date || "");
@@ -642,10 +644,11 @@
         const adjustment = first ? -costCents + earlyRefundProfit + (earlyReturn ? costCents : 0) : 0;
         const rowId = entry.id === initialReceiptId ? id : `${id}:receipt:${encodeURIComponent(entry.id)}`;
         return { id: rowId, saleId: sale.id, receiptId: entry.id, date, profitDate: profitDay(date), cents: amountCents, costCents: first ? cost : null,
+          ...(historical && sale.legacyDefaultYear ? { legacyDefaultYear: sale.legacyDefaultYear } : {}),
           actualAmountCents: historical ? null : amountCents, actualDate: historical ? "" : date, needsReceiptReview: historical || !date, defaultedReceipt,
           profitCents: cost != null ? amountCents + adjustment : null, dealDate: sale.dealDate || "", dealAmountCents: sale.dealAmountCents,
           type: historical ? "historical-sale" : "sale", label: historical ? "历史售出" : amountCents === 0 ? "售出结算" : "售出到账",
-          note: sale.voided ? "旧版撤销记录仍有实际到账，待核对" : historical ? "按成交价估算，实收与账期可核对" : defaultedReceipt ? `按旧成交价及 ${date} 年默认补录`
+          note: sale.voided ? "旧版撤销记录仍有实际到账，待核对" : historical ? `按成交价估算，未计入收支${sale.legacyDefaultYear ? ` · 原默认归入 ${sale.legacyDefaultYear} 年` : ""}` : defaultedReceipt ? `按旧成交价及 ${date} 年默认补录`
             : !date ? "实收已确认，到账日期待补" : cost == null ? "成本待核对" : dateSource === "preorder_confirmation" ? "沿用旧版实际入账确认日期" : "" };
       });
       for (const refund of refunds) rows.push({ id: `${id}:refund:${encodeURIComponent(refund.id)}`, saleId: sale.id, refundId: refund.id, date: refund.date,
@@ -662,7 +665,7 @@
   }
 
   function recordRows(record) {
-    return [...paymentRows(record), ...saleRows(record)].map(row => ({ ...row, recordId: record.id, name: record.name, category: record.category }));
+    return [...paymentRows(record), ...saleRows(record)].map(row => ({ ...row, recordId: record.id, name: record.name, category: record.category, sourceType: "collection" }));
   }
 
   function paymentAssociations(rows) {
@@ -1660,7 +1663,7 @@
     return reconcileLegacyParts(target);
   }
 
-  scope.MiniCollectionLedger = { version, archiveVersion, dateValue, postedDate, migrateRecord, migrateSnapshot, backupHistory, syncSale, salesOf, salePaymentState, saleRows, isDefaultReceipt,
+  scope.MiniCollectionLedger = { version, archiveVersion, dateValue, postedDate, migrateRecord, migrateSnapshot, backupHistory, syncSale, salesOf, salePaymentState, saleRows, isDefaultReceipt, isHistorical,
     setReceipt, recordBuyerRefund, setLegacyPayments, paymentRows, recordRows, project, hasConfirmedCash, totals, forPeriod, netReceipt, validRecord, mergeSales,
     saleClosed, refundLimit, verifiedInitialPart, reconcileLegacyParts, possibleDuplicatePayments, compatiblePreorderResults, paymentAssociations,
     reviewedPaymentPairs, rememberPaymentChoices, suppressMatchedPayments, mergePaymentAliases, merchantRefundReview, resolveMerchantRefundReview,

@@ -4,12 +4,68 @@
   const workspace = window.WanwuWorkspace;
   if (!workspace) return;
 
+  function target(action) {
+    const buyer = action === "buyer" || action.startsWith("buyer:");
+    const url = new URL(workspace.url(buyer ? "buyer" : "wanwu"));
+    if (action === "buyer") url.searchParams.set("new", "1");
+    else if (buyer) url.searchParams.set("todo", action.slice(6));
+    else url.hash = "/" + action;
+    return url.href;
+  }
+
+  function showTasks(home, snapshot) {
+    const tasks = home.querySelector(".home-tasks");
+    if (!tasks || !snapshot || !window.MiniInvestment || !window.MiniBuyerBackup) return;
+    const records = snapshot.records || [], orders = snapshot.buyerOrders || [];
+    const soon = new Date(MiniInvestment.today() + "T00:00:00Z");
+    soon.setUTCDate(soon.getUTCDate() + 6);
+    const end = soon.toISOString().slice(0,10);
+    const pending = records.filter(record => MiniInvestment.stage(record) === "payment")
+      .map(record => MiniInvestment.schedule(record, "payment").date).filter(date => date && date <= end);
+    const counts = MiniBuyerBackup.taskCounts(orders);
+    const history = records.filter(record => record.saleTransactions?.some(MiniCollectionLedger.isHistorical)).length;
+    const items = [
+      [counts.ship, "单待发货", "buyer:ship"],
+      [pending.length, "件待补款 · 含逾期与未来 7 天", "preorder-notes"],
+      [counts.review, "单买手交易待核对", "buyer:review"],
+      [counts.payout, "单待到账", "buyer:payout"],
+      [history, "件历史售出待核对", "collection-ledger?review=history"],
+      [counts.confirm, "单待买家确认", "buyer:confirm"],
+    ].filter(([number]) => number > 0).slice(0,3);
+    tasks.querySelector("div").replaceChildren(...items.map(([number, label, action]) => {
+      const link = document.createElement("a");
+      link.href = target(action);
+      link.textContent = number + " " + label;
+      return link;
+    }));
+    tasks.hidden = !items.length;
+  }
+
+  // Leave a fresh install to the normal workspace migration, even if Home opens first.
+  function readTasks(home) {
+    if (!window.indexedDB || !home.isConnected) return;
+    let request;
+    try { request = indexedDB.open("wanwu-operation-journal-v1"); } catch { return; }
+    request.onerror = event => event.preventDefault();
+    request.onupgradeneeded = () => request.transaction.abort();
+    request.onsuccess = () => {
+      const db = request.result;
+      try {
+        if (!db.objectStoreNames.contains("state")) return;
+        const read = db.transaction("state").objectStore("state").get("current");
+        read.onsuccess = () => showTasks(home, read.result?.snapshot);
+      } finally { db.close(); }
+    };
+  }
+
   function bind(home, updateLayout) {
     const button = home.querySelector("#switchView");
     const label = home.querySelector("#currentView");
     const entries = { buyer: home.querySelector("#buyerEntry"), wanwu: home.querySelector("#wanwuEntry") };
 
     function refresh() {
+      for (const link of home.querySelectorAll("[data-quick]")) link.href = target(link.dataset.quick);
+      if (updateLayout) showTasks(home, window.workspaceTaskSnapshot?.());
       const mini = workspace.view() === "mini";
       label.textContent = mini ? "小程序版" : "网页版";
       button.textContent = mini ? "切换为网页版" : "切换为小程序版";
@@ -66,6 +122,12 @@
   function render() {
     refreshHome();
     my.href = workspace.url("my");
+    readTasks(home);
+  }
+  if (window.BroadcastChannel) {
+    const channel = new BroadcastChannel("wanwu-workspace-business");
+    channel.onmessage = () => readTasks(home);
+    addEventListener("pagehide", event => { if (!event.persisted) channel.close(); });
   }
   workspace.watch(render);
   render();

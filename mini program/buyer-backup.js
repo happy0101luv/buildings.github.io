@@ -7,7 +7,7 @@
   const dates = ["purchaseDate", "dealDate", "shippedDate", "confirmedDate", "wechatDate", "payoutDate", "sellerPostageDate"];
   const amounts = { cost: "购入费用", price: "成交价", postageQuote: "另收邮费", expectedPostage: "预计自付运费", expectedFee: "平台手续费", courierTotal: "快递总价", sellerPostage: "卖家实付运费", buyerPostage: "买家承担运费", wechatAmount: "微信实收", payoutAmount: "实际净到账" };
   const textFields = { name: 90, store: 100, buyer: 80, recipient: 80, phone: 40, address: 500, carrier: 60, tracking: 90, note: 1200 };
-  const labels = { ...amounts, name: "商品名", store: "购入店铺", buyer: "买家", recipient: "收件人", phone: "手机号", address: "收货地址", carrier: "快递公司", tracking: "运单号", note: "备注", purchaseDate: "购入日期", dealDate: "成交日期", shippedDate: "发货日期", confirmedDate: "确认收货日期", wechatDate: "微信收款日期", payoutDate: "到账日期", sold: "已成交", archived: "已归档", afterSale: "售后待处理", photos: "购入小票", channel: "交易渠道", mailMode: "邮寄方式", feeBasis: "手续费来源", payoutBasis: "净到账来源", wechatState: "微信收款状态" };
+  const labels = { ...amounts, sellerPostageDate: "实付运费日期", receiptReviewed: "已核实到账", collectionId: "原藏品编号", name: "商品名", store: "购入店铺", buyer: "买家", recipient: "收件人", phone: "手机号", address: "收货地址", carrier: "快递公司", tracking: "运单号", note: "备注", purchaseDate: "购入日期", dealDate: "成交日期", shippedDate: "发货日期", confirmedDate: "确认收货日期", wechatDate: "微信收款日期", payoutDate: "到账日期", sold: "已成交", archived: "已归档", afterSale: "售后待处理", photos: "购入小票", channel: "交易渠道", mailMode: "邮寄方式", feeBasis: "手续费来源", payoutBasis: "净到账来源", wechatState: "微信收款状态" };
   const logTypes = { create: "create", edit: "edit", sale: "sale", ship: "edit", confirm: "edit", wechat: "sale", payout: "sale", cancel: "edit", archive: "edit", afterSale: "edit", import: "import", export: "export", restore: "restore", remove: "delete" };
   const clean = (value, limit) => typeof value === "string" ? value.trim().slice(0, limit) : "";
   const date = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) && scope.MiniCollectionLedger.dateValue(value) === value ? value : "";
@@ -51,7 +51,11 @@
         return { id: entry.id, date: entry.date, cents: entry.cents };
       });
     }
+    if (typeof raw.collectionId === "string" && raw.collectionId.length <= 500 && raw.collectionId) order.collectionId = raw.collectionId;
+    if (native && Array.isArray(raw.checkedMatches)) order.checkedMatches = raw.checkedMatches.filter(v => typeof v === "string" && v.length <= 1200);
+    if (native && Array.isArray(raw.pendingParts)) order.pendingParts = [...new Set(raw.pendingParts.filter(part => ["purchase", "freight", "sale"].includes(part)))];
     if (native && raw.receiptReviewed === true) order.receiptReviewed = true;
+    if (raw.receiptPending === true && !order.receiptReviewed) order.receiptPending = true;
     if (native && raw.overlapReviewed === true) order.overlapReviewed = true;
     if (native && Array.isArray(raw.matchedRows)) order.matchedRows = [...new Set(raw.matchedRows.filter(id => typeof id === "string" && id.length <= 500))];
     return order;
@@ -72,7 +76,7 @@
     const estimatedProfit = order.sold && expectedIncome != null && order.cost != null && estimatedFreight != null
       ? expectedIncome - order.cost - estimatedFreight : null;
     const complete = order.sold && order.shippedDate && order.confirmedDate && receiptDate && receipt != null && expense != null;
-    const needsReceipt = Boolean(complete && !wechat && order.payoutBasis === "calculated" && order.feeBasis === "xianyu-estimate" && !order.receiptReviewed);
+    const needsReceipt = Boolean(!wechat && receiptDate && receipt != null && order.payoutBasis === "calculated" && (order.feeBasis === "xianyu-estimate" || order.receiptPending) && !order.receiptReviewed);
     const needsOverlap = Boolean(order.overlapPending && !order.overlapReviewed);
     const posted = Boolean(complete && !needsReceipt && !needsOverlap);
     const adjustments = order.adjustments ?? [];
@@ -80,6 +84,17 @@
     const status = needsOverlap || needsReceipt || order.afterSale ? "待核对" : posted ? "已结算" : !order.sold ? (order.history.length ? "已取消" : "待卖出")
       : !order.shippedDate ? "待发货" : !order.confirmedDate ? "待确认" : receipt == null || !receiptDate ? "待到账" : "待核对";
     return { expense, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, posted, status, profit: posted ? netReceipt - expense : null };
+  }
+
+  function taskCounts(orders) {
+    const counts = { ship: 0, review: 0, confirm: 0, payout: 0 };
+    const key = { 待发货: "ship", 待核对: "review", 待确认: "confirm", 待到账: "payout" };
+    for (const order of orders) {
+      if (order.archived) continue;
+      const action = key[summary(order).status];
+      if (action) counts[action]++;
+    }
+    return counts;
   }
 
   function logValue(field, value) {
@@ -96,8 +111,12 @@
       if (field === "photos") return [];
       return [[label, logValue(field, order[field])]];
     }));
+    if (facts.needsReceipt) {
+      fields.预计净到账 = fields.实际净到账;
+      fields.实际净到账 = null;
+    }
     return { ...fields, 订单状态: facts.status, 买手支出: facts.expense == null ? null : facts.expense / 100,
-      净到账: facts.netReceipt == null ? null : facts.netReceipt / 100, 结算日: facts.posted ? facts.settledDate : null,
+      净到账: facts.needsReceipt || facts.netReceipt == null ? null : facts.netReceipt / 100, 结算日: facts.posted ? facts.settledDate : null,
       售后流水: (order.adjustments ?? []).map(({ date, cents }) => `${date} ${cents < 0 ? "退款" : "补收"} ¥${(Math.abs(cents) / 100).toFixed(2)}`).join("\n"),
       盈亏: facts.profit == null ? null : facts.profit / 100, 小票数量: order.photos.length,
       小票资料: order.photos.map(photo => ({ assetId: photo.assetId, label: photo.name })), 关联原账单: order.matchedRows ?? [] };
@@ -171,7 +190,7 @@
   }
 
   function signature(order) {
-    const { revision, updatedAt, receiptReviewed, overlapReviewed, overlapPending, matchedRows, ...facts } = order;
+    const { revision, updatedAt, receiptReviewed, receiptPending, overlapReviewed, overlapPending, matchedRows, checkedMatches, pendingParts, ...facts } = order;
     return facts;
   }
 
@@ -180,31 +199,106 @@
   function paymentRows(orders) {
     return (orders ?? []).flatMap(order => {
       const facts = summary(order);
-      if (facts.needsOverlap) return [];
       const payments = [
         ["purchase", order.cost, order.purchaseDate, "买手购入"],
         ["freight", facts.freight, facts.freightDate, "买手运费"],
       ];
-      return payments.filter(([, cents, paid]) => cents > 0 && (paid || facts.posted)).map(([kind, cents, paid, label]) => ({
+      return payments.filter(([kind, cents, paid]) => cents > 0 && paid && !pending(order, kind) && (kind !== "purchase" || !order.collectionId)).map(([kind, cents, paid, label]) => ({
         id: `buyer-payment:${order.id}:${kind}`, orderId: order.id, type: "payment", name: order.name, label,
-        cents: -cents, date: paid || facts.settledDate,
+        cents: -cents, date: paid,
       }));
     });
   }
 
+  function matchingPart(order, facts, row) {
+    if (matchName(row.name) !== matchName(order.name) || !row.date) return "";
+    if (row.type === "manual" && row.category !== "收藏") return "";
+    if (row.type === "manual" || row.type === "payment") {
+      if (!order.collectionId && row.date === order.purchaseDate && row.cents === -order.cost) return "purchase";
+      if (row.type === "manual" && row.date === facts.freightDate && row.cents === -facts.freight) return "freight";
+      if (!order.collectionId && row.type === "manual" && row.date === order.purchaseDate && row.cents === -facts.expense) return "total";
+    }
+    if (row.type === "sale" && row.date === facts.receiptDate && row.cents === facts.receipt && !facts.needsReceipt) return "sale";
+    return "";
+  }
+
   function candidates(order, facts, nameRows) {
-    const dated = [order.purchaseDate, order.dealDate, order.confirmedDate, facts.receiptDate].filter(Boolean);
-    const matching = nameRows.filter(row => dated.includes(row.date));
-    const overlaps = matching.filter(row => row.type === "manual" ? row.cents < 0 && (row.cents === -facts.expense || row.cents === -order.cost)
-      : row.type === "payment" && row.cents === -order.cost || row.type === "sale" && row.cents === facts.receipt);
-    return overlaps.map(row => ({ id: String(row.id), date: row.date, label: row.label, cents: row.cents }));
+    return nameRows.flatMap(row => {
+      const part = matchingPart(order, facts, row);
+      return part ? [{ id: String(row.id), date: row.date, label: row.label, cents: row.cents, part }] : [];
+    });
+  }
+
+  const matchKey = row => JSON.stringify([row.id, row.date, row.cents, row.part]);
+  function sourceRows(snapshot) {
+    const ledger = scope.MiniCollectionLedger;
+    return ledger.project(snapshot.records, snapshot.lifeRecords, true, paymentRows(snapshot.buyerOrders))
+      .filter(row => row.sourceType === "collection" || row.category === "收藏");
+  }
+
+  // Recheck after a save from either side, including a restore or a concurrent edit.
+  function pending(order, part) {
+    return order.overlapPending && !order.overlapReviewed && (!order.pendingParts || order.pendingParts.includes(part));
+  }
+
+  function disputedParts(matches) {
+    return [...new Set(matches.flatMap(row => row.part === "total" ? ["purchase", "freight"] : [row.part]))].sort();
+  }
+
+  function invalidItem(order, item) {
+    return order.collectionId && (!item || scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.paymentRows(item)).paidNet !== order.cost);
+  }
+
+  function reconcile(snapshot, independent) {
+    if (!snapshot.buyerOrders?.length) return snapshot;
+    const rows = sourceRows(snapshot);
+    const byName = new Map(), records = new Map(snapshot.records.map(item => [String(item.id), item]));
+    for (const row of rows) {
+      const key = matchName(row.name);
+      if (!byName.has(key)) byName.set(key, []);
+      byName.get(key).push(row);
+    }
+    let changed = false;
+    const buyerOrders = snapshot.buyerOrders.map(order => {
+      const matches = candidates(order, summary(order), byName.get(matchName(order.name)) ?? []);
+      const source = records.get(order.collectionId);
+      const invalidSource = invalidItem(order, source);
+      const outdated = order.matchedRows?.filter(id => !matches.some(row => row.id === id &&
+        (!order.checkedMatches?.length || order.checkedMatches.includes(matchKey(row))))) ?? [];
+      const stale = outdated.length > 0;
+      const known = new Set(order.checkedMatches);
+      const separate = matches.filter(row => independent?.id === row.id && independent.orders.includes(order.id));
+      if (separate.length) {
+        changed = true;
+        separate.forEach(row => known.add(matchKey(row)));
+        order = { ...order, checkedMatches: [...known], overlapReviewed: !order.overlapPending, revision: order.revision + 1 };
+      }
+      const unresolved = matches.filter(row => !known.has(matchKey(row)) && !order.matchedRows?.includes(row.id));
+      if (!invalidSource && !stale && (!unresolved.length || order.overlapReviewed && !order.checkedMatches)) return order;
+      const pendingParts = disputedParts(unresolved);
+      if (stale || invalidSource) {
+        const prior = (order.checkedMatches || []).flatMap(key => {
+          try {
+            const [id, , , part] = JSON.parse(key);
+            return outdated.includes(id) && ["purchase", "freight", "sale", "total"].includes(part) ? [{ part }] : [];
+          } catch { return []; }
+        });
+        for (const kind of disputedParts(prior)) if (!pendingParts.includes(kind)) pendingParts.push(kind);
+        if ((invalidSource || !prior.length) && !pendingParts.includes("purchase")) pendingParts.push("purchase");
+      }
+      if (order.overlapPending && !order.overlapReviewed && scope.MiniOperation.equal(order.pendingParts, pendingParts)) return order;
+      changed = true;
+      return { ...order, overlapPending: true, overlapReviewed: false, pendingParts, revision: order.revision + 1 };
+    });
+    checkLinks(buyerOrders);
+    return changed ? { ...snapshot, buyerOrders } : snapshot;
   }
 
   function preview(input, snapshot) {
     const saved = new Map((snapshot.buyerOrders ?? []).map(order => [order.id, order]));
-    const ledgerRows = scope.MiniCollectionLedger.project(snapshot.records, snapshot.lifeRecords, true, paymentRows(snapshot.buyerOrders));
-    const byName = new Map(), byId = new Map(ledgerRows.map(row => [String(row.id), row]));
-    for (const row of ledgerRows.filter(row => row.category === "收藏")) {
+    const ledgerRows = sourceRows(snapshot);
+    const byName = new Map();
+    for (const row of ledgerRows) {
       const key = matchName(row.name);
       if (!byName.has(key)) byName.set(key, []);
       byName.get(key).push(row);
@@ -214,16 +308,12 @@
       const same = before && scope.MiniOperation.equal(signature(before), signature(order));
       const previousLinks = before?.matchedRows ?? [];
       const matches = candidates(order, summary(order), byName.get(matchName(order.name)) ?? []);
-      const carryLinks = !order.overlapReviewed && previousLinks.length > 0 && previousLinks.every(id => matches.some(match => match.id === id));
+      const carryLinks = !order.overlapPending && !order.overlapReviewed && Boolean(previousLinks.length || before?.checkedMatches?.length)
+        && previousLinks.every(id => matches.some(match => match.id === id))
+        && matches.every(row => previousLinks.includes(row.id) || before.checkedMatches?.includes(matchKey(row)));
       const overlaps = order.overlapReviewed || (same && before.overlapReviewed) || carryLinks ? [] : matches;
-      if (overlaps === matches) {
-        for (const id of previousLinks) {
-          const row = byId.get(id);
-          if (row && !matches.some(match => match.id === id)) matches.push({ id, date: row.date, label: row.label, cents: row.cents });
-        }
-      }
       return { order, before, same, useIncoming: !before || Boolean(same), confirmReceipt: Boolean(order.receiptReviewed || (same && before.receiptReviewed)),
-        overlaps, selectedLinks: overlaps.length === 1 ? [overlaps[0].id] : [], resolveOverlap: "", carriedLinks: carryLinks ? previousLinks : [] };
+        overlaps, selectedLinks: overlaps.length === 1 ? [overlaps[0].id] : [], resolveOverlap: "", carryLinks, carriedLinks: carryLinks ? previousLinks : [] };
     });
   }
 
@@ -231,31 +321,58 @@
     if (!entry.useIncoming) return entry.before;
     const order = entry.same ? { ...entry.before } : { ...entry.order };
     if (!entry.same && entry.before) order.revision = Math.max(entry.before.revision + 1, order.revision);
-    if (entry.confirmReceipt) order.receiptReviewed = true;
+    if (entry.confirmReceipt) {
+      order.receiptReviewed = true;
+      delete order.receiptPending;
+    }
     if (entry.same && !order.overlapReviewed && entry.order.overlapReviewed) {
       order.overlapReviewed = true;
       order.matchedRows = entry.order.matchedRows ?? [];
+      if (entry.order.checkedMatches) order.checkedMatches = entry.order.checkedMatches;
       delete order.overlapPending;
     }
-    if (entry.carriedLinks.length && !entry.same) {
+    if (entry.carryLinks && !entry.same) {
       order.overlapReviewed = true;
       order.matchedRows = entry.carriedLinks;
+      if (entry.before.checkedMatches) order.checkedMatches = entry.before.checkedMatches;
     }
     if (entry.overlaps.length && !order.overlapReviewed) {
       if (entry.resolveOverlap === "separate" || (entry.resolveOverlap === "link" && entry.selectedLinks.length)) {
         order.overlapReviewed = true;
         delete order.overlapPending;
-        if (entry.resolveOverlap === "link") order.matchedRows = entry.selectedLinks;
-      } else order.overlapPending = true;
+        const selected = entry.resolveOverlap === "link" ? entry.overlaps.filter(row => entry.selectedLinks.includes(row.id)) : [];
+        const parts = selected.flatMap(row => row.part === "total" ? ["purchase", "freight"] : [row.part]);
+        if (new Set(parts).size < parts.length) throw Error("同一项收付只能合并一笔原账单，请分别核对");
+        order.matchedRows = selected.map(row => row.id);
+        order.checkedMatches = entry.overlaps.map(matchKey);
+      } else {
+        order.overlapPending = true;
+        order.pendingParts = disputedParts(entry.overlaps.filter(row =>
+          !order.checkedMatches?.includes(matchKey(row)) && !order.matchedRows?.includes(row.id)));
+      }
     }
+    if (!order.overlapPending) delete order.pendingParts;
     return order;
   }
 
   function checkLinks(orders) {
     const linked = new Set();
+    const itemOwners = new Map();
     for (const order of orders) {
-      if (!summary(order).posted) continue;
+      if (order.collectionId) {
+        const key = "item:" + order.collectionId;
+        const owner = itemOwners.get(encodeURIComponent(order.collectionId));
+        if (owner && owner !== order.id) throw Error("原藏品付款已关联其他订单，请先解除合并");
+        itemOwners.set(encodeURIComponent(order.collectionId), order.id);
+        if (linked.has(key)) throw Error("这件藏品已有关联订单，请打开原订单");
+        linked.add(key);
+      }
       for (const id of order.matchedRows ?? []) {
+        const itemId = /^collection:([^:]+):payment:/.exec(id)?.[1];
+        if (itemId) {
+          if (itemOwners.has(itemId) && itemOwners.get(itemId) !== order.id) throw Error("原藏品付款已关联其他订单，请先解除合并");
+          itemOwners.set(itemId, order.id);
+        }
         if (linked.has(id)) throw Error("同一笔原账单已关联到多个买手订单，请在收藏账单核对");
         linked.add(id);
       }
@@ -273,18 +390,34 @@
   function liveOrder(raw, photos, before, snapshot) {
     const order = normalize(raw, photos, false);
     if (!idPattern.test(order.id) || !order.name || photos.length > 5) throw Error("请填写有效的买手订单");
-    if (before && scope.MiniOperation.equal(signature(before), signature(order))) return before;
+    if (before && scope.MiniOperation.equal(signature(before), signature(order)) && !(raw.receiptReviewed && !before.receiptReviewed)) return before;
     const payoutChanged = order.payoutDate && (!before || before.payoutDate !== order.payoutDate || before.payoutAmount !== order.payoutAmount);
-    if (before?.receiptReviewed || payoutChanged) order.receiptReviewed = true;
+    if (raw.receiptReviewed === true || !raw.receiptPending && !payoutChanged && before?.receiptReviewed) order.receiptReviewed = true;
+    if (order.receiptReviewed) delete order.receiptPending;
+    if (order.collectionId && (order.collectionId !== before?.collectionId || order.cost !== before?.cost)) {
+      const item = snapshot.records.find(row => String(row.id) === order.collectionId);
+      if (!item || item.archived || item.status !== "已入库" || scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.paymentRows(item)).paidNet !== order.cost)
+        throw Error("藏品资料已变化，请重新选择原藏品并核对成本");
+    }
     const facts = summary(order);
     const previous = before && summary(before);
     const samePayment = before && order.name === before.name && order.purchaseDate === before.purchaseDate
       && order.dealDate === before.dealDate && facts.receipt === previous.receipt && facts.expense === previous.expense
       && facts.settledDate === previous.settledDate && facts.receiptDate === previous.receiptDate;
-    if (samePayment && before.overlapReviewed && !before.matchedRows?.length) order.overlapReviewed = true;
+    if (samePayment && before.overlapReviewed && !before.matchedRows?.length && !before.checkedMatches) {
+      order.overlapReviewed = true;
+      if (before.checkedMatches) order.checkedMatches = before.checkedMatches;
+    }
+    // Carry explicit choices through later shipment/settlement edits. Reopen only the changed payments.
+    if (before?.checkedMatches && order.collectionId === before.collectionId) {
+      order.checkedMatches = before.checkedMatches;
+      order.matchedRows = before.matchedRows ?? [];
+      order.overlapReviewed = true;
+    }
     const [entry] = preview({ orders: [order] }, snapshot);
     entry.useIncoming = true;
-    return accepted(entry);
+    const result = accepted(entry);
+    return reconcile({ ...snapshot, buyerOrders: [result] }).buyerOrders[0];
   }
 
   function reviewOptions(order, snapshot) {
@@ -307,10 +440,22 @@
     const next = accepted(entry);
     if (entry.resolveOverlap && !entry.overlaps.length) {
       next.overlapReviewed = true;
+      next.matchedRows = [];
+      next.checkedMatches = [];
       delete next.overlapPending;
     }
+    if (choice === "separate" && invalidItem(next, snapshot.records.find(item => String(item.id) === next.collectionId))) delete next.collectionId;
+    if (!next.overlapPending) delete next.pendingParts;
     if (scope.MiniOperation.equal(next, order)) throw Error("请选择到账或重复账单的核对结果");
     return withOrder(snapshot, { ...next, revision: order.revision + 1, updatedAt: Date.now() });
+  }
+
+  function unlinkOrder(order, snapshot) {
+    const checkedMatches = candidates(order, summary(order), sourceRows(snapshot)).map(matchKey);
+    const next = { ...order, matchedRows: [], checkedMatches, overlapReviewed: true, revision: order.revision + 1, updatedAt: Date.now() };
+    delete next.overlapPending;
+    delete next.pendingParts;
+    return withOrder(snapshot, next);
   }
 
   function totals(entries) {
@@ -355,36 +500,48 @@
   }
 
   function ledgerRows(orders, original) {
+    const byId = new Map(original.map(row => [String(row.id), row]));
     const linked = new Set();
     const buyer = orders.flatMap(order => {
       const facts = summary(order);
-      if (facts.needsOverlap) return [];
-      if (facts.posted) for (const id of order.matchedRows ?? []) linked.add(id);
+      // Keep collection cash on its original dates, even when installments span years.
+      // A linked manual voucher is replaced immediately, independent of settlement.
+      const matched = new Set();
+      for (const id of order.matchedRows ?? []) {
+        const row = byId.get(id);
+        const part = row && matchingPart(order, facts, row);
+        if (!part || pending(order, part)) continue;
+        if (row.type === "manual") linked.add(id);
+        else matched.add(part);
+      }
+      const skipPurchase = order.collectionId || matched.has("purchase") || pending(order, "purchase");
+      const skipReceipt = matched.has("sale") || pending(order, "sale") || facts.needsReceipt;
       const { freight, freightDate, posted, receipt, receiptDate, settledDate } = facts;
       const earlyWechat = order.channel === "both" && order.wechatDate && order.wechatAmount > 0
         && (receipt == null || order.wechatAmount <= receipt) ? order.wechatAmount : 0;
       const parts = [
-        { date: order.purchaseDate || (posted ? settledDate : ""), payment: order.cost },
-        { date: freightDate || (posted ? settledDate : ""), payment: freight },
-        ...(earlyWechat ? [{ date: order.wechatDate, revenue: earlyWechat }] : []),
-        { date: facts.needsReceipt ? "" : receiptDate, revenue: receipt == null ? null : receipt - earlyWechat },
-        ...(posted ? [{ date: settledDate, profit: receipt - facts.expense }] : []),
+        ...(!skipPurchase && order.cost > 0 ? [{ date: order.purchaseDate || "", payment: order.cost, kind: "购入" }] : []),
+        ...(freight > 0 && !pending(order, "freight") ? [{ date: freightDate || "", payment: freight, kind: "运费" }] : []),
+        ...(earlyWechat && !matched.has("sale") && !pending(order, "sale") ? [{ date: order.wechatDate, revenue: earlyWechat, kind: "微信收款" }] : []),
+        ...(!skipReceipt && receiptDate && receipt != null ? [{ date: receiptDate, revenue: receipt - earlyWechat, kind: "到账" }] : []),
+        ...(posted ? [{ date: settledDate, profit: matched.has("sale") ? -freight : receipt - facts.expense, kind: "确认盈亏" }] : []),
         ...(order.adjustments ?? []).flatMap(({ date, cents }) => [
           { date, revenue: cents > 0 ? cents : 0, buyerRefund: cents < 0 ? -cents : 0 },
           ...(posted ? [{ date: date < settledDate ? settledDate : date, profit: cents }] : []),
         ]),
-      ].filter(part => part.date && Object.entries(part).some(([key, value]) => key !== "date" && value != null));
+      ];
       if (!parts.length) return [];
+      const booked = parts.filter(p => p.profit != null);
       return [{ id: `buyer:${order.id}`, sourceType: "buyer", sourceId: order.id, type: "buyer-order", category: "收藏", name: order.name,
-        date: posted ? settledDate : parts.map(part => part.date).sort().at(-1), profitDate: posted ? settledDate : "", label: "买手订单",
-        note: [channels[order.channel] || "买手", order.afterSale && "售后待处理", !posted && "待结算"].filter(Boolean).join(" · "),
+        date: parts.map(part => part.date).sort().at(-1), profitDate: posted ? settledDate : "", label: "买手订单",
+        note: [channels[order.channel] || "买手", order.afterSale && "售后待处理", parts.some(part => !part.date) && "有款项待补日期", order.collectionId && "购入见原藏品", !posted && "待结算"].filter(Boolean).join(" · "),
         cents: facts.profit, parts, expenseCents: parts.reduce((sum, part) => sum + (part.payment ?? 0), 0),
-        incomeCents: parts.reduce((sum, part) => sum + (part.revenue ?? 0) - (part.buyerRefund ?? 0), 0), profitCents: facts.profit,
+        incomeCents: parts.reduce((sum, part) => sum + (part.revenue ?? 0) - (part.buyerRefund ?? 0), 0), profitCents: booked.length ? booked.reduce((sum, p) => sum + p.profit, 0) : null,
         estimatedProfit: facts.estimatedProfit }];
     });
     return [...original.filter(row => !linked.has(String(row.id))), ...buyer];
   }
 
   scope.MiniBuyerBackup = { isBuyer, hasOrders, isReceipt, validPhoto, receiptAsset, read, preview, apply, totals, summary, ledgerRows, paymentRows, channels, modes,
-    logFields, liveOrder, withOrder, reviewOptions, reviewOrder };
+    logFields, taskCounts, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
 })(globalThis);

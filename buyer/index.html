@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.3.41">
+  <link rel="stylesheet" href="./styles.css?v=1.4.0">
   <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.3.39">
-  <link rel="modulepreload" href="./records.js?v=1.3.41">
-  <link rel="modulepreload" href="./app.js?v=1.3.44">
+  <link rel="modulepreload" href="./records.js?v=1.4.0">
+  <link rel="modulepreload" href="./app.js?v=1.4.0">
   <script defer src="../assets/workspace-dialog.js?v=1.3.39"></script>
-  <script defer src="./start.js?v=1.3.44"></script>
+  <script defer src="./start.js?v=1.4.0"></script>
 </head>
 <body>
   <header class="site-header">
@@ -28,6 +28,7 @@
     <section class="overview" aria-labelledby="profitLabel">
       <div class="profit-panel">
         <span id="profitLabel">已结算净收益</span>
+        <select id="profitPeriod" aria-label="已结算收益账期"><option value="">全部账期</option></select>
         <strong id="profitValue">—</strong>
         <span id="settledCount" class="profit-description"></span>
       </div>
@@ -40,6 +41,7 @@
         <button data-filter="ship" type="button"><span>待发货</span><strong id="shipCount">—</strong></button>
         <button data-filter="confirm" type="button"><span>待确认</span><strong id="confirmCount">—</strong></button>
         <button data-filter="payout" type="button"><span>待到账</span><strong id="payoutCount">—</strong></button>
+        <button data-filter="review" type="button"><span>待核对</span><strong id="reviewCount">—</strong></button>
       </div>
     </section>
 
@@ -56,7 +58,7 @@
         <label class="channel-field"><span class="visually-hidden">筛选渠道</span><select id="channelFilter"><option value="">全部渠道</option><option value="xianyu">闲鱼</option><option value="wechat">微信</option><option value="both">闲鱼＋微信</option></select></label>
       </div>
       <nav class="filters" id="filters" aria-label="交易状态筛选">
-        <button data-filter="all" type="button" aria-pressed="true">全部</button><button data-filter="unsold" type="button">待卖出</button><button data-filter="ship" type="button">待发货</button><button data-filter="confirm" type="button">待确认</button><button data-filter="payout" type="button">待到账</button><button data-filter="review" type="button">待核对</button><button data-filter="settled" type="button">已结算</button><button data-filter="cancelled" type="button">已取消</button><button data-filter="archived" type="button">已归档</button>
+        <button data-filter="all" type="button" aria-pressed="true" title="不含已取消和已归档订单">全部在用</button><button data-filter="unsold" type="button">待卖出</button><button data-filter="ship" type="button">待发货</button><button data-filter="confirm" type="button">待确认</button><button data-filter="payout" type="button">待到账</button><button data-filter="review" type="button">待核对</button><button data-filter="settled" type="button">已结算</button><button data-filter="cancelled" type="button">已取消</button><button data-filter="archived" type="button">已归档</button>
       </nav>
       <div class="storage-notice" id="storageNotice" hidden><span id="storageNoticeText" role="status"></span><button class="text-button" id="retryRecords" type="button" hidden>重试读取</button></div>
       <div class="order-selection-bar" id="orderSelectionBar" hidden>
@@ -109,6 +111,10 @@
         <section class="form-card trade-stage" id="productSection" data-trade-stage>
           <h3><button type="button" class="stage-toggle" data-open-stage="productSection" aria-controls="productStage" aria-expanded="true"><span>商品与购入</span><span data-stage-summary></span></button></h3>
           <div class="stage-content" id="productStage">
+          <div class="source-choice" id="collectionChoice" hidden>
+            <label>关联已有藏品<select id="originItem"><option value="">独立购入</option></select></label>
+            <small id="sourceHint">关联后沿用原藏品的付款日期和成本，不再记一次购入。</small>
+          </div>
           <label class="field">商品名 <span class="required">*</span><input name="name" maxlength="90" placeholder="如 模型 A" required></label>
           <div class="field-grid purchase-grid">
             <label class="field">购入店铺<input name="store" maxlength="100" placeholder="店铺名称"></label>
@@ -207,6 +213,10 @@
             <div class="field-grid">
               <div class="field"><span id="payoutLabel">本单净到账（元）</span><output id="payoutValue" class="computed-field" aria-labelledby="payoutLabel" aria-live="polite">—</output></div>
               <label class="field" id="payoutDateField">最后到账日期<input name="payoutDate" type="date"></label>
+            </div>
+            <div id="verifyPayout">
+              <label class="field">核实净到账（元）<input name="verifiedPayout" inputmode="decimal" placeholder="按账单填写，含邮费，已扣手续费"></label>
+              <button class="button button-light" type="button" id="acceptEstimate">实收一致</button>
             </div>
             <p class="field-hint" id="payoutHint"></p>
             <button class="text-button" id="recalculatePayout" type="button" hidden>按当前金额重算</button>

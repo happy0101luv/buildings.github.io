@@ -179,9 +179,9 @@
   }
 
   function addedLegacyReceipts(before, after) {
-    const beforeIds = new Set((before.saleTransactions || []).filter(MiniCollectionLedger.isDefaultReceipt).map(sale => sale.id));
-    return (after.saleTransactions || []).filter(sale => MiniCollectionLedger.isDefaultReceipt(sale) && !beforeIds.has(sale.id))
-      .map(sale => ({ recordId: after.id, saleId: sale.id, name: after.name, amountCents: sale.actualAmountCents, year: sale.actualDate }));
+    const beforeIds = new Set((before.saleTransactions || []).filter(MiniCollectionLedger.isHistorical).map(sale => sale.id));
+    return (after.saleTransactions || []).filter(sale => MiniCollectionLedger.isHistorical(sale) && !beforeIds.has(sale.id))
+      .map(sale => ({ recordId: after.id, saleId: sale.id, name: after.name, amountCents: sale.dealAmountCents }));
   }
 
   function mergeLegacyReceipts(previous = [], added = []) {

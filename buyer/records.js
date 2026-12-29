@@ -138,7 +138,7 @@ export function realPayout(record) {
   if (record.channel === 'wechat') {
     return record.wechatState === 'received' ? { amount: record.wechatAmount, date: record.wechatDate } : null;
   }
-  const amount = record.payoutBasis === 'calculated' && record.payoutDate ? calculatedPayout(record) : record.payoutAmount;
+  const amount = record.payoutBasis === 'calculated' && !record.receiptReviewed && record.payoutDate ? calculatedPayout(record) : record.payoutAmount;
   return { amount, date: record.payoutDate };
 }
 
@@ -240,6 +240,9 @@ export function normalizeRecord(value) {
   for (const key of moneyFields) {
     record[key] = Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 9999999999 ? value[key] : null;
   }
+  if (value.collectionId) record.collectionId = String(value.collectionId);
+  if (value.receiptReviewed) record.receiptReviewed = true;
+  if (value.receiptPending) record.receiptPending = true;
   if (record.channel === 'both' && record.wechatState !== 'received') {
     record.wechatState = record.wechatAmount != null || record.wechatDate ? 'received' : 'none';
   }
@@ -259,7 +262,7 @@ export function normalizeRecord(value) {
     record.feeBasis = 'xianyu-estimate';
     record.expectedFee = estimateXianyuFee(record)?.fee ?? null;
   }
-  if (value.payoutBasis === 'calculated' && record.channel !== 'wechat') {
+  if (value.payoutBasis === 'calculated' && !record.receiptReviewed && record.channel !== 'wechat') {
     record.payoutBasis = 'calculated';
     record.payoutAmount = record.payoutDate ? calculatedPayout(record) : null;
   }
@@ -268,8 +271,8 @@ export function normalizeRecord(value) {
 
 export function cancelSale(record) {
   const history = [...record.history, { buyer: record.buyer, channel: record.channel, date: localDate() }];
-  const { id, revision, name, store, cost, purchaseDate, photos, note } = record;
-  return normalizeRecord({ id, revision, name, store, cost, purchaseDate, photos, note, history });
+  const { id, revision, name, store, cost, purchaseDate, photos, note, collectionId } = record;
+  return normalizeRecord({ id, revision, name, store, cost, purchaseDate, photos, note, history, collectionId });
 }
 
 async function contentDigest(bytes) {
@@ -495,6 +498,8 @@ function projectCard(raw, accounting) {
   const profit = !record.sold ? null : accounting ? (actual ? accounting.profit : accounting.estimatedProfit)
     : actual ? actualProfit(record) : estimatedProfit(record);
   return { id, name, buyer, store, channel, mailMode, wechatState, afterSale: record.afterSale, cost, price, status, stage, actual, profit, searchable,
+    reviewReason: [accounting?.needsOverlap && '疑似重复收付', accounting?.needsReceipt && '实收待核对',
+      record.cost > 0 && !record.purchaseDate && !record.collectionId && '购入日期待补'].filter(Boolean).join(' · '),
     breakdown: profitBreakdown(record, actual), financeVersion: cardFinanceVersion, rank: statusOrder.indexOf(status), sortTime: -updatedAt };
 }
 
@@ -554,11 +559,32 @@ function queryWords(query) {
 
 export function indexOrderCards(records, revision, accounting) {
   const overview = { ...emptyOverview(true), revision };
+  const periods = {};
+  overview.afterSaleSettled = 0;
   const cards = records.map(record => {
-    const card = projectCard(record, accounting(record));
+    const facts = accounting(record);
+    const card = projectCard(record, facts);
+    if (facts.posted && facts.settledDate) {
+      if (record.afterSale) overview.afterSaleSettled++;
+      const adjustmentRows = record.adjustments ?? [];
+      const entries = [
+        [facts.settledDate, facts.profit - adjustmentRows.reduce((sum, row) => sum + row.cents, 0)],
+        ...adjustmentRows.map(row => [row.date < facts.settledDate ? facts.settledDate : row.date, row.cents]),
+      ];
+      const counted = new Set();
+      for (const [date, amount] of entries) {
+        for (const period of [date.slice(0, 4), date.slice(0, 7)]) {
+          const total = periods[period] ??= { netProfit: 0, orders: 0 };
+          total.netProfit += amount;
+          if (!counted.has(period)) total.orders++;
+          counted.add(period);
+        }
+      }
+    }
     adjustOverview(overview, card, 1);
     return card;
   }).sort((left, right) => left.rank - right.rank || left.sortTime - right.sortTime || left.id.localeCompare(right.id));
+  overview.periods = periods;
   return { overview, cards, byId: new Map(cards.map(card => [card.id, card])) };
 }
 

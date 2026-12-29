@@ -443,21 +443,24 @@ test("opposite cross-device duplicate decisions retain one buyer refund", () => 
   }
 });
 
-test("legacy receipts default once to the migration year and yield to user corrections", () => {
+test("legacy sales remain unposted across migration years and yield to user corrections", () => {
   const raw = { id: "legacy-default", name: "旧藏品", status: "已卖出", price: 300, paid: 300, soldPrice: 400, date: "2025-01-01" };
   const saleId = "legacy-sold:legacy-default";
   const old = { ...raw, saleTransactions: [{ id: saleId, source: "legacy_deal", dealAmountCents: 40000, dealDate: "2025-12-01" }] };
   const first = L.migrateRecord(old, "2026-12-15");
   const later = L.migrateRecord(raw, "2027-01-02");
   const initialSale = L.salesOf(first)[0];
-  assert.deepEqual([initialSale.actualAmountCents, initialSale.actualDate, initialSale.dateSource], [40000, "2026", "legacy_default"]);
-  assert.equal(L.totals(L.recordRows(first), "2026").profit, 10000);
+  assert.deepEqual([initialSale.actualAmountCents, initialSale.actualDate, initialSale.dateSource], [undefined, undefined, undefined]);
+  assert.equal(L.totals(L.recordRows(first), "2026").profit, 0);
+  const synthetic = L.migrateRecord({ ...first, saleTransactions: [{ ...initialSale, actualAmountCents: 40000, actualDate: "2026", dateSource: "legacy_default" }] });
+  assert.equal(L.saleRows(synthetic)[0].type, "historical-sale");
+  assert.equal(L.totals(L.recordRows(synthetic)).revenue, 0);
   assert.equal(L.totals(L.recordRows(first), "2026-12").profit, 0);
   assert.equal(L.migrateRecord(first, "2027-01-02"), first);
 
   const reviewed = L.setReceipt(first, saleId, { amount: 380, date: "2025-12-05" }, { today: "2026-12-15" });
   const cleared = L.setReceipt(first, saleId, {}, { clear: true, today: "2026-12-15" });
-  for (const [record, amount, date] of [[reviewed, 38000, "2025-12-05"], [cleared, null, ""], [first, 40000, "2026"]]) {
+  for (const [record, amount, date] of [[reviewed, 38000, "2025-12-05"], [cleared, null, ""], [first, undefined, undefined]]) {
     for (const [local, incoming] of [[record, later], [later, record]]) {
       const merged = L.mergeSales({ ...record }, local, incoming);
       const sale = L.salesOf(L.migrateRecord(merged, "2027-01-02"))[0];
@@ -472,7 +475,8 @@ test("legacy receipts default once to the migration year and yield to user corre
 test("historical payment parts, partial-precision receipts, and buyer returns keep one cost", () => {
   let record = L.migrateRecord({ id: "historical", name: "历史件", status: "已卖出", price: 300, paid: 300, soldPrice: 400, date: "2025-12-20" });
   const saleId = L.salesOf(record)[0].id;
-  assert.equal(L.totals(L.recordRows(record)).profit, 10000);
+  assert.equal(L.totals(L.recordRows(record)).profit, 0);
+  assert.equal(L.saleRows(record)[0].profitCents, 10000);
   record = L.setLegacyPayments(record, [{ type: "deposit", amount: 100, date: "2025-12" }, { type: "balance", amount: 200, date: "2026-01" }]);
   const originalRef = L.paymentRows(L.migrateRecord({ ...record, legacyPayment: null }))[0].id;
   const duplicate = { id: "manual", category: "收藏", amount: 300, date: "2025-12-20", collectionPaymentRef: originalRef };

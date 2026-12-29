@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.3.41';
-import * as legacyRecords from './records.js?v=1.3.41';
+} from './records.js?v=1.4.0';
+import * as legacyRecords from './records.js?v=1.4.0';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.3.44') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.0') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -158,6 +158,13 @@ function showView() {
   const home = new URL(workspace?.url('home') ?? byId('workspaceHome').href);
   home.searchParams.set('view', view);
   byId('workspaceHome').href = home.href;
+  if (sharedBuyer && workspaceParams.get('from') === 'ledger' && history.length > 1
+      && document.referrer && new URL(document.referrer).origin === location.origin) {
+    const back = byId('workspaceHome');
+    back.textContent = '← 返回原页';
+    back.setAttribute('aria-label', '返回原页');
+    back.onclick = event => { event.preventDefault(); event.stopPropagation(); history.back(); };
+  }
   const backupReturn = byId('backupReturnMy');
   const my = new URL(backupReturn.href);
   my.searchParams.set('view', view);
@@ -249,6 +256,7 @@ function renderCard(record) {
     <h3><button class="card-title" type="button" data-record="${id}">${escapeHtml(record.name)}</button></h3></div>
     <div class="card-badges"><span class="badge ${status}">${statusLabels[status]}</span>${wechatBadge}${afterSaleBadge}</div></div>
     <p class="card-meta">${escapeHtml(meta)}</p>
+    ${record.reviewReason ? `<p class="review-reason">${escapeHtml(record.reviewReason)}</p>` : ''}
     <div class="card-bottom"><dl class="card-money">
       <div><dt>购入</dt><dd>${formatMoney(record.cost)}</dd></div>
       <div><dt>成交</dt><dd>${formatMoney(record.price)}</dd></div>
@@ -288,10 +296,23 @@ function renderList() {
   }
   const overview = dashboard?.overview;
   const totals = overview?.complete ? overview : null;
+  byId('reviewCount').textContent = totals?.counts?.review ?? '—';
   for (const status of ['ship', 'confirm', 'payout']) byId(`${status}Count`).textContent = totals?.[status] ?? '—';
-  byId('profitValue').textContent = formatMoney(totals?.netProfit, true);
-  byId('profitValue').className = moneyClass(totals?.netProfit);
-  byId('settledCount').textContent = totals ? `${totals.settled} 笔已结算交易` : '';
+  const selector = byId('profitPeriod');
+  const periods = Object.keys(totals?.periods ?? {}).sort((a, b) => b.slice(0, 4).localeCompare(a.slice(0, 4))
+    || a.length - b.length || b.localeCompare(a));
+  if (totals && selector.dataset.keys !== periods.join()) {
+    const selected = selector.value;
+    selector.replaceChildren(new Option('全部账期', ''), ...periods.map(key => new Option(key.length === 4 ? key + ' 年' : key, key)));
+    selector.dataset.keys = periods.join();
+    if (periods.includes(selected)) selector.value = selected;
+  }
+  selector.hidden = !periods.length;
+  const period = totals?.periods?.[selector.value];
+  const netProfit = period?.netProfit ?? totals?.netProfit;
+  byId('profitValue').textContent = formatMoney(netProfit, true);
+  byId('profitValue').className = moneyClass(netProfit);
+  byId('settledCount').textContent = period ? `${period.orders} 单 · 含本期售后` : totals ? `${totals.settled} 笔已结算交易${totals.afterSaleSettled ? ` · 含售后待处理 ${totals.afterSaleSettled} 单` : ""}` : '';
   const estimates = totals?.estimatesReady ? totals : null;
   renderEstimatedTotal('estimatedProfitValue', 'estimatedOrderCount', estimates?.estimatedProfit, estimates?.estimatedCount);
   const criteria = listCriteria();
@@ -522,13 +543,18 @@ function rememberOrderDraft() {
       activeStage, dealAccessible, recalculateLegacyPayout, recalculateLegacyFreight, postageFromShare, platformFeeInputMode,
       fields, adjustments, scroll: byId('editorBody').scrollTop, photoKey: editor.dataset.photoDraftKey,
       hasPhotoDraft: editor.dataset.photoDraft === 'true' }));
-  } catch {}
+    return true;
+  } catch {
+    byId('editorMessage').textContent = '草稿未能写入本机，刷新前请先保存订单。';
+    return false;
+  }
 }
 
+let draftWrite = Promise.resolve();
 function forgetOrderDraft(id) {
   if (!sharedBuyer) return;
   try { sessionStorage.removeItem(orderDraftKey); } catch {}
-  if (id) void records.saveDraftPhotos(id, null).catch(() => {});
+  if (id) void draftWrite.then(() => records.saveDraftPhotos(id, null)).catch(() => {});
 }
 
 async function resumeOrderDraft() {
@@ -544,6 +570,7 @@ async function resumeOrderDraft() {
     if (editor.open) return;
     openEditor(found, 'productSection');
     editing.id = draft.id;
+    if (draft.fields.originItem != null) void showSources({ ...editing, collectionId: draft.fields.originItem }, editorGeneration);
     if (draft.photoKey) editor.dataset.photoDraftKey = draft.photoKey;
     activeStage = draft.activeStage;
     dealAccessible = draft.dealAccessible;
@@ -610,8 +637,25 @@ function draftRecord(validate = false) {
   if (byId('confirmState').value === 'pending' || !value.shippedDate) value.confirmedDate = '';
   if (!value.sold) value.afterSale = false;
   delete value.adjustments;
+  value.collectionId = byId('originItem').value || undefined;
   const draft = normalizeRecord(value);
   if (!draft.sellerPostage) delete draft.sellerPostageDate;
+  const verified = amountFromInput(field('verifiedPayout').value);
+  delete draft.receiptPending;
+  delete draft.receiptReviewed;
+  if (hasXianyu(draft.channel) && field('verifiedPayout').value.trim()) {
+    if (validate && !Number.isSafeInteger(verified)) failField('verifiedPayout', '请填写实际到账金额，最多两位小数。');
+    if (validate && !draft.payoutDate) failField('payoutDate', '请填写实际到账日期。');
+    if (Number.isSafeInteger(verified) && draft.payoutDate) {
+      draft.payoutAmount = verified;
+      delete draft.payoutBasis;
+      draft.receiptReviewed = true;
+    }
+  } else if (hasXianyu(draft.channel) && draft.payoutDate) {
+    draft.payoutBasis = 'calculated';
+    draft.payoutAmount = calculatedPayout(draft);
+    draft.receiptPending = true;
+  }
   const receipt = realPayout(draft);
   const adjustments = [...byId('afterSaleEntries').children].flatMap(row => {
     const input = row.querySelector('[data-adjustment-amount]');
@@ -693,6 +737,8 @@ function validateDraft(record) {
     if (!record.shippedDate) failField('shippedDate', '请填写发货日期。');
   }
   if (record.shippedDate && byId('confirmState').value === 'done' && !record.confirmedDate) failField('confirmedDate', '请填写买家确认日期。');
+  if (record.shippedDate && record.dealDate && record.shippedDate < record.dealDate) failField('shippedDate', '发货日期不能早于成交日期。');
+  if (record.adjustments?.length && record.receiptPending) failField('verifiedPayout', '已有售后款项，请先核实到账。');
   if (record.shippedDate && !record.sold) failField('sold', '请先勾选已成交，再保存发货信息。');
   if (record.confirmedDate && (!record.shippedDate || record.confirmedDate < record.shippedDate)) {
     failField('confirmedDate', '确认日期需在发货当天或之后。');
@@ -751,14 +797,14 @@ function renderDraft() {
   setFormField('sellerPostageDateField', 'sellerPostageDate', draft.sellerPostage > 0);
   const receipt = realPayout(draft);
   const adjustments = byId('afterSaleEntries').children.length;
-  const canAddAdjustment = draft.sold && receipt?.date && receipt.amount != null;
+  const canAddAdjustment = draft.sold && !draft.receiptPending && receipt?.date && receipt.amount != null;
   byId('afterSalePayments').hidden = !canAddAdjustment && !adjustments;
   byId('addAfterSaleEntry').disabled = !canAddAdjustment || adjustments >= 100;
   renderStages(draft);
   renderFreight(draft);
   renderPlatformFee(draft);
   renderPayout(draft);
-  const preview = records.accounting?.({ ...draft, receiptReviewed: true });
+  const preview = records.accounting?.(draft);
   const final = preview ? preview.posted : statusOf({ ...draft, afterSale: false }) === 'settled';
   const profit = final ? actualProfit(draft) : estimatedProfit(draft);
   byId('draftProfitLabel').textContent = final ? '实际净收益' : '预计净收益';
@@ -768,6 +814,10 @@ function renderDraft() {
   if (final) hint = '按实际到账、购入成本、自付运费及已登记的退款或补收计算。';
   else if (statusOf(draft) === 'review') hint = '请核对实收金额、日期、购入成本和自付运费。';
   else if (profit != null) hint = draft.expectedFee == null && hasXianyu(channel) ? '预计金额未计平台手续费。' : '收货确认、到账与成本核对齐全后结算。';
+  const estimate = calculatedPayout(draft);
+  if (draft.receiptReviewed && draft.payoutAmount != null && estimate != null && estimate !== draft.payoutAmount) {
+    hint += ` 实收与预计相差 ${formatMoney(draft.payoutAmount - estimate, true)}，已保留实收金额。`;
+  }
   byId('draftProfitHint').textContent = hint;
   syncBuyerControls(editorForm);
   rememberOrderDraft();
@@ -840,7 +890,7 @@ function renderStages(draft) {
     shippingSection: draft.shippedDate ? `已发货 · ${draft.shippedDate}` : `${mailModes[draft.mailMode] || ''}${draft.mailMode ? ' · ' : ''}待发货`,
     confirmationSection: draft.confirmedDate ? `已确认 · ${draft.confirmedDate}` : '待买家确认',
     settlementSection: draft.afterSale ? '售后待处理' : statusOf(draft) === 'settled' ? `已结算 · ${formatMoney(actualProfit(draft), true)}`
-      : payout?.amount != null && payout.date ? '待核对成本' : '待到账',
+      : draft.receiptPending ? '实收待核对' : payout?.amount != null && payout.date ? '待核对成本' : '待到账',
   };
   for (const stage of tradeStages) {
     stage.hidden = !shown[stage.id];
@@ -856,18 +906,22 @@ function renderPayout(draft) {
   const wechat = draft.channel === 'wechat';
   const payout = realPayout(draft);
   const legacy = !wechat && draft.payoutBasis !== 'calculated' && draft.payoutAmount != null;
-  const actual = payout?.amount != null && Boolean(payout.date);
+  const actual = !draft.receiptPending && payout?.amount != null && Boolean(payout.date);
+  byId('verifyPayout').hidden = !hasXianyu(draft.channel);
+  const expected = calculatedPayout(draft);
+  byId('acceptEstimate').disabled = expected == null;
+  byId('acceptEstimate').textContent = expected == null ? '实收一致' : '实收一致 · ' + formatMoney(expected);
   const amount = payout?.amount ?? calculatedPayout(draft);
   byId('payoutLabel').textContent = actual ? '本单实际净到账（元）' : '本单预计净到账（元）';
   byId('payoutValue').textContent = formatMoney(amount);
   byId('recalculatePayout').hidden = !legacy;
-  if (legacy) byId('payoutHint').textContent = '沿用这笔交易原来保存的到账金额。';
+  if (legacy) byId('payoutHint').textContent = '已核实到账。修改成交价或手续费不会改动原实收。';
   else if (wechat) byId('payoutHint').textContent = '以「微信收款」里的实收金额和日期结算。';
   else {
     const postage = draft.mailMode === 'shared' || draft.postageQuote > 0 ? '＋另收邮费' : '';
     const fee = draft.feeBasis === 'xianyu-estimate' ? '预计平台手续费' : '平台手续费';
     const formula = `卖出金额${postage}－${fee}。`;
-    byId('payoutHint').textContent = actual ? formula : `${formula}款项收齐后填写最后到账日期。`;
+    byId('payoutHint').textContent = actual ? formula : `${formula}填写到账日并核实实收后记账，留空只保存预估。`;
   }
 }
 
@@ -879,7 +933,7 @@ function timelineMarkup(record) {
     [record.shippedDate, '已发货'],
     [record.confirmedDate, '买家已确认'],
     [record.channel === 'both' && record.wechatState === 'received' && record.wechatDate, `微信收款 ${formatMoney(record.wechatAmount)}`],
-    [payout?.date, `实际到账 ${formatMoney(payout?.amount)}`],
+    [!records.accounting?.(record)?.needsReceipt && payout?.date, `实际到账 ${formatMoney(payout?.amount)}`],
     ...(record.adjustments ?? []).map(entry => [entry.date, `${entry.cents < 0 ? '售后退款' : '售后补收'} ${formatMoney(entry.cents, true)}`]),
     ...record.history.map((item) => [item.date, `取消成交 · ${item.buyer} · ${channels[item.channel] ?? ''}`]),
   ].filter(([date]) => date).sort(([first], [second]) => first.localeCompare(second));
@@ -917,10 +971,26 @@ function renderReceipts() {
   loadReceiptThumbnails(receiptList, photos, photoUrls, () => generation === thumbnailGeneration);
   if (sharedBuyer && editor.open && dirty) {
     const id = editing.id;
-    editor.dataset.photoDraft = 'true';
+    const key = editor.dataset.photoDraftKey;
+    const current = () => editing?.id === id && editor.open && dirty && generation === thumbnailGeneration;
+    const message = byId('receiptMessage');
+    const issues = message.textContent;
+    const count = byId('receiptCount').textContent;
+    byId('receiptCount').textContent = '正在保存…';
+    message.textContent = '正在保存小票草稿…';
     rememberOrderDraft();
-    void records.saveDraftPhotos(editor.dataset.photoDraftKey, photos).catch(() => {
-      if (editing?.id === id && dirty) byId('receiptMessage').textContent = '小票草稿未保存，请先保存商品。';
+    const draftPhotos = photos.slice();
+    draftWrite = draftWrite.then(() => records.saveDraftPhotos(key, draftPhotos)).then(() => {
+      if (!current()) return;
+      editor.dataset.photoDraft = 'true';
+      const remembered = rememberOrderDraft();
+      byId('receiptCount').textContent = count;
+      message.textContent = remembered ? issues || '小票草稿已存本机' : '小票草稿未保存，请先保存商品。';
+    }).catch(() => {
+      if (current()) {
+        byId('receiptCount').textContent = count;
+        message.textContent = '小票草稿未保存，请先保存商品。';
+      }
     });
   }
 }
@@ -944,7 +1014,7 @@ function renderOrderDetail(record, section) {
   const profit = !record.sold ? null
     : facts ? (actual ? facts.profit : facts.estimatedProfit) : actual ? actualProfit(record) : estimatedProfit(record);
   const payout = realPayout(record);
-  const hasPayout = Boolean(payout?.date) && payout.amount != null;
+  const hasPayout = !facts?.needsReceipt && Boolean(payout?.date) && payout.amount != null;
   const hasAddress = record.recipient || record.phone || record.address;
   const timeline = timelineMarkup(record);
   const breakdown = profitBreakdownMarkup(profitBreakdown(record, actual).filter(({ signed }) => signed));
@@ -978,7 +1048,7 @@ function renderOrderDetail(record, section) {
     ], copyAddress) : ''}
     ${record.shippedDate ? detailSection('confirmationSection', '买家确认收货', [['确认状态', record.confirmedDate ? '已确认' : '待买家确认'], ['确认日期', record.confirmedDate]]) : ''}
     ${record.sold ? detailSection('settlementSection', '到账与结算', [
-      ['到账状态', hasPayout ? '已到账' : '待到账'], ['最后到账日期', payout?.date],
+      ['到账状态', facts?.needsReceipt ? '实收待核对' : hasPayout ? '已到账' : '待到账'], ['最后到账日期', payout?.date],
       ['实际净到账', hasPayout ? formatMoney(payout.amount) : ''],
       [actual ? '实际净收益' : '预计净收益', formatMoney(profit, true)],
     ], breakdown ? `<dl class="card-money card-finance detail-finance" aria-label="收益明细">${breakdown}</dl>` : '') : ''}
@@ -995,7 +1065,50 @@ function openOrderDetail(record, section) {
   if (section) byId(`view-${section}`)?.scrollIntoView({ block: 'start' });
 }
 
-function openEditor(record, section) {
+let sourceChoices = [];
+function applySource(id) {
+  const item = sourceChoices.find(row => row.id === id);
+  if (!item) return;
+  for (const [key, value] of Object.entries({ name: item.name, purchaseDate: item.date, cost: (item.cost / 100).toFixed(2), store: item.store })) {
+    if (key === 'store' && !value) continue;
+    field(key).value = value || '';
+  }
+  dirty = true;
+  renderDraft();
+}
+
+async function showSources(order, generation, requested = '') {
+  if (!sharedBuyer) return;
+  const select = byId('originItem');
+  const chosen = requested || order.collectionId || '';
+  select.replaceChildren(new Option('独立购入', ''));
+  if (chosen) select.add(new Option('正在核对原藏品…', chosen, true, true));
+  byId('collectionChoice').hidden = !chosen;
+  try {
+    const items = await records.collectionSources(order.id);
+    if (generation !== editorGeneration) return;
+    sourceChoices = items;
+    select.replaceChildren(new Option('独立购入', ''));
+    for (const item of items) select.add(new Option(item.name + ' · ' + formatMoney(item.cost) + ' · ' + (item.date || '日期待补'), item.id));
+    if (chosen && !items.some(item => item.id === chosen)) {
+      select.add(new Option('原藏品已变化，请核对', chosen));
+      byId('editorMessage').textContent = '原藏品已变化，请重新选择。';
+    }
+    select.value = chosen;
+    byId('collectionChoice').hidden = !items.length && !chosen;
+    if (requested && !dirty) applySource(requested);
+  } catch {
+    if (generation === editorGeneration && chosen) byId('editorMessage').textContent = '关联藏品暂时无法读取，请重新打开。';
+  }
+}
+
+byId('originItem').addEventListener('change', event => {
+  applySource(event.target.value);
+  dirty = true;
+  renderDraft();
+});
+
+function openEditor(record, section, requested = "") {
   if (legacyBuyer) return;
   detailGeneration += 1;
   editing = record ?? normalizeRecord({ id: crypto.randomUUID() });
@@ -1014,6 +1127,7 @@ function openEditor(record, section) {
   addingPhotos = false;
   byId('saveRecord').disabled = false;
   editorForm.reset();
+  void showSources(editing, editorGeneration, requested);
   editorForm.querySelectorAll('[aria-invalid="true"]').forEach((control) => control.removeAttribute('aria-invalid'));
   byId('editorKicker').textContent = record ? '编辑商品' : '买手 Buyer';
   byId('editorTitle').textContent = record?.name || '新增商品';
@@ -1026,6 +1140,8 @@ function openEditor(record, section) {
     const value = key === 'sellerPostage' && editing.mailMode !== 'included' ? null : editing[key];
     field(key).value = value == null ? '' : (value / 100).toFixed(2);
   }
+  field('verifiedPayout').value = editing.payoutAmount != null && !records.accounting?.(editing)?.needsReceipt
+    ? (editing.payoutAmount / 100).toFixed(2) : '';
   field('sold').checked = editing.sold;
   field('afterSale').checked = editing.afterSale;
   byId('afterSaleEntries').replaceChildren();
@@ -1116,7 +1232,7 @@ async function persistDraft(record, message) {
       renderOrderDetail(saved, openedDetail.section);
       orderDetailBody.scrollTop = scroll;
     }
-    notify(message);
+    notify(saved.overlapPending ? '订单已保存，疑似重复付款请在详情核对。' : message);
     broadcast.postMessage('changed');
     refreshAfterWrite();
   } catch (error) {
@@ -1183,6 +1299,7 @@ function closeBackup() {
 document.querySelectorAll('[data-filter]').forEach((button) => {
   button.addEventListener('click', () => setFilter(button.dataset.filter));
 });
+byId('profitPeriod').addEventListener('change', renderList);
 search.addEventListener('input', filterRecords);
 channelFilter.addEventListener('change', filterRecords);
 newButton.addEventListener('click', () => openEditor());
@@ -1318,7 +1435,15 @@ byId('useCollectRule').addEventListener('click', () => {
   renderDraft();
 });
 
+byId('acceptEstimate').addEventListener('click', () => {
+  const estimated = calculatedPayout(draftRecord());
+  if (estimated == null) return;
+  field('verifiedPayout').value = (estimated / 100).toFixed(2);
+  dirty = true;
+  renderDraft();
+});
 byId('recalculatePayout').addEventListener('click', () => {
+  field('verifiedPayout').value = '';
   recalculateLegacyPayout = true;
   dirty = true;
   renderDraft();
@@ -1479,7 +1604,7 @@ document.querySelectorAll('[data-close]').forEach((button) => button.addEventLis
 }));
 editor.addEventListener('cancel', (event) => { event.preventDefault(); void closeEditor(); });
 editor.addEventListener('close', () => {
-  if (!editor.open) forgetOrderDraft(editor.dataset.photoDraft === 'true' ? editor.dataset.photoDraftKey : null);
+  if (!editor.open) forgetOrderDraft(editor.dataset.photoDraftKey);
   photoUrls.forEach((url) => URL.revokeObjectURL(url));
   photoUrls = [];
   photos = [];
@@ -2123,6 +2248,10 @@ if (legacyBuyer) observeStorage((next) => {
     startStorageMigration();
   }
 });
+if (sharedBuyer && Object.hasOwn(statusLabels, workspaceParams.get('todo'))) {
+  currentFilter = workspaceParams.get('todo');
+  search.value = channelFilter.value = '';
+}
 newButton.disabled = false;
 byId('toggleOrderSelection').disabled = false;
 renderList();
@@ -2131,6 +2260,21 @@ void refreshRecords();
 requestAnimationFrame(() => { setTimeout(mountBuyerControls, 0); });
 if (sharedBuyer) {
   window.addEventListener('pagehide', rememberOrderDraft);
-  void resumeOrderDraft();
+  void (async () => {
+    await resumeOrderDraft();
+    if (editor.open) return;
+    const item = workspaceParams.get('item');
+    const edit = workspaceParams.get('edit');
+    const create = workspaceParams.get('new') === '1';
+    if (!item && !edit && !create) return;
+    const url = new URL(location.href);
+    for (const key of ['item', 'edit', 'new']) url.searchParams.delete(key);
+    history.replaceState(history.state, '', url);
+    if (edit) {
+      const order = await getRecordDetail(edit);
+      if (order && !editor.open) openEditor(order);
+      else if (!order) notify('原订单已变化，请重新打开。');
+    } else openEditor(null, 'productSection', item || '');
+  })().catch(error => notify(error.message));
 }
 setTimeout(startStorageMigration, 0);

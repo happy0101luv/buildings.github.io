@@ -97,9 +97,9 @@
     return `<article class="inv-note ${isSale ? "sale-note" : stage === "arrival" ? "arrival-note" : "payment-note"}${buyer ? " inv-note-buyer" : ""}" data-inv-detail="${escapeHtml(record.id)}" data-detail-kind="${kind}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(record.name)} 详情，${escapeHtml(description)}">
       <div class="inv-note-cover">${imageMarkup(record)}</div><div class="inv-note-main"><h3 title="${escapeHtml(record.name || "未命名藏品")}">${escapeHtml(record.name || "未命名藏品")}</h3>${isSale ? record.archived ? '<p class="inv-preorder-meta">已归档</p>' : "" : `<p class="inv-preorder-meta" title="${escapeHtml(preorderInfo)}">${escapeHtml(preorderInfo)}</p>`}<div class="inv-note-bottom">${noteValues}${actionMarkup}</div></div></article>`;
   }
-  function recentPrompt() {
+  function recentPrompt(extra = "") {
     const records = preorderCards();
-    return `<section class="inv-panel inv-recent"><header class="inv-panel-head"><div><h2>近期要处理</h2><p>${preorderTaskCounts(records)}</p></div><button class="text-action" type="button" data-inv-more="preorder">查看全部 ›</button></header>${records.length ? records.slice(0, 3).map((record) => recordCard(record)).join("") : empty("近期没有待处理事项")}</section>`;
+    return `<section class="inv-panel inv-recent"><header class="inv-panel-head"><div><h2>近期要处理</h2><p>${preorderTaskCounts(records)}</p></div><button class="text-action" type="button" data-inv-more="preorder">查看全部 ›</button></header>${extra}${records.length ? records.slice(0, 3).map((record) => recordCard(record)).join("") : extra ? "" : empty("近期没有待处理事项")}</section>`;
   }
   function boardView() {
     const preorders = preorderCards();

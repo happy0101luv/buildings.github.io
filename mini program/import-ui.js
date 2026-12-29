@@ -307,15 +307,29 @@
       `本次新增或更新的 ${totals.posted} 笔已结算订单，支出 ${ledgerMoney(totals.expense)}，收入 ${ledgerMoney(totals.income)}，盈利 ${ledgerMoney(totals.profit)}。${totals.pending} 笔保留订单进度或待核对。`;
   }
 
+  function buyerChanges(before, order) {
+    const first = buyerData.logFields(before), second = buyerData.logFields(order);
+    const fields = new Set([...Object.keys(first), ...Object.keys(second)]);
+    const hidden = new Set(["小票资料", "关联原账单", "备注", "买家", "运单号", "手机号", "收货地址", "收件人", "原藏品编号"]);
+    const value = item => item == null || item === "" ? "未填" : typeof item === "boolean" ? (item ? "是" : "否")
+      : buyerData.channels[item] || buyerData.modes[item] || String(item);
+    const rows = [...fields].filter(field => !hidden.has(field) && !MiniOperation.equal(first[field], second[field]))
+      .map(field => `<li>${e(field)}　${e(value(first[field]))} → ${e(value(second[field]))}</li>`);
+    if (["recipient", "buyer", "phone", "address", "tracking", "history", "note"].some(key => !MiniOperation.equal(before[key], order[key]))) rows.push("<li>买家资料、物流信息或备注有变化，内容已隐藏</li>");
+    if (!MiniOperation.equal(before.photos, order.photos)) rows.push("<li>购入小票有变化</li>");
+    if (!MiniOperation.equal(before.collectionId, order.collectionId)) rows.push("<li>关联藏品有变化</li>");
+    return `<details><summary>查看差异 · 本机 → 备份</summary><ul>${rows.join("") || "<li>订单附加资料有变化</li>"}</ul></details>`;
+  }
+
   function buyerPreview(entry, index) {
     const { order, before, overlaps } = entry;
     const facts = buyerData.summary(order);
-    const values = row => `支出 ${row.expense == null ? "待核对" : ledgerMoney(row.expense)} · 收入 ${row.receipt == null ? "待核对" : ledgerMoney(row.receipt)} · 结算日期 ${row.settledDate || "待补"}`;
+    const values = row => `支出 ${row.expense == null ? "待核对" : ledgerMoney(row.expense)} · ${row.needsReceipt ? "预计收入" : "收入"} ${row.receipt == null ? "待核对" : ledgerMoney(row.receipt)} · 结算日期 ${row.posted ? row.settledDate : "待核对"}`;
     return `<div class="import-block buyer-import-item" data-buyer-preview-row="${index}"><h3>${e(order.name)}</h3><p>${e(values(facts))} · ${order.photos.length} 张小票</p>
-      ${before && !entry.same ? `<p>本机版 ${e(values(buyerData.summary(before)))}</p><label><input type="checkbox" data-buyer-use ${entry.useIncoming ? "checked" : ""}> 采用备份版本</label>` : `<p>${before ? "已有相同订单" : "新增订单"} · ${e(facts.status)}</p>`}
+      ${before && !entry.same ? `<p>本机版 ${e(values(buyerData.summary(before)))}</p>${buyerChanges(before, order)}<label><input type="checkbox" data-buyer-use ${entry.useIncoming ? "checked" : ""}> 采用备份版本</label>` : `<p>${before ? "已有相同订单" : "新增订单"} · ${e(facts.status)}</p>`}
       ${facts.needsReceipt ? `<label><input type="checkbox" data-buyer-confirm-receipt ${entry.confirmReceipt ? "checked" : ""}> 我已核对，按备份的净到账金额入账</label>` : ""}
       ${overlaps.length ? `<p>可能重复的原账单</p>${overlaps.map(row => `<label><input type="checkbox" data-buyer-link="${e(row.id)}" ${entry.selectedLinks.includes(row.id) ? "checked" : ""}> ${e(`${row.label} ${row.date} ${ledgerMoney(row.cents)}`)}</label>`).join("")}
-        <label>重复核对 <select data-buyer-overlap><option value="">暂缓该单入账</option><option value="link" ${entry.resolveOverlap === "link" ? "selected" : ""}>关联以上账单，只计买手一行</option><option value="separate" ${entry.resolveOverlap === "separate" ? "selected" : ""}>确认是独立订单</option></select></label>` : ""}</div>`;
+        <label>重复核对 <select data-buyer-overlap><option value="">暂缓争议款项入账</option><option value="link" ${entry.resolveOverlap === "link" ? "selected" : ""}>关联已选账单，重复收付只计一次</option><option value="separate" ${entry.resolveOverlap === "separate" ? "selected" : ""}>确认是独立订单</option></select></label>` : ""}</div>`;
   }
 
   function resultView() {
@@ -364,8 +378,8 @@
     return `<section class="page import-page" id="importPage"><h2>${title}</h2><p>${e(result.name)}${pending.length ? ` · ${pending.length} 项待处理` : hasWrites ? "" : " · 本机数据无变化"}</p>
       ${rolledBack ? '<div class="import-block"><p>本机资料已整体变更。重新选择备份后，将按当前数据重新核对。</p><button type="button" class="import-link" data-import-reselect>重新选择备份</button></div>' : ""}
       ${legacyReceipts.length ? `<section class="import-block" id="importLegacyReceipts"><details>
-        <summary>已补录 ${legacyReceipts.length} 笔历史售出</summary>
-        <dl class="import-legacy-receipts">${legacyReceipts.slice(0, legacyLimit).map(row => `<div><dt>${e(row.name)}</dt><dd>¥${formatMoney(row.amountCents / 100)}<small>${e(row.year)} 年到账</small></dd></div>`).join("")}</dl>
+        <summary>${legacyReceipts.length} 笔历史售出待核对</summary>
+        <dl class="import-legacy-receipts">${legacyReceipts.slice(0, legacyLimit).map(row => `<div><dt>${e(row.name)}</dt><dd>¥${formatMoney(row.amountCents / 100)}<small>成交参考 · 未计入实收</small></dd></div>`).join("")}</dl>
         ${legacyReceipts.length > legacyLimit ? `<button type="button" class="import-link" data-import-more="legacy-receipts">展开更多（${legacyLimit} / ${legacyReceipts.length}）</button>` : ""}
       </details></section>` : ""}
       ${voucherWarning}
