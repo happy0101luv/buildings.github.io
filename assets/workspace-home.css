@@ -73,7 +73,33 @@
   border-radius: 13px;
   background: #fffefa;
 }
-.home-activity[hidden] { display: none; }
+.home-tasks p, .home-tasks .home-retry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  min-height: 52px;
+  padding: 10px 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  width: 100%;
+  background: transparent;
+  color: #6d665c;
+  font-size: 14px;
+}
+.home-tasks .home-clear::before {
+  content: "✓";
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid #8fa89b;
+  border-radius: 50%;
+  color: #39755a;
+  font-weight: 700;
+}
+.home-tasks .home-retry { color: var(--red); }
+.home-activity a:not([href]) { color: #6d665c; }
 .home-activity h2 { margin: 0; padding: 0 15px; font-size: 14px; }
 .home-activity a {
   display: grid;

@@ -570,12 +570,13 @@ test("mobile overview keeps navigation at the bottom and opens real monthly cash
   assert.equal(await page.evaluate(() => state.editingExpenseId), "manual1");
 });
 
-test("Home activity hides an empty month, counts quantities and links only to that month's entries", async t => {
+test("Home activity shows an empty month, counts quantities and links only to that month's entries", async t => {
   const context = await contextFor(t, { serviceWorkers: "block" });
   await context.clock.setFixedTime(new Date("2026-01-20T04:00:00Z"));
   const page = await open(context, "wanwu");
   await page.locator("#workspaceHome").click();
-  await expect(page.locator(".home-activity")).toBeHidden();
+  await expect(page.locator(".home-activity b")).toHaveText(["0", "0", "0"]);
+  await expect(page.locator(".home-tasks")).toContainText("暂无待办");
   await seedOrder(await open(context, "buyer"));
   await page.reload();
   await page.waitForFunction(() => Boolean(window.wanwuReady));
@@ -651,4 +652,56 @@ test("phone navigation uses a compact gesture gap without reducing tap targets o
   await expect(page.locator("#formSaveBar")).toBeVisible();
   const save = await page.locator("#formSaveBar").boundingBox();
   assert.equal(save.y + save.height, (await page.locator("#tabbar").boundingBox()).y);
+});
+
+test("Home always shows both cards, including before first use and on a read failure", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", viewport: { width: 430, height: 932 } });
+  const page = await open(context);
+  const tasks = page.locator(".home-tasks");
+  const panel = page.locator(".home-activity");
+  await expect(tasks).toContainText("暂无待办");
+  await expect(panel.locator("b")).toHaveText(["0", "0", "0"]);
+  await expect(panel.locator("a[href]")).toHaveCount(3);
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  const nav = await page.locator(".workspace-tabs").boundingBox();
+  const activity = await panel.boundingBox();
+  assert.ok(activity.y + activity.height <= nav.y);
+  await page.locator("[data-activity=life]").click();
+  await expect(page.locator(".month-activity")).toContainText("这个月暂无记录");
+  await page.locator("#workspaceHome").click();
+  await expect(tasks).toContainText("暂无待办");
+  await expect(panel.locator("b")).toHaveText(["0", "0", "0"]);
+  await page.addInitScript(() => {
+    const open = indexedDB.open.bind(indexedDB);
+    indexedDB.open = (...args) => {
+      if (!window.allowRead) throw new Error("storage unavailable");
+      return open(...args);
+    };
+  });
+  await page.goto(origin + "/?view=mini");
+  await expect(tasks.getByRole("button")).toContainText("重试");
+  await expect(panel.locator("b")).toHaveText(["—", "—", "—"]);
+  await page.evaluate(() => { window.allowRead = true; });
+  await tasks.getByRole("button").click();
+  await expect(tasks).toContainText("暂无待办");
+  await expect(panel.locator("b")).toHaveText(["0", "0", "0"]);
+});
+
+test("Home reads pre-migration activity without creating or replacing the journal", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const page = await open(context);
+  await expect(page.locator(".home-tasks")).toContainText("暂无待办");
+  await page.evaluate(() => {
+    const date = MiniInvestment.today();
+    localStorage.setItem("hangar07-collection-v1", JSON.stringify([
+      { id: "toy", name: "模型", price: 42, paid: 42, date, status: "已入库", quantity: 2 },
+    ]));
+    localStorage.setItem("wanwu-life-expenses-v1", JSON.stringify([
+      { id: "food", name: "午餐", amount: 10, category: "食", date },
+    ]));
+  });
+  await page.reload();
+  await expect(page.locator(".home-activity b")).toHaveText(["1", "2", "0"]);
+  await page.locator("[data-activity=collection]").click();
+  await expect(page.locator(".month-activity")).toContainText("模型");
 });

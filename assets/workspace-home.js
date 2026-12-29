@@ -32,7 +32,6 @@
     if (!panel) return;
     const month = MiniInvestment.today().slice(0, 7);
     const activity = monthActivity(snapshot, month);
-    panel.hidden = !Object.values(activity).some(group => group.count);
     for (const link of panel.querySelectorAll("[data-activity]")) {
       const route = link.dataset.activity;
       link.href = target(route + "?activity=" + month);
@@ -42,7 +41,10 @@
 
   function showTasks(home, snapshot) {
     const tasks = home.querySelector(".home-tasks");
-    if (!tasks || !snapshot || !window.MiniInvestment || !window.MiniBuyerBackup) return;
+    if (!snapshot || !window.MiniInvestment || !window.MiniBuyerBackup || !window.MiniCollectionLedger) {
+      showReadError(home);
+      return;
+    }
     const records = snapshot.records || [], orders = snapshot.buyerOrders || [];
     const soon = new Date(MiniInvestment.today() + "T00:00:00Z");
     soon.setUTCDate(soon.getUTCDate() + 6);
@@ -59,30 +61,77 @@
       [history, "件历史售出待核对", "collection-ledger?review=history"],
       [counts.confirm, "单待买家确认", "buyer:confirm"],
     ].filter(([number]) => number > 0).slice(0,3);
-    tasks.querySelector("div").replaceChildren(...items.map(([number, label, action]) => {
+    const rows = items.map(([number, label, action]) => {
       const link = document.createElement("a");
       link.href = target(action);
       link.textContent = number + " " + label;
       return link;
-    }));
-    tasks.hidden = !items.length;
+    });
+    if (!rows.length) {
+      const empty = document.createElement("p");
+      empty.className = "home-clear";
+      empty.textContent = "暂无待办";
+      rows.push(empty);
+    }
+    tasks.querySelector("div").replaceChildren(...rows);
     showActivity(home, snapshot);
   }
 
-  // Leave a fresh install to the normal workspace migration, even if Home opens first.
+  function showReadError(home) {
+    const retry = document.createElement("button");
+    retry.type = "button";
+    retry.className = "home-retry";
+    retry.textContent = "暂时无法读取本机记录，点此重试";
+    retry.onclick = () => readTasks(home);
+    home.querySelector(".home-tasks div").replaceChildren(retry);
+    for (const link of home.querySelectorAll("[data-activity]")) {
+      link.removeAttribute("href");
+      link.querySelector("b").textContent = "—";
+    }
+  }
+
+  // Before the first journal migration, mirror the legacy input without writing it.
+  function initialSnapshot() {
+    const key = "hangar07-collection-v1";
+    const records = JSON.parse(localStorage.getItem(key + ":本地镜像") ?? localStorage.getItem(key) ?? "[]");
+    const lifeRecords = JSON.parse(localStorage.getItem("wanwu-life-expenses-v1") ?? "[]");
+    return { records: records.map(MiniInvestment.normalizeRecord), lifeRecords };
+  }
+
+  let readSequence = 0;
   function readTasks(home) {
-    if (!window.indexedDB || !home.isConnected) return;
-    let request;
-    try { request = indexedDB.open("wanwu-operation-journal-v1"); } catch { return; }
-    request.onerror = event => event.preventDefault();
-    request.onupgradeneeded = () => request.transaction.abort();
+    if (!home.isConnected) return;
+    const sequence = ++readSequence;
+    const fail = () => {
+      if (sequence === readSequence) showReadError(home);
+    };
+    const display = current => {
+      if (sequence !== readSequence) return;
+      try { showTasks(home, current ? current.snapshot : initialSnapshot()); }
+      catch { fail(); }
+    };
+    let request, fresh = false;
+    try { request = indexedDB.open("wanwu-operation-journal-v1"); }
+    catch { fail(); return; }
+    request.onblocked = fail;
+    request.onupgradeneeded = event => {
+      // The app creates the journal with its full schema on first use.
+      fresh = event.oldVersion === 0;
+      request.transaction.abort();
+    };
+    request.onerror = event => {
+      event.preventDefault();
+      if (fresh && request.error?.name === "AbortError") display(null);
+      else fail();
+    };
     request.onsuccess = () => {
       const db = request.result;
       try {
-        if (!db.objectStoreNames.contains("state")) return;
         const read = db.transaction("state").objectStore("state").get("current");
-        read.onsuccess = () => showTasks(home, read.result?.snapshot);
-      } finally { db.close(); }
+        read.onsuccess = () => display(read.result);
+        read.onerror = fail;
+      } catch { fail(); }
+      finally { db.close(); }
     };
   }
 
@@ -94,6 +143,7 @@
     function refresh() {
       for (const link of home.querySelectorAll("[data-quick]")) link.href = target(link.dataset.quick);
       if (updateLayout) showTasks(home, window.workspaceTaskSnapshot?.());
+      else readTasks(home);
       const mini = workspace.view() === "mini";
       label.textContent = mini ? "小程序版" : "网页版";
       button.textContent = mini ? "切换为网页版" : "切换为小程序版";
@@ -150,7 +200,6 @@
   function render() {
     refreshHome();
     my.href = workspace.url("my");
-    readTasks(home);
   }
   if (window.BroadcastChannel) {
     const channel = new BroadcastChannel("wanwu-workspace-business");

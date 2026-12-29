@@ -3,7 +3,7 @@ const local = self.location.hostname === '127.0.0.1' && self.location.port === '
 const base = new URL(local ? `/workspace/releases/${requestedRelease}/` : './', self.location.href);
 const scope = new URL(local ? '/workspace/' : self.registration.scope, self.location.href);
 const prefix = `shoufang-workspace:${scope.pathname}:`;
-const build = '1.4.2';
+const build = '1.4.3';
 const cacheName = `${prefix}${build}:${base.pathname}`;
 const entries = ['index.html', 'buyer/index.html', 'view/index.html', 'mini%20program/index.html', 'mini%20program/workspace.html'];
 

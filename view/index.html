@@ -8,7 +8,7 @@
   <meta name="apple-mobile-web-app-title" content="收放有度" />
   <meta name="description" content="玩物不丧志收藏资料库的小程序尺寸网页版本" />
   <!-- On release, advance the version and run node scripts/update-mini-shell-integrity.cjs. -->
-  <meta name="wanwu-app-version" content="1.4.2" />
+  <meta name="wanwu-app-version" content="1.4.3" />
   <meta name="wanwu-shell-integrity" content="sha256" />
   <title>玩物不丧志 · 小程序版</title>
   <link rel="manifest" href="../manifest.json" />
@@ -17,7 +17,7 @@
   <link rel="stylesheet" href="../mini%20program/import.css?v=1.3.4" data-shell-sha256="ff8d8e9408ad0527df04f0a9f9ed0db65e714f80c544c0953834dbcc042b1689" />
   <link rel="stylesheet" href="../mini%20program/investment.css?v=1.3.40" data-shell-sha256="af9e6c0e6aed46f0bb7b338759e20526e404a1a708043e6924575bee3fbea73d" />
   <link rel="stylesheet" href="../mini%20program/operation.css?v=operation-1" data-shell-sha256="e8186dc45594f2e31706f0172aa047c4eb08abd3b0d99f0889d187e4444f35d3" />
-  <link rel="stylesheet" href="../assets/workspace-home.css?v=1.4.2" data-shell-sha256="5d211e82b66a4cd3c52a84c04176d064ae750caceff6058c1968f4c104bc457c" />
+  <link rel="stylesheet" href="../assets/workspace-home.css?v=1.4.3" data-shell-sha256="90db817e3414c635d7922700e266367a8e0d5868b9190029b8979efc35ddb07d" />
   <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.3.39" data-shell-sha256="3d8f1fdad1dde2343a994806bf306a1ef6b1e38803987b8fabad1d1ebd15f06e" />
 </head>
 <body>
@@ -86,18 +86,21 @@
         <a data-quick="buyer" href="#">＋ 新增商品</a>
         <a data-quick="add" href="#">＋ 新增收藏</a>
       </nav>
-      <section class="home-tasks" hidden><h2>近期要处理</h2><div></div></section>
-      <section class="home-activity" hidden>
+      <section class="home-tasks">
+        <h2>近期要处理</h2>
+        <div aria-live="polite"><p>正在读取本机记录…</p></div>
+      </section>
+      <section class="home-activity">
         <h2>本月动态</h2>
-        <a data-activity="life"><span>生活记账</span><strong><b></b> 笔</strong></a>
-        <a data-activity="collection"><span>新增收藏</span><strong><b></b> 件</strong></a>
-        <a data-activity="buyer-orders"><span>买手成交</span><strong><b></b> 单</strong></a>
+        <a data-activity="life"><span>生活记账</span><strong><b>—</b> 笔</strong></a>
+        <a data-activity="collection"><span>新增收藏</span><strong><b>—</b> 件</strong></a>
+        <a data-activity="buyer-orders"><span>买手成交</span><strong><b>—</b> 单</strong></a>
       </section>
     </div>
   </div>
   </template>
   <script src="../assets/workspace-navigation.js?v=8" data-shell-sha256="96dcfb0430683851c0e7019739694ac5f655754739eb840f38cfa15213eb404d"></script>
-  <script src="../assets/workspace-home.js?v=1.4.1" data-shell-sha256="dfdac550f0ed8d046c307a3fa75ec7751efc218a475c374587e7b0cfd2b62423"></script>
+  <script src="../assets/workspace-home.js?v=1.4.3" data-shell-sha256="c01e13f04552d2d3557b8af3ae273b1e70fa44cbd29ce53993391281bcbcce07"></script>
   <script defer src="../assets/lucide.min.js" data-shell-sha256="5e943127343691a9b640d959bbfbdeb742f4a99e0ebc17a4fa77e94654e5318b"></script>
   <script defer src="../assets/workspace-dialog.js?v=1.3.39" data-shell-sha256="9fda931dea47c99d08f0d041802794278db7b8bf89f1267507a21c9dd8a38e1c"></script>
   <script defer src="../mini%20program/investment-data.js?v=1.3.28" data-shell-sha256="e14dbc3581a54315a953ab940426abb6e467a610856ec0bdfdc7d18caf5dfe05"></script>
