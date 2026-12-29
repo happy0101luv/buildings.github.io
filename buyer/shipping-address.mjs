@@ -25,7 +25,13 @@ export function parseShippingDetails(raw) {
     const source = labelled ?? first;
     const nearPhone = Array.from(source.matchAll(phonePattern)).length > 0;
     for (const value of source.replace(phonePattern, '\n').split(/\n+/).map(trim).filter(Boolean)) {
-      if (kind === 'address' || addressPattern.test(value)) address.push(value);
+      if (kind === 'address' || addressPattern.test(value)) {
+        const trailingName = kind ? null : /^(.*(?:\d|栋|幢|座|楼|层|室|单元|号))[ \t,，]+([\p{Script=Han}·]{1,6})$/u.exec(value);
+        if (trailingName && nearPhone && addressPattern.test(trailingName[1]) && !addressPattern.test(trailingName[2])) {
+          address.push(trim(trailingName[1]));
+          names.push({ value: trailingName[2], nearPhone });
+        } else address.push(value);
+      }
       else if (kind === 'recipient' && namePattern.test(value)) exactNames.push(value);
       else if (kind !== 'phone' && namePattern.test(value)) names.push({ value, nearPhone });
       else if (kind !== 'phone' && /^[a-z]?\d{1,6}(?:[-–]\d{1,5})?$/i.test(value)) units.push(value);

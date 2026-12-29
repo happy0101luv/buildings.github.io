@@ -9,11 +9,11 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.3.38">
+  <link rel="stylesheet" href="./styles.css?v=1.3.41">
   <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.3.39">
-  <link rel="modulepreload" href="./records.js">
+  <link rel="modulepreload" href="./records.js?v=1.3.41">
   <script defer src="../assets/workspace-dialog.js?v=1.3.39"></script>
-  <script type="module" src="./app.js?v=1.3.39"></script>
+  <script type="module" src="./app.js?v=1.3.41"></script>
 </head>
 <body>
   <header class="site-header">
@@ -177,6 +177,7 @@
             <label class="field">运单号<input name="tracking" maxlength="90"></label>
             <label class="field">发货状态<select id="shippingState"><option value="pending">未发货</option><option value="done">已发货</option></select></label>
             <label class="field" id="shippedDateField" hidden>发货日期<input name="shippedDate" type="date"></label>
+            <label class="field" id="sellerPostageDateField" hidden>自付运费日期<input name="sellerPostageDate" type="date" aria-describedby="sellerPostageDateHint"><small class="field-hint" id="sellerPostageDateHint">未填时按发货日记账。</small></label>
           </div>
           <button class="button button-light stage-action" id="continueConfirmation" type="button" data-next-stage="confirmationSection">下一步</button>
           </div>
@@ -213,6 +214,11 @@
           <summary>备注与售后</summary>
           <label class="field">备注<textarea name="note" rows="2" maxlength="1200" placeholder="邮费约定、待补资料或售后情况"></textarea></label>
           <label class="compact-check" id="afterSaleLabel" hidden><input name="afterSale" type="checkbox"> 售后待处理</label>
+          <section id="afterSalePayments" class="after-sale-payments" hidden aria-label="实际售后款项">
+            <p class="field-hint">退款和补收按实际发生日期记账。</p>
+            <div id="afterSaleEntries"></div>
+            <button class="button button-light" type="button" id="addAfterSaleEntry">添加退款或补收</button>
+          </section>
         </details>
 
         <details class="form-card record-extra" id="historySection" hidden><summary>交易时间线</summary><ol class="timeline" id="timeline"></ol></details>

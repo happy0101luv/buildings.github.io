@@ -677,9 +677,9 @@
     return payments;
   }
 
-  function project(records, manual, includeFixtures = true) {
+  function project(records, manual, includeFixtures = true, linkedPayments = []) {
     const collection = records.filter(record => includeFixtures || !record.testData).flatMap(recordRows);
-    const payments = paymentAssociations(collection);
+    const payments = paymentAssociations(collection.concat(linkedPayments));
     const life = manual.flatMap(expense => {
       const rounded = Math.round((Number(expense.amount) + Number.EPSILON) * 100);
       const cents = Number.isSafeInteger(rounded) ? rounded : 0;
@@ -706,6 +706,15 @@
   function totals(rows, period = "") {
     const value = { payment: 0, merchantRefund: 0, revenue: 0, buyerRefund: 0, profit: 0, manual: 0 };
     for (const row of rows) {
+      if (row.type === "buyer-order" && row.parts) {
+        for (const part of row.parts) if (forPeriod(part.date, period)) {
+          value.payment += part.payment ?? 0;
+          value.revenue += part.revenue ?? 0;
+          value.buyerRefund += part.buyerRefund ?? 0;
+          value.profit += part.profit ?? 0;
+        }
+        continue;
+      }
       if (row.type === "historical-sale") continue;
       if (row.profitCents != null && forPeriod(row.profitDate, period)) value.profit += row.profitCents;
       if (!forPeriod(row.date, period)) continue;

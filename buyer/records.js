@@ -19,7 +19,7 @@ const fields = {
   shippedDate: '发货日期', confirmedDate: '买家确认日期', wechatState: '微信收款状态',
   wechatAmount: '微信实收', wechatDate: '微信收款日期', payoutAmount: '实际净到账', payoutDate: '到账日期',
   payoutBasis: '净到账来源',
-  archived: '归档状态', afterSale: '售后状态', photos: '购入小票', note: '备注', history: '已取消的成交',
+  archived: '归档状态', afterSale: '售后状态', adjustments: '售后款项', sellerPostageDate: '自付运费日期', photos: '购入小票', note: '备注', history: '已取消的成交',
   added: '新增商品', updated: '更新商品', skipped: '重复跳过', logs: '恢复历史日志', filename: '文件名',
   pending: '待处理', retained: '保留本机', removed: '移出商品', transfers: '恢复传输记录',
 };
@@ -97,7 +97,7 @@ export const textFields = {
   name: 90, store: 100, buyer: 80, recipient: 80, phone: 40, address: 500,
   carrier: 60, tracking: 90, note: 1200,
 };
-export const dateFields = ['purchaseDate', 'dealDate', 'shippedDate', 'confirmedDate', 'wechatDate', 'payoutDate'];
+export const dateFields = ['purchaseDate', 'dealDate', 'shippedDate', 'confirmedDate', 'wechatDate', 'payoutDate', 'sellerPostageDate'];
 export const moneyFields = ['cost', 'price', 'postageQuote', 'expectedPostage', 'expectedFee', 'courierTotal', 'sellerPostage', 'buyerPostage', 'wechatAmount', 'payoutAmount'];
 
 export function hasWechat(channel) {
@@ -154,11 +154,11 @@ export function estimatedProfit(record) {
 export function actualProfit(record) {
   const payout = realPayout(record);
   if (payout?.amount == null || !payout.date || record.cost == null || record.sellerPostage == null) return null;
-  return payout.amount - record.cost - record.sellerPostage;
+  return payout.amount - record.cost - record.sellerPostage + (record.adjustments ?? []).reduce((sum, entry) => sum + entry.cents, 0);
 }
 
 export function profitBreakdown(record, actual) {
-  if (!record.sold || record.afterSale) return [];
+  if (!record.sold) return [];
   const items = [];
   const add = (label, amount, signed = true) => {
     if (amount != null && (amount !== 0 || !signed)) items.push({ label, amount, signed });
@@ -174,6 +174,11 @@ export function profitBreakdown(record, actual) {
   }
   if (record.sellerPostage != null) add('自付运费', -record.sellerPostage);
   else if (!actual) add('预计自付运费', -record.expectedPostage);
+  if (actual) {
+    const adjustments = record.adjustments ?? [];
+    add('售后退款', adjustments.filter(entry => entry.cents < 0).reduce((sum, entry) => sum + entry.cents, 0));
+    add('售后补收', adjustments.filter(entry => entry.cents > 0).reduce((sum, entry) => sum + entry.cents, 0));
+  }
   return items;
 }
 
@@ -230,6 +235,8 @@ export function normalizeRecord(value) {
   };
   for (const [key, length] of Object.entries(textFields)) record[key] = cleanText(value[key], length);
   for (const key of dateFields) record[key] = cleanDate(value[key]);
+  if (Array.isArray(value.adjustments) && value.adjustments.length) record.adjustments = value.adjustments.map(({ id, date, cents }) => ({ id, date, cents }));
+  if (!record.sellerPostageDate) delete record.sellerPostageDate;
   for (const key of moneyFields) {
     record[key] = Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 9999999999 ? value[key] : null;
   }
@@ -474,7 +481,7 @@ function emptyOverview(complete) {
   };
 }
 
-const cardFinanceVersion = 2;
+const cardFinanceVersion = 3;
 export const cardFinanceLane = `card-finance-v${cardFinanceVersion}`;
 
 function projectCard(raw, accounting) {
@@ -483,11 +490,11 @@ function projectCard(raw, accounting) {
   const price = dealPrice(record);
   const stage = accounting?.stage ?? statusOf(record);
   const status = record.archived ? 'archived' : stage;
-  const actual = stage === 'settled';
+  const actual = accounting ? accounting.posted : statusOf({ ...record, afterSale: false }) === 'settled';
   const searchable = [name, buyer, store, record.tracking, ...record.history.map((entry) => entry.buyer)].join(' ').toLocaleLowerCase();
-  const profit = record.afterSale || !record.sold ? null : accounting ? (actual ? accounting.profit : accounting.estimatedProfit)
+  const profit = !record.sold ? null : accounting ? (actual ? accounting.profit : accounting.estimatedProfit)
     : actual ? actualProfit(record) : estimatedProfit(record);
-  return { id, name, buyer, store, channel, mailMode, wechatState, cost, price, status, stage, actual, profit, searchable,
+  return { id, name, buyer, store, channel, mailMode, wechatState, afterSale: record.afterSale, cost, price, status, stage, actual, profit, searchable,
     breakdown: profitBreakdown(record, actual), financeVersion: cardFinanceVersion, rank: statusOrder.indexOf(status), sortTime: -updatedAt };
 }
 
@@ -504,7 +511,7 @@ function adjustEstimatedOverview(overview, card, sign) {
 function adjustOverview(overview, card, sign) {
   overview.total += sign;
   overview.counts[card.status] += sign;
-  if (card.stage === 'settled') {
+  if (card.actual ?? card.stage === 'settled') {
     overview.settled += sign;
     overview.netProfit += sign * (card.profit ?? 0);
   } else if (['ship', 'confirm', 'payout'].includes(card.status)) overview[card.status] += sign;

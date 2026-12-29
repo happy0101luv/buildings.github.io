@@ -136,6 +136,36 @@
     return true;
   }
 
+  async function readRecoveryHistory(archive, local, job) {
+    if (archive.recoveryHistory == null) return { backups: [], assets: [] };
+    if (!Array.isArray(archive.recoveryHistory) || archive.recoveryHistory.length > 15) throw Error("历史版本列表无效");
+    const backups = [], assets = new Map();
+    const known = new Set(local.operationAssets.map(asset => asset.id));
+    for (const entry of archive.recoveryHistory) {
+      checkCancelled(job);
+      const createdAt = Date.parse(entry?.createdAt);
+      const source = entry?.snapshot;
+      if (!Number.isFinite(createdAt) || !Array.isArray(source?.records) || !Array.isArray(source.lifeRecords)) throw Error("备份包含无效历史版本");
+      const records = source.records.map(repairBackupRecord);
+      if (!records.every(isValidImportedRecord) || !source.lifeRecords.every(isValidImportedExpense)) throw Error("历史版本包含无法恢复的账目");
+      MiniProgramData.validateSavingsAmounts(source.savings);
+      const categories = MiniProgramData.normalizeCategoryConfig(source.collectionCategories, records, DEFAULT_COLLECTION_CATEGORIES);
+      let orders;
+      if (Object.hasOwn(source, "buyerOrders")) {
+        const input = await buyerData.read({ buyerOrders: source.buyerOrders, operationAssets: archive.operationAssets }, [...local.operationAssets, ...assets.values()]);
+        orders = input.orders;
+        for (const [id, asset] of input.assets) if (!known.has(id)) assets.set(id, asset);
+      }
+      const snapshot = collectionLedger.migrateSnapshot({ collectionLedgerVersion: source.collectionLedgerVersion,
+        records: MiniProgramData.canonicalizeRecordCategories(records, categories), lifeRecords: source.lifeRecords,
+        collectionCategories: categories, savings: MiniProgramData.normalizeSavingsData(source.savings),
+        ...(orders ? { buyerOrders: orders } : {}) });
+      const id = await backupFingerprint(new TextEncoder().encode(scope.MiniOperation.stable(snapshot)));
+      backups.push({ id: `portable:${id}`, createdAt: new Date(createdAt).toISOString(), snapshot, imported: true });
+    }
+    return { backups, assets: [...assets.values()] };
+  }
+
   async function runImport(file) {
     const job = { file, name: file.name, size: file.size, stage: "reading", text: "正在读取文件", done: 0, total: file.size };
     run = job;
@@ -161,12 +191,21 @@
       if (openPendingImport(job, existing)) return;
       const local = await operationStore.archive({ includeRecoveredCovers: true });
       if (local.revision !== operationStore.revision) throw Object.assign(Error("其他页面已更新资料，请刷新后再保存；本次导入未提交"), { code: "STALE_REVISION" });
+      const recovery = await readRecoveryHistory(archive, local, job);
       let buyerInput, buyerEntries;
       if (buyerData.hasOrders(archive)) {
         buyerInput = await buyerData.read(archive, local.operationAssets, (done, total) => {
           checkCancelled(job);
           setStage(job, "checking", "正在核对买手订单与小票", done, total);
         });
+        if (archive.redactedBuyerContact === true) {
+          const orders = new Map((local.snapshot.buyerOrders ?? []).map(order => [order.id, order]));
+          for (const order of buyerInput.orders) {
+            const existing = orders.get(order.id);
+            if (!existing) continue;
+            for (const key of ["buyer", "recipient", "phone", "address", "tracking", "note", "history", "photos"]) order[key] = existing[key];
+          }
+        }
         buyerEntries = buyerData.preview(buyerInput, local.snapshot);
         if (buyerData.isBuyer(archive)) archive = { operationLogs: buyerInput.events };
         else archive = { ...archive, operationAssets: (archive.operationAssets ?? []).filter(asset => !buyerData.isReceipt(asset)) };
@@ -191,7 +230,8 @@
       setStage(job, "saving", "正在保存无冲突记录");
       if (local.revision !== operationStore.revision) throw Error("本机数据已变化，请重新导入");
       await persistBusiness(planned.snapshot, "合并导入", {
-        mode: "import", importedEvents: planned.importedEvents, importedAssets: planned.importedAssets, importResult: planned.receipt,
+        mode: "import", importedEvents: planned.importedEvents, importedAssets: [...planned.importedAssets, ...recovery.assets],
+        importedBackups: recovery.backups, importResult: planned.receipt,
       });
       result = planned.receipt;
       job.stage = "done";
@@ -207,7 +247,7 @@
         repaint();
       } else if (state.route === "profile") render();
       const pending = result.conflicts[0];
-      showToast(pending ? `待处理 · ${pending.reason}` : "合并完成");
+      showToast(pending ? `待处理 · ${pending.reason}` : `合并完成${recovery.backups.length ? ` · 已保存 ${recovery.backups.length} 个历史版本` : ""}`);
     } catch (error) {
       if (job.cancelled) job.stage = "cancelled";
       else {
@@ -351,7 +391,7 @@
       && row.category === "收藏" && row.collectionPaymentRef);
     if (!vouchers.length) return "";
     const ledger = scope.MiniCollectionLedger;
-    const payments = ledger.paymentAssociations(state.records.flatMap(ledger.paymentRows));
+    const payments = ledger.paymentAssociations(state.records.flatMap(ledger.paymentRows).concat(buyerData.paymentRows(state.buyerOrders)));
     const differences = vouchers.flatMap(row => {
       const payment = payments.get(row.collectionPaymentRef);
       const issue = data.voucherPaymentReview(row, payment);

@@ -152,6 +152,18 @@
   }
 
   window.WanwuWorkspace = { view, setView, url, watch, local, release, installedRelease, compareVersions, verifyRelease, switchToRelease };
+  if (navigator.serviceWorker && (!local || release)
+    && (!location.pathname.includes('/mini%20program/') || new URLSearchParams(location.search).get('workspace') === '1')) {
+    const worker = new URL(local ? '/workspace-offline.js' : 'workspace-offline.js', site);
+    if (local) worker.searchParams.set('release', release);
+    const scope = local ? '/' : root.pathname;
+    navigator.serviceWorker.getRegistration(new URL(scope, location.origin).href).then(registration => {
+      const active = registration?.active || registration?.waiting || registration?.installing;
+      const installed = active && new URL(active.scriptURL).searchParams.get('release');
+      if (local && versionPattern.test(installed) && compareVersions(installed, release) > 0) return;
+      return navigator.serviceWorker.register(worker.href, { scope, updateViaCache: 'none' });
+    }).catch(() => {});
+  }
   if (release) {
     watch(() => { if (document.body) showReleaseNotice(); });
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", showReleaseNotice, { once: true });

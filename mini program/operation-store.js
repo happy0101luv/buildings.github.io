@@ -31,7 +31,7 @@
     if (salary == null) return null;
     const ledger = scope.MiniCollectionLedger;
     if (ledger) {
-      const rows = ledger.project(snapshot.records || [], snapshot.lifeRecords || []);
+      const rows = ledger.project(snapshot.records || [], snapshot.lifeRecords || [], true, scope.MiniBuyerBackup?.paymentRows(snapshot.buyerOrders) ?? []);
       const includeBuyer = scope.MiniBuyerBackup?.ledgerRows(snapshot.buyerOrders || [], rows) ?? rows;
       return (cents(salary) - ledger.totals(includeBuyer, key).lifeExpense) / 100;
     }
@@ -424,6 +424,15 @@
         tx.onabort = () => reject(Error('头像保存失败，请检查本机存储空间'));
       });
     }
+    saveBuyerDraftPhotos(id, photos) {
+      return new Promise((resolve, reject) => {
+        const tx = this.db.transaction('state', 'readwrite');
+        if (photos) tx.objectStore('state').put({ id, photos });
+        else tx.objectStore('state').delete(id);
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error);
+      });
+    }
     saveRecoveredCovers(changes) {
       return new Promise((resolve, reject) => {
         const tx = this.db.transaction('state', 'readwrite');
@@ -452,6 +461,7 @@
       try {
         const prepared = await prepare(meta.mode === 'migration' ? [] : derive(this.snapshot, next, meta)); const incoming = validateEvents(meta.importedEvents || []); const importedAssets = meta.importedAssets || [];
         const snapshotChanged = prepared.events.length > 0 || !equal(this.snapshot, next);
+        const importedBackups = meta.importedBackups || [];
         if (!Array.isArray(importedAssets)) throw Error('日志图片备份格式无效');
         for (const asset of importedAssets) await validateAsset(asset);
         let mirrored = false; let failure = null; let backups = this.backups; let restoreEpoch = this.restoreEpoch;
@@ -474,17 +484,25 @@
               let remaining = all.size; const write = () => {
                 try {
                   if (snapshotChanged) { mirrored = true; mirror(); }
-                  if (prepared.events.length || meta.mode === 'migration' && snapshotChanged && request.result.snapshot.records.length) {
+                  const saveRollback = prepared.events.length || meta.mode === 'migration' && snapshotChanged && request.result.snapshot.records.length;
+                  if (saveRollback || importedBackups.length) {
                     const id = `backup:${this.revision}`;
                     const previous = request.result.backups || [];
-                    const backup = { id, createdAt: new Date().toISOString() };
-                    const retained = previous.filter(entry => entry.id !== meta.restoreBackupId).slice(0, 4);
-                    backups = [backup, ...retained];
-                    stateStore.put({ id, snapshot: request.result.snapshot });
-                    const retainedIds = new Set(retained.map(entry => entry.id));
+                    const available = previous.filter(entry => entry.imported || entry.id !== meta.restoreBackupId);
+                    const local = available.filter(entry => !entry.imported).slice(0, saveRollback ? 4 : 5);
+                    if (saveRollback) {
+                      local.unshift({ id, createdAt: new Date().toISOString() });
+                      stateStore.put({ id, snapshot: request.result.snapshot });
+                    }
+                    const imported = new Map(available.filter(entry => entry.imported).map(entry => [entry.id, entry]));
+                    for (const { snapshot, ...info } of importedBackups) imported.set(info.id, info);
+                    const portable = [...imported.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 15);
+                    backups = [...local, ...portable];
+                    const retainedIds = new Set(backups.map(entry => entry.id));
+                    for (const { id, snapshot } of importedBackups) if (retainedIds.has(id)) stateStore.put({ id, snapshot });
                     previous.forEach(entry => { if (!retainedIds.has(entry.id)) stateStore.delete(entry.id); });
                   }
-                  if (snapshotChanged) stateStore.put({ id: 'current', revision: this.revision + 1, restoreEpoch, lastSequence: lastSequence + prepared.events.length, snapshot: next, backups });
+                  if (snapshotChanged || importedBackups.length) stateStore.put({ id: 'current', revision: this.revision + 1, restoreEpoch, lastSequence: lastSequence + prepared.events.length, snapshot: next, backups });
                   if (meta.clearRecoveredCoverId) {
                     const covers = stateStore.get('recovered-collection-covers');
                     covers.onsuccess = () => {
@@ -559,7 +577,7 @@
           tx.oncomplete = resolve;
           tx.onabort = () => { if (mirrored) undoMirror(); reject(failure || Error('保存失败，业务数据与日志均未提交，请检查本机存储空间')); };
         });
-        if (snapshotChanged) {
+        if (snapshotChanged || importedBackups.length) {
           this.snapshot = clone(next);
           this.backups = backups;
           this.revision++;
@@ -576,6 +594,15 @@
         const saved = state.get('current'); saved.onsuccess = () => {
           result.snapshot = saved.result.snapshot;
           if (context) { result.revision = saved.result.revision; result.restoreEpoch = saved.result.restoreEpoch || 0; result.backups = saved.result.backups || []; }
+          if (context?.includeBackupHistory) {
+            result.backupHistory = [];
+            for (const [index, entry] of result.backups.entries()) {
+              const request = state.get(entry.id);
+              request.onsuccess = () => {
+                if (request.result?.snapshot) result.backupHistory[index] = { createdAt: entry.createdAt, snapshot: request.result.snapshot };
+              };
+            }
+          }
         };
         if (context?.importId) {
           const receipt = state.get(`import:${context.importId}`);

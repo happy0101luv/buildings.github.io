@@ -200,8 +200,10 @@
     const vouchers = after.lifeRecords.filter(row => row.category === "收藏" && row.collectionPaymentRef);
     if (!vouchers.length) return [];
     const ledger = MiniCollectionLedger;
-    const previous = ledger.paymentAssociations(before.records.flatMap(ledger.paymentRows));
-    const current = ledger.paymentAssociations(after.records.flatMap(ledger.paymentRows));
+    const payments = snapshot => ledger.paymentAssociations(snapshot.records.flatMap(ledger.paymentRows)
+      .concat(globalThis.MiniBuyerBackup?.paymentRows(snapshot.buyerOrders) ?? []));
+    const previous = payments(before);
+    const current = payments(after);
     return vouchers.filter(row => {
       const payment = current.get(row.collectionPaymentRef);
       const issue = voucherPaymentReview(row, payment);

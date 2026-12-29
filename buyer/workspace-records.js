@@ -1,10 +1,10 @@
 import '../mini%20program/investment-data.js?v=1.3.28';
-import '../mini%20program/collection-ledger.js?v=1.3.30';
+import '../mini%20program/collection-ledger.js?v=1.3.41';
 import '../mini%20program/data-utils.js?v=1.3.18';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.3.32';
-import '../mini%20program/operation-store.js?v=1.3.32';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js';
+import '../mini%20program/buyer-backup.js?v=1.3.41';
+import '../mini%20program/operation-store.js?v=1.3.41';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.3.41';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -38,10 +38,20 @@ async function readCurrent() {
   return store.getState();
 }
 
+export async function readDraftPhotos(id) {
+  await ready();
+  return (await store.getState(id))?.photos;
+}
+
+export async function saveDraftPhotos(id, photos) {
+  await ready();
+  return store.saveBuyerDraftPhotos(id, photos);
+}
+
 export function accounting(order) {
   const facts = data.summary(order);
   const stage = tradeStatus(order);
-  return { ...facts, stage: facts.posted ? 'settled' : stage === 'settled' ? 'review' : stage };
+  return { ...facts, stage: order.afterSale ? 'review' : facts.posted ? 'settled' : stage === 'settled' ? 'review' : stage };
 }
 
 export const statusOf = order => accounting(order).stage;

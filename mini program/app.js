@@ -17,6 +17,7 @@ const COMPRESSED_IMAGE_MAX_SIDE = 1280;
 const businessYear = () => Number(MiniInvestment.today().slice(0, 4));
 const businessMonth = () => Number(MiniInvestment.today().slice(5, 7));
 const PRIMARY_ROUTES = ["life", "dashboard", "collection", "investment", "savings"];
+const buyerDetailRoutes = new Set(["buyer-orders", "buyer-order-detail"]);
 const externalMyRoutes = new Set(["profile", "operation-logs", "operation-detail", "import-result", "import-conflicts", "test-data-guide"]);
 const ROUTES = [...PRIMARY_ROUTES, ...externalMyRoutes, "workspace-home", "collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail"];
 const workspaceParams = new URLSearchParams(location.search);
@@ -134,7 +135,7 @@ function safeParse(value, fallback) {
 const operationStore = new MiniOperation.Store();
 const collectionLedger = MiniCollectionLedger;
 let operationSaving = false;
-let pendingBuyerRefresh = false;
+let pendingWorkspaceRefresh = false;
 function businessSnapshot() {
   return { collectionLedgerVersion: state.collectionLedgerVersion, records: structuredClone(state.records), lifeRecords: structuredClone(state.lifeRecords), collectionCategories: structuredClone(state.collectionCategories), savings: structuredClone(state.savings),
     ...(state.buyerOrders?.length || operationStore.snapshot?.buyerOrders ? { buyerOrders: structuredClone(state.buyerOrders ?? []) } : {}),
@@ -152,24 +153,30 @@ function sameNonBuyerData(first, second) {
   return MiniOperation.equal(firstData, secondData);
 }
 
-async function refreshBuyerOrders() {
-  if (operationSaving) { pendingBuyerRefresh = true; return; }
+function workspaceRefreshBlocked() {
+  return operationSaving || state.savingsEditing || ["add", "life-add", "import-result", "import-conflicts"].includes(state.route)
+    || document.querySelector("dialog[open]");
+}
+
+async function refreshWorkspaceData() {
   if (!operationStore.snapshot) return;
+  if (workspaceRefreshBlocked()) { pendingWorkspaceRefresh = true; return; }
   const current = await operationStore.getState();
-  if (operationSaving) { pendingBuyerRefresh = true; return; }
-  if (!current || current.revision <= operationStore.revision || (current.restoreEpoch || 0) !== operationStore.restoreEpoch
-    || !sameNonBuyerData(operationStore.snapshot, current.snapshot)) return;
+  if (workspaceRefreshBlocked()) { pendingWorkspaceRefresh = true; return; }
+  pendingWorkspaceRefresh = false;
+  if (!current || current.revision <= operationStore.revision) return;
   operationStore.adopt(current);
-  state.buyerOrders = structuredClone(current.snapshot.buyerOrders ?? []);
-  if (["dashboard", "life", "collection-ledger", "buyer-orders", "buyer-order-detail", "profile", "operation-logs", "operation-detail"].includes(state.route)) {
+  applyBusinessSnapshot(current.snapshot);
+  if (state.route !== "workspace-home") {
     const scrollTop = content.scrollTop;
     render();
     content.scrollTop = scrollTop;
   }
 }
 
-workspaceBusiness.subscribe(source => { if (source === "buyer") void refreshBuyerOrders().catch(() => {}); });
-window.addEventListener("pageshow", event => { if (event.persisted) void refreshBuyerOrders().catch(() => {}); });
+workspaceBusiness.subscribe(() => { void refreshWorkspaceData().catch(() => {}); });
+window.addEventListener("pageshow", event => { if (event.persisted) void refreshWorkspaceData().catch(() => {}); });
+document.addEventListener("close", () => { if (pendingWorkspaceRefresh) void refreshWorkspaceData().catch(() => {}); }, true);
 function syncCompatibility(snapshot, reason) {
   const records = imageLightRecords(snapshot.records);
   const lightCollection = JSON.stringify(records);
@@ -240,10 +247,7 @@ async function persistBusiness(snapshot, reason, options = {}) {
   } finally {
     operationSaving = false;
     buttons.forEach(([button, disabled]) => { if (button.isConnected) button.disabled = disabled; });
-    if (pendingBuyerRefresh) {
-      pendingBuyerRefresh = false;
-      void refreshBuyerOrders().catch(() => {});
-    }
+    if (pendingWorkspaceRefresh) void refreshWorkspaceData().catch(() => {});
   }
 }
 async function saveBusiness(reason, options) {
@@ -309,8 +313,21 @@ function repairBackupRecord(record) {
   return MiniInvestment.repairPaymentCompletionDate(MiniInvestment.repairInitialPaymentDate(record));
 }
 
-async function buildDataArchive() {
-  return buildDataArchiveFrom(await operationStore.archive({ includeRecoveredCovers: true }));
+async function buildDataArchive(option = "current") {
+  const saved = await operationStore.archive({ includeRecoveredCovers: true, includeBackupHistory: option === "history" });
+  const archive = await buildDataArchiveFrom(saved);
+  if (option === "history") {
+    archive.recoveryHistory = saved.backupHistory.filter(Boolean).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 15);
+  }
+  if (option === "redacted") {
+    archive.redactedBuyerContact = true;
+    if (archive.buyerOrders) archive.buyerOrders = archive.buyerOrders.map(({ buyer, recipient, phone, address, tracking, note, history, photos, ...order }) => ({
+      ...order, photos: [], history: (history ?? []).map(entry => ({ ...entry, buyer: "已脱敏" })),
+    }));
+    archive.operationAssets = archive.operationAssets.filter(asset => !MiniBuyerBackup.isReceipt(asset));
+    archive.operationLogs = [];
+  }
+  return archive;
 }
 
 async function readCachedCoverData(url) {
@@ -474,8 +491,8 @@ function selectedYearValue(value) {
 
 function yearOptions(records, selectedYear, includeAll = true) {
   const currentYear = businessYear();
-  const dataYears = records
-    .map((record) => Number(String(record.date || record.createdAt || "").slice(0, 4)))
+  const dataYears = records.flatMap(record => record.parts ? record.parts.map(part => part.date) : [record.date || record.createdAt || ""])
+    .map(date => Number(String(date).slice(0, 4)))
     .filter((year) => Number.isInteger(year) && year > 1900);
   const earliestYear = Math.min(currentYear, ...dataYears);
   const pastYears = Array.from({ length: currentYear - earliestYear + 1 }, (_, index) => currentYear - index);
@@ -553,7 +570,8 @@ function navigate(route, options = {}) {
   const nextHash = `#/${route}${params.size ? `?${params}` : ""}`;
   if (location.hash === nextHash) render();
   else {
-    history.pushState({ wanwuParent: location.hash, activeTab: history.state?.activeTab, editingId: state.editingId, editingExpenseId: state.editingExpenseId, addReturnRoute: state.addReturnRoute, investment: structuredClone(state.investment), dashboard: dashboardRouteState() }, "", nextHash);
+    const buyerFromMy = buyerDetailRoutes.has(route) && (state.route === "profile" || buyerDetailRoutes.has(state.route) && history.state?.buyerFromMy);
+    history.pushState({ wanwuParent: location.hash, buyerFromMy, activeTab: history.state?.activeTab, editingId: state.editingId, editingExpenseId: state.editingExpenseId, addReturnRoute: state.addReturnRoute, investment: structuredClone(state.investment), dashboard: dashboardRouteState() }, "", nextHash);
     render();
   }
 }
@@ -566,7 +584,7 @@ const collectionRouteFields = ["collectionStatus", "collectionReceiptOnly", "col
 
 function activeNavigationRoute() {
   if (PRIMARY_ROUTES.includes(state.route)) return state.route;
-  if (externalMyRoutes.has(state.route) || state.route === "workspace-home") return null;
+  if (externalMyRoutes.has(state.route) || state.route === "workspace-home" || buyerDetailRoutes.has(state.route) && history.state?.buyerFromMy) return null;
   if (PRIMARY_ROUTES.includes(history.state?.activeTab)) return history.state.activeTab;
   const parent = (history.state?.wanwuParent || "").replace(/^#\/?/, "").split("?")[0];
   if (PRIMARY_ROUTES.includes(parent)) return parent;
@@ -612,6 +630,8 @@ function goBack() {
   else if (history.state?.wanwuParent) { rememberRouteState(); history.back(); }
   else if (state.route === "operation-detail") navigate("operation-logs");
   else if (state.route === "operation-logs") navigate("profile");
+  else if (state.route === "buyer-order-detail") navigate("buyer-orders");
+  else if (state.route === "buyer-orders") navigate("profile");
   else if (state.route === "collection-ledger") navigate("collection");
   else if (["monthly-investment", "investment-records"].includes(state.route)) navigate("dashboard");
   else navigate(state.route === "test-data-guide" ? "profile" : ["preorder-notes", "sale-notes", "investment-calendar", "record-detail"].includes(state.route) ? "investment" : state.addReturnRoute || "collection");
@@ -714,7 +734,8 @@ function collectionWallView() {
 
 function allLifeExpenses() {
   const records = new Map(state.records.map(record => [String(record.id), record]));
-  return MiniBuyerBackup.ledgerRows(state.buyerOrders ?? [], collectionLedger.project(state.records, state.lifeRecords)).map(row => {
+  const orders = state.buyerOrders ?? [];
+  return MiniBuyerBackup.ledgerRows(orders, collectionLedger.project(state.records, state.lifeRecords, true, MiniBuyerBackup.paymentRows(orders))).map(row => {
     if (row.type === "buyer-order") return row;
     const record = records.get(String(row.recordId));
     if (!record || row.type === "manual" || row.type === "manual-review") return { ...row, sourceType: "life" };
@@ -755,7 +776,7 @@ function buyerLedgerCard(row) {
   const price = cents => cents == null ? "待核对" : ledgerMoney(cents);
   return `<article class="expense-card buyer-ledger-card" data-expense-id="${escapeHtml(row.id)}" data-expense-source="buyer" data-source-id="${escapeHtml(row.sourceId)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(row.name)}">
     <div class="expense-main"><h3>${escapeHtml(row.name)}</h3><p>${escapeHtml(row.note || "买手订单")}</p><time>${row.date ? ledgerDate(row.date) : "等待结算"}</time></div>
-    <dl class="buyer-ledger-money"><div><dt>最终支出</dt><dd>${price(row.expenseCents)}</dd></div><div><dt>最终收入</dt><dd>${price(row.incomeCents)}</dd></div><div><dt>${row.profitCents != null ? "最终盈利" : "预计收益"}</dt><dd class="${profitClass(row.profitCents ?? row.estimatedProfit)}">${row.profitCents != null || row.estimatedProfit != null ? signedMoney((row.profitCents ?? row.estimatedProfit) / 100) : "待核对"}</dd></div></dl></article>`;
+    <dl class="buyer-ledger-money"><div><dt>${row.periodLabel ? "本期支出" : "支出"}</dt><dd>${price(row.expenseCents)}</dd></div><div><dt>${row.periodLabel ? "本期净收入" : "净收入"}</dt><dd>${price(row.incomeCents)}</dd></div><div><dt>${row.periodLabel ? "本期盈亏" : row.profitCents != null ? "最终盈亏" : "预计收益"}</dt><dd class="${profitClass(row.profitCents ?? row.estimatedProfit)}">${row.profitCents != null || row.estimatedProfit != null ? signedMoney((row.profitCents ?? row.estimatedProfit) / 100) : "待核对"}</dd></div></dl></article>`;
 }
 
 function buyerOrdersView() {
@@ -764,9 +785,9 @@ function buyerOrdersView() {
     const facts = MiniBuyerBackup.summary(order);
     return buyerLedgerCard({ id: `buyer:${order.id}`, sourceId: order.id, name: order.name, date: facts.posted ? facts.settledDate : "",
       note: [facts.status, order.archived && "已归档", MiniBuyerBackup.channels[order.channel]].filter(Boolean).join(" · "),
-      expenseCents: facts.posted ? facts.expense : null, incomeCents: facts.posted ? facts.receipt : null, profitCents: facts.profit, estimatedProfit: facts.estimatedProfit });
+      expenseCents: facts.posted ? facts.expense : null, incomeCents: facts.posted ? facts.netReceipt : null, profitCents: facts.profit, estimatedProfit: facts.estimatedProfit });
   });
-  return `<section class="page"><div class="archive-intro"><h2>买手订单 <small>${orders.length} 单</small></h2><p>已结算订单按结算日进入收藏账单，每单一行。</p></div>
+  return `<section class="page"><div class="archive-intro"><h2>买手订单 <small>${orders.length} 单</small></h2><p>收支按实际日期入账，每单在当期账单显示一行。</p></div>
     ${rows.length ? `<div class="expense-list">${rows.join("")}</div>` : '<div class="empty-state"><p>暂无买手订单</p></div>'}</section>`;
 }
 
@@ -775,7 +796,7 @@ function buyerOrderDetailView() {
   const order = state.buyerOrders?.find(item => item.id === id);
   if (!order) return '<section class="page"><p>找不到这笔买手订单。</p><button type="button" data-go="buyer-orders">返回买手订单</button></section>';
   const facts = MiniBuyerBackup.summary(order);
-  const summaries = [["最终支出", facts.posted ? facts.expense : null], ["最终收入", facts.posted ? facts.receipt : null], [facts.posted ? "最终盈利" : "预计收益", facts.profit ?? facts.estimatedProfit]];
+  const summaries = [["最终支出", facts.posted ? facts.expense : null], ["最终收入", facts.posted ? facts.netReceipt : null], [facts.posted ? "最终盈亏" : "预计收益", facts.profit ?? facts.estimatedProfit]];
   const amounts = [["购入费用", order.cost], ["成交价", order.price], ["另收邮费", order.postageQuote], [order.feeBasis ? "预计平台手续费" : "平台手续费", order.expectedFee], ["卖家实付运费", order.sellerPostage], ["快递总价", order.courierTotal], ["买家承担运费", order.buyerPostage], ["微信实收", order.wechatAmount], ["净到账", facts.receipt]];
   const info = [["订单编号", order.id], ["购入店铺", order.store], ["购入日期", order.purchaseDate], ["买家", order.buyer], ["交易渠道", MiniBuyerBackup.channels[order.channel]], ["邮寄方式", MiniBuyerBackup.modes[order.mailMode]], ["成交日期", order.dealDate], ["发货日期", order.shippedDate], ["确认收货", order.confirmedDate], ["微信收款日期", order.wechatDate], ["最后到账日期", facts.receiptDate], ["结算日期", facts.posted && facts.settledDate], ["快递公司", order.carrier], ["运单号", order.tracking], ["收件人", order.recipient], ["手机号", order.phone], ["收货地址", order.address], ["备注", order.note]];
   const list = rows => `<dl class="buyer-detail-fields">${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>`;
@@ -790,6 +811,7 @@ function buyerOrderDetailView() {
       <p data-buyer-review-error role="alert"></p><button type="submit" class="inv-outline-button">保存核对结果</button>
     </form>` : ""}
     <section class="ledger-statement"><h3>金额明细</h3>${list(amounts.filter(([, value]) => value != null).map(([label, value]) => [label, ledgerMoney(value)]))}</section>
+    ${order.adjustments?.length ? `<section class="ledger-statement"><h3>售后款项</h3>${list(order.adjustments.map(({ date, cents }) => [`${date} ${cents < 0 ? "退款" : "补收"}`, ledgerMoney(cents)]))}</section>` : ""}
     <section class="ledger-statement"><h3>订单资料</h3>${list(info.filter(([, value]) => value))}${order.history.length ? `<p>取消成交历史</p><ul>${order.history.map(row => `<li>${escapeHtml([row.date, row.buyer, MiniBuyerBackup.channels[row.channel]].filter(Boolean).join(" · "))}</li>`).join("")}</ul>` : ""}</section>
     ${order.photos.length ? `<section class="ledger-statement"><h3>购入小票</h3><div class="buyer-receipts">${order.photos.map((photo, i) => `<button class="inv-outline-button" type="button" data-buyer-photo="${i}">${escapeHtml(photo.name)}</button>`).join("")}</div><div data-buyer-receipt-preview role="status"></div></section>` : ""}</section>`;
 }
@@ -841,11 +863,23 @@ function ledgerMonthOptions(month) {
   return Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}" ${i + 1 === month ? "selected" : ""}>${i + 1} 月</option>`).join("");
 }
 
+function buyerRowsForPeriod(rows, key, profitOnly = false) {
+  return rows.flatMap(row => {
+    if (!row.parts) return [];
+    const parts = row.parts.filter(part => collectionLedger.forPeriod(part.date, key));
+    if (!parts.length || profitOnly && !parts.some(part => part.profit != null)) return [];
+    if (!key) return [row];
+    const totals = collectionLedger.totals([row], key);
+    return [{ ...row, date: parts.map(part => part.date).sort().at(-1), periodLabel: true, estimatedProfit: null,
+      expenseCents: totals.payment, incomeCents: totals.revenue - totals.buyerRefund, profitCents: totals.profit }];
+  });
+}
+
 function lifeExpensePeriods() {
   const expenses = allLifeExpenses().filter(item => item.type !== "historical-sale");
   const period = ledgerPeriod(state.lifeYear, state.lifePeriod, state.lifeMonth);
-  const periodExpenses = expenses.filter(item => collectionLedger.forPeriod(item.date, period.key));
-  const profitDetails = period.key ? expenses.filter(row => row.profitCents != null && row.profitCents !== 0
+  const periodExpenses = expenses.filter(item => !item.parts && collectionLedger.forPeriod(item.date, period.key)).concat(buyerRowsForPeriod(expenses, period.key));
+  const profitDetails = period.key ? expenses.filter(row => !row.parts && row.profitCents != null && row.profitCents !== 0
     && collectionLedger.forPeriod(row.profitDate, period.key) && !collectionLedger.forPeriod(row.date, period.key))
     .sort((a, b) => b.profitDate.localeCompare(a.profitDate)) : [];
   return { expenses, periodExpenses, profitDetails, period, totals: collectionLedger.totals(expenses, period.key) };
@@ -901,8 +935,8 @@ function collectionLedgerPeriod() {
   const rows = filter === "history"
     ? all.filter(row => (row.defaultedReceipt || row.needsReceiptReview) && (!row.date || collectionLedger.forPeriod(row.date, active.key)))
     : filter === "profit"
-      ? expenses.filter(row => row.profitCents != null && collectionLedger.forPeriod(row.profitDate, active.key))
-      : expenses.filter(row => (!row.needsReceiptReview || !active.key) && collectionLedger.forPeriod(row.date, active.key));
+      ? expenses.filter(row => !row.parts && row.profitCents != null && collectionLedger.forPeriod(row.profitDate, active.key)).concat(buyerRowsForPeriod(expenses, active.key, true))
+      : expenses.filter(row => !row.parts && (!row.needsReceiptReview || !active.key) && collectionLedger.forPeriod(row.date, active.key)).concat(buyerRowsForPeriod(expenses, active.key));
   return { active, expenses, rows, totals: collectionLedger.totals(expenses, active.key) };
 }
 
@@ -939,6 +973,7 @@ function collectionLedgerRows(rows) {
   const matched = rows.filter(row => `${row.name} ${row.note} ${row.label}`.toLowerCase().includes(needle));
   if (!matched.length) return `<div class="empty-state"><p>${needle ? "未找到匹配的流水" : "这个期间没有相关流水"}</p></div>`;
   const card = row => {
+    if (row.parts) return buyerLedgerCard(row);
     if (filter === "profit" && row.profitDate && row.profitDate !== row.date) return expenseCard({ ...row, periodLabel: `盈亏归 ${ledgerDate(row.profitDate)}` });
     if (filter !== "history") return expenseCard(row);
     return `<div class="ledger-history-row"><label><input type="checkbox" data-ledger-review="${escapeHtml(row.id)}" aria-label="选择 ${escapeHtml(row.name)}" /></label>${expenseCard(row)}</div>`;
@@ -1200,7 +1235,7 @@ function brandRow() {
   const monthly = state.dashboardPeriod === "month";
   const selectedYear = monthly && state.selectedYear === "all" ? currentYear : state.selectedYear;
   const { total: tasks, collections } = MiniInvestmentUI.preorderTaskTotal(state.records);
-  const ledgerYears = allLifeExpenses().flatMap(row => [row.date, row.profitDate].filter(Boolean).map(date => Number(date.slice(0, 4))));
+  const ledgerYears = allLifeExpenses().flatMap(row => (row.parts ? row.parts.map(part => part.date) : [row.date, row.profitDate]).filter(Boolean).map(date => Number(date.slice(0, 4))));
   const years = [...new Set([currentYear, ...state.records.map(yearOf), ...ledgerYears, ...MiniInvestment.calendarEvents(state.records).map((event) => Number(event.date.slice(0, 4))), ...(state.selectedYear === "all" ? [] : [Number(state.selectedYear)])])].filter((year) => Number.isInteger(year) && year > 1900 && year < 10000).sort((a, b) => b - a);
   return `
     <div class="brand-row">
@@ -1617,6 +1652,8 @@ function profileView() {
     <p class="profile-section-title">数据与备份</p>
     <div class="data-vault">
       <div class="data-vault-head"><div><h3>资料保险箱</h3><p>收藏、生活记账、储蓄与买手订单的 JSON 备份</p></div><i data-lucide="shield-check"></i></div>
+      <label class="backup-content-choice">备份内容 <select id="backupContent"><option value="current">当前数据</option><option value="history">当前数据与最近 15 个历史版本</option><option value="redacted">买手信息脱敏副本</option></select></label>
+      <p class="backup-privacy-hint" id="backupPrivacyHint">完整备份包含收件人、手机号、地址和小票。脱敏副本会移除买手联系资料、小票与操作日志。</p>
       <div class="data-actions">
         <button id="exportBackup" type="button"><i data-lucide="download"></i><span>导出数据<small>按标准模板保存</small></span></button>
         <button id="copyBackup" type="button"><i data-lucide="copy"></i><span>复制备份<small>复制完整 JSON</small></span></button>
@@ -1729,7 +1766,7 @@ function lifeAddView() {
       <label class="field"><span>支出分类<b>*</b></span><input type="hidden" name="category" value="${escapeHtml(category)}" /></label>
       <div class="quick-categories life-category-picks">${LIFE_EXPENSE_CATEGORIES.map((item) => `<button type="button" data-life-pick="${item}" class="${item === category ? "active" : ""}">${item}</button>`).join("")}</div>
       <div class="form-two"><label class="field"><span>金额（人民币）<b>*</b></span><input name="amount" type="number" min="0.01" max="${Math.max(MiniOperation.MAX_NEW_EXPENSE_CENTS / 100, Number(source.amount) || 0)}" step="0.01" required value="${Number(source.amount || 0) || ""}" placeholder="0" /></label><label class="field"><span>支出日期</span><input name="date" type="hidden" value="${escapeHtml(source.date || todayValue())}" /><div class="ant-date-picker-host" data-antd-date-picker data-input-name="date" data-placeholder="选择日期" data-allow-clear="false"></div></label></div>
-      <label class="field" id="manualCollectionLink" ${category === "收藏" ? "" : "hidden"}><span>关联相同的收藏付款 <small>同一笔只计一次</small></span><select name="collectionPaymentRef" aria-describedby="manualLinkStatus"></select><small id="manualLinkStatus" hidden></small></label>
+      <label class="field" id="manualCollectionLink" ${category === "收藏" ? "" : "hidden"}><span>关联收藏或买手付款 <small>同一笔只计一次</small></span><select name="collectionPaymentRef" aria-describedby="manualLinkStatus"></select><small id="manualLinkStatus" hidden></small></label>
       <button type="button" class="inv-outline-button" id="editLinkedCollectionPayment" hidden>查看关联的收藏付款</button>
     </section>
     <section class="form-section"><p class="eyebrow">EXPENSE NOTE</p><h2 class="form-title">支出备注 <small>可选</small></h2><label class="field"><textarea name="note" maxlength="800" placeholder="用途、付款方式、同行人…">${escapeHtml(source.note || "")}</textarea></label></section>
@@ -1880,7 +1917,7 @@ function bindDraftReview(form, setPaymentRef) {
 
 function refreshWorkspaceLayout() {
   const onHome = state.route === "workspace-home";
-  const onMy = externalMyRoutes.has(state.route);
+  const onMy = externalMyRoutes.has(state.route) || buyerDetailRoutes.has(state.route) && history.state?.buyerFromMy;
   if (workspace) workspaceHomeLink.href = workspace.url("home");
   workspaceTabHome.href = workspaceHomeLink.href;
   workspaceHomeLink.hidden = onHome || state.route === "profile";
@@ -1914,7 +1951,7 @@ function render() {
   const formMode = state.route === "add" || state.route === "life-add";
   const wallMode = state.route === "collection-wall";
   if (!wallMode && (wallJob || state.wallPages.length)) releaseWallImage();
-  const secondaryMode = ["preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts", "collection-ledger"].includes(state.route);
+  const secondaryMode = buyerDetailRoutes.has(state.route) || ["preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts", "collection-ledger"].includes(state.route);
   shell.classList.toggle("form-mode", formMode);
   shell.classList.toggle("wall-mode", wallMode);
   shell.classList.toggle("secondary-mode", secondaryMode);
@@ -1973,6 +2010,7 @@ function render() {
   }
   bindCollectionTimeline();
   window.lucide?.createIcons?.();
+  if (pendingWorkspaceRefresh && !workspaceRefreshBlocked()) void refreshWorkspaceData().catch(() => {});
 }
 
 function bindRecordCards() {
@@ -3004,10 +3042,12 @@ function bindLifeAddEvents() {
   const link = form.elements.collectionPaymentRef;
   const editLinked = form.querySelector("#editLinkedCollectionPayment");
   const payments = collectionLedger.paymentAssociations(state.records.flatMap(record => collectionLedger.paymentRows(record)
-    .map(row => ({ ...row, recordId: record.id, name: record.name }))));
+    .map(row => ({ ...row, recordId: record.id, name: record.name }))).concat(MiniBuyerBackup.paymentRows(state.buyerOrders)));
   const previouslyLinked = state.lifeRecords.find(row => String(row.id) === state.editingExpenseId)?.collectionPaymentRef;
   let selectedLink = form.restoredDraft?.collectionPaymentRef ?? previouslyLinked ?? "";
   const linkStatus = form.querySelector("#manualLinkStatus");
+  const matchesBuyerPayment = (row, name, cents, date) => row.orderId && -row.cents === cents && row.date === date
+    && row.name.trim().toLocaleLowerCase() === name.trim().toLocaleLowerCase();
   const dateMismatch = (payment, date) => Boolean(date && payment?.dates.some(paid => !date.startsWith(paid)));
   const dateWarning = payment => `支出日期与收藏付款日期 ${payment.dates.map(ledgerDate).join("、")} 不同，关联后按收藏付款日期记账。`;
   const refreshLinkStatus = () => {
@@ -3020,16 +3060,18 @@ function bindLifeAddEvents() {
     linkStatus.hidden = !warning;
     linkStatus.textContent = warning;
     editLinked.hidden = link.disabled || !payment;
+    editLinked.textContent = payment?.orderId ? "查看关联的买手订单" : "查看关联的收藏付款";
   };
   const updateLink = () => {
     const amount = MiniProgramData.currencyCents(form.elements.amount.value);
-    const options = [...payments.values()].filter(row => row.id === selectedLink || -row.cents === amount);
+    const options = [...payments.values()].filter(row => row.id === selectedLink || (row.orderId
+      ? matchesBuyerPayment(row, form.elements.name.value, amount, form.elements.date.value) : -row.cents === amount));
     const missing = selectedLink && !payments.has(selectedLink);
     link.closest("label").hidden = form.elements.category.value !== "收藏" || (!options.length && !missing);
     link.disabled = link.closest("label").hidden;
     link.innerHTML = '<option value="">作为独立支出</option>'
       + (missing ? `<option value="${escapeHtml(selectedLink)}">保留待核对关联</option>` : "")
-      + options.map(row => `<option value="${escapeHtml(row.id)}">${escapeHtml(row.name)} · ${escapeHtml(ledgerDate(row.date))} · ${ledgerMoney(-row.cents)}</option>`).join("");
+      + options.map(row => `<option value="${escapeHtml(row.id)}">${row.orderId ? `${row.label} · ` : ""}${escapeHtml(row.name)} · ${escapeHtml(ledgerDate(row.date))} · ${ledgerMoney(-row.cents)}</option>`).join("");
     link.value = selectedLink;
     refreshLinkStatus();
   };
@@ -3037,11 +3079,13 @@ function bindLifeAddEvents() {
   bindDraftReview(form, value => { selectedLink = value; updateLink(); });
   form.querySelectorAll("[data-life-pick]").forEach(button => button.classList.toggle("active", button.dataset.lifePick === form.elements.category.value));
   form.elements.amount.addEventListener("input", updateLink);
-  form.elements.date.addEventListener("change", refreshLinkStatus);
+  form.elements.name.addEventListener("input", updateLink);
+  form.elements.date.addEventListener("change", updateLink);
   link.addEventListener("change", () => { selectedLink = link.value; refreshLinkStatus(); });
   editLinked.addEventListener("click", () => {
     const row = payments.get(link.value);
-    if (row) navigate("record-detail", { id: row.recordId, kind: "collection", focus: row.id });
+    if (row?.orderId) navigate("buyer-order-detail", { id: row.orderId });
+    else if (row) navigate("record-detail", { id: row.recordId, kind: "collection", focus: row.id });
   });
   const imagePending = bindFormImage(form, { fileId: "#lifeImageFile", previewId: "#lifeImagePreview", noteId: "#lifeUploadNote", chooseId: "#chooseLifeImage", clearId: "#clearLifeImage", label: "支出图" });
   content.querySelectorAll("[data-life-pick]").forEach((button) => button.addEventListener("click", () => {
@@ -3079,6 +3123,13 @@ function bindLifeAddEvents() {
       imageUrl: String(data.get("imageUrl") || ""),
     };
     const paymentRef = category === "收藏" ? String(data.get("collectionPaymentRef") || "") : "";
+    const changedPayment = !existing || existing.name !== name || existing.date !== date || MiniProgramData.currencyCents(existing.amount) !== amountCents || Boolean(existing.collectionPaymentRef);
+    if (!paymentRef && category === "收藏" && changedPayment && [...payments.values()].some(row => matchesBuyerPayment(row, name, amountCents, date))) {
+      const separate = await WorkspaceDialog.confirm({ title: "已有一笔相同的买手付款",
+        message: "名称、金额和日期都相同。可以返回关联买手付款，也可以确认这是另一笔独立支出。",
+        cancelText: "返回关联", confirmText: "确认为独立支出" });
+      if (!separate || !form.isConnected) { if (link.isConnected) link.focus(); return; }
+    }
     if (paymentRef) {
       const match = payments.get(paymentRef);
       const preservesAmounts = paymentRef === existing?.collectionPaymentRef && date === existing.date
@@ -3162,8 +3213,8 @@ function importedCategoryConfig(archive, records) {
   return MiniProgramData.normalizeCategoryConfig([], records, []);
 }
 
-async function copyBackupToClipboard() {
-  const archive = await buildDataArchive();
+async function copyBackupToClipboard(option) {
+  const archive = await buildDataArchive(option);
   const contentText = JSON.stringify(archive, null, 2);
   try {
     await navigator.clipboard.writeText(contentText);
@@ -3178,14 +3229,15 @@ async function copyBackupToClipboard() {
     textarea.remove();
     if (!copied) throw new Error("copy failed");
   }
-  showToast(backupSavedMessage("已复制完整数据", archive));
+  showToast(backupSavedMessage(option === "redacted" ? "已复制脱敏副本" : "已复制完整数据", archive));
 }
 
 function backupSavedMessage(label, archive) {
   const savings = Object.keys(archive.savings.months).length;
   const remaining = archive.recoveredCoverLinks ? ` · ${archive.recoveredCoverLinks} 张封面保留链接` : "";
   const buyer = archive.buyerOrders?.length ? ` · ${archive.buyerOrders.length} 笔买手订单` : "";
-  return `${label}，包含 ${savings} 个月储蓄记录${buyer}${remaining}`;
+  const history = archive.recoveryHistory?.length ? ` · ${archive.recoveryHistory.length} 个历史版本` : "";
+  return `${label}，包含 ${savings} 个月储蓄记录${buyer}${history}${remaining}`;
 }
 
 async function recoverLegacyBackupImages(snapshot, createdAt) {
@@ -3258,10 +3310,10 @@ async function openBackupHistory() {
       render();
     }
     if (!versions.length) return showToast("暂时没有可以恢复的历史版本");
-    const options = versions.map(({ createdAt, snapshot, collectionOnly }, index) => {
+    const options = versions.map(({ createdAt, snapshot, collectionOnly, imported }, index) => {
       const date = MiniOperation.formatOperationDate(createdAt);
       const description = collectionOnly ? `仅收藏 · ${snapshot.records.length} 条` : `${snapshot.records.length} 条收藏 · ${snapshot.lifeRecords.length} 笔支出 · ${Object.keys(snapshot.savings?.months || {}).length} 个月储蓄`;
-      return `<option value="${index}">${escapeHtml(date)} · ${description}</option>`;
+      return `<option value="${index}">${escapeHtml(date)} · ${description}${imported ? " · 来自备份" : ""}</option>`;
     });
     const dialog = document.createElement("dialog");
     dialog.className = "savings-dialog backup-history-dialog";
@@ -3605,13 +3657,14 @@ function bindProfileEvents() {
   });
   content.querySelector("#exportBackup")?.addEventListener("click", async () => {
     try {
-      const archive = await buildDataArchive();
-      downloadArchive(archive, `hangar07-backup-${todayValue()}.json`);
-      showToast(backupSavedMessage("已导出完整数据", archive));
+      const option = content.querySelector("#backupContent").value;
+      const archive = await buildDataArchive(option);
+      downloadArchive(archive, `hangar07-backup${option === "redacted" ? "-redacted" : option === "history" ? "-with-history" : ""}-${todayValue()}.json`);
+      showToast(backupSavedMessage(option === "redacted" ? "已导出脱敏副本" : "已导出完整数据", archive));
     } catch { showToast("导出失败，请重试"); }
   });
   content.querySelector("#copyBackup")?.addEventListener("click", async () => {
-    try { await copyBackupToClipboard(); } catch { showToast("复制失败，请改用导出数据"); }
+    try { await copyBackupToClipboard(content.querySelector("#backupContent").value); } catch { showToast("复制失败，请改用导出数据"); }
   });
   const importInput = content.querySelector("#backupImportFile");
   content.querySelector("#importBackup")?.addEventListener("click", () => importInput?.click());
@@ -4014,6 +4067,7 @@ window.addEventListener("hashchange", restoreRouteState);
 window.addEventListener("popstate", restoreRouteState);
 window.addEventListener("pagehide", () => { rememberFormDraft(); rememberRouteState(); });
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) void refreshWorkspaceData().catch(() => {});
   if (!document.hidden && state.route === "profile" && !profileVersion.applying) checkProfileVersion();
 });
 function markCollectionCoverLoaded(image) {
@@ -4128,7 +4182,7 @@ window.wanwuReady = (async () => {
     }
   } catch {}
   hydrateProfileSnapshot();
-  void refreshBuyerOrders().catch(() => {});
+  void refreshWorkspaceData().catch(() => {});
 })().catch(error => {
   content.innerHTML = `<section class="page"><div class="empty-state"><p>${escapeHtml(error.message)}</p><button type="button" id="retryOperationStorage">重新加载</button></div></section>`;
   content.querySelector('#retryOperationStorage').onclick = () => location.reload();

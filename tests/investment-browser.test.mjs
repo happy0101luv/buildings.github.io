@@ -2996,7 +2996,7 @@ test("reapplying the same file after restoring a backup replenishes the existing
   await openImportConflict(page, "回退时待处理");
 });
 
-test("opening the same partial backup in another tab syncs saved records without reloading", async t => {
+test("partial imports notify other tabs and reopen the same pending batch without reloading", async t => {
   const expense = { id: "tab-expense", name: "跨页待核对", category: "食", date: baseDate, amount: 15 };
   const page = await pageFor(t, { [lifeKey]: JSON.stringify([expense]) }, 390, false);
   const other = await page.context().newPage();
@@ -3009,7 +3009,7 @@ test("opening the same partial backup in another tab syncs saved records without
     ], lifeRecords: [{ ...expense, amount: 35 }] };
     await beginImport(page, archive);
     await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
-    assert.equal(await other.evaluate(() => state.records.length), 0);
+    await expect(other.locator(".data-backup-status")).toContainText("1 条收藏");
     await beginImport(other, archive);
     await expect(other).toHaveURL(page.url());
     await expect(other.locator("#importPage h2")).toHaveText("无冲突记录已导入");
@@ -4955,7 +4955,7 @@ test("editing a legacy collection note preserves monthly expenses and the saving
   await estimate();
 });
 
-test("identical backup imports leave another tab writable and stale imports explain the actual conflict", async t => {
+test("identical backup imports keep the revision and preserve expenses saved in another tab", async t => {
   const record = { id: "revision-item", name: "备份样本", category: "其他", series: "测试厂牌", status: "已入库", date: baseDate, price: 20, paid: 20 };
   const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
   const archive = await downloadBackup(page);
@@ -4971,9 +4971,11 @@ test("identical backup imports leave another tab writable and stale imports expl
   await other.locator('#lifeExpenseForm [name="amount"]').fill("10");
   await other.locator("#formSaveButton").click();
   await expect(other.locator("#toast")).toContainText("支出已保存");
+  await expect(page.locator(".data-backup-status")).toContainText("1 笔支出");
   await page.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer: archive });
   await answerConfirmation(page);
-  await expect(page.locator("#toast")).toContainText("其他页面已更新资料，请刷新后再保存");
+  await expect(page.locator("#toast")).toContainText("合并完成");
+  assert.deepEqual(await page.evaluate(() => state.lifeRecords.map(row => row.name)), ["另一页的新支出"]);
 });
 
 test("life expenses enforce their amount limit and existing over-limit backups can be restored", async t => {

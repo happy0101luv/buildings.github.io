@@ -4,7 +4,7 @@
   const idPattern = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
   const channels = { xianyu: "闲鱼", wechat: "微信", both: "闲鱼＋微信" };
   const modes = { collect: "到付", shared: "半包", included: "包邮" };
-  const dates = ["purchaseDate", "dealDate", "shippedDate", "confirmedDate", "wechatDate", "payoutDate"];
+  const dates = ["purchaseDate", "dealDate", "shippedDate", "confirmedDate", "wechatDate", "payoutDate", "sellerPostageDate"];
   const amounts = { cost: "购入费用", price: "成交价", postageQuote: "另收邮费", expectedPostage: "预计自付运费", expectedFee: "平台手续费", courierTotal: "快递总价", sellerPostage: "卖家实付运费", buyerPostage: "买家承担运费", wechatAmount: "微信实收", payoutAmount: "实际净到账" };
   const textFields = { name: 90, store: 100, buyer: 80, recipient: 80, phone: 40, address: 500, carrier: 60, tracking: 90, note: 1200 };
   const labels = { ...amounts, name: "商品名", store: "购入店铺", buyer: "买家", recipient: "收件人", phone: "手机号", address: "收货地址", carrier: "快递公司", tracking: "运单号", note: "备注", purchaseDate: "购入日期", dealDate: "成交日期", shippedDate: "发货日期", confirmedDate: "确认收货日期", wechatDate: "微信收款日期", payoutDate: "到账日期", sold: "已成交", archived: "已归档", afterSale: "售后待处理", photos: "购入小票", channel: "交易渠道", mailMode: "邮寄方式", feeBasis: "手续费来源", payoutBasis: "净到账来源", wechatState: "微信收款状态" };
@@ -39,7 +39,18 @@
     };
     for (const [key, limit] of Object.entries(textFields)) order[key] = clean(raw[key], limit);
     for (const key of dates) order[key] = date(raw[key]);
+    if (!order.sellerPostageDate) delete order.sellerPostageDate;
     for (const key of Object.keys(amounts)) order[key] = money(raw[key]);
+    if (raw.adjustments?.length) {
+      if (!Array.isArray(raw.adjustments) || raw.adjustments.length > 100) throw Error("买手售后明细格式无效");
+      const ids = new Set();
+      order.adjustments = raw.adjustments.map(entry => {
+        if (!idPattern.test(entry?.id ?? "") || ids.has(entry.id) || !entry.date || !date(entry.date)
+          || !entry.cents || money(Math.abs(entry.cents)) == null || !Number.isSafeInteger(entry.cents)) throw Error("买手售后金额或日期无效");
+        ids.add(entry.id);
+        return { id: entry.id, date: entry.date, cents: entry.cents };
+      });
+    }
     if (native && raw.receiptReviewed === true) order.receiptReviewed = true;
     if (native && raw.overlapReviewed === true) order.overlapReviewed = true;
     if (native && Array.isArray(raw.matchedRows)) order.matchedRows = [...new Set(raw.matchedRows.filter(id => typeof id === "string" && id.length <= 500))];
@@ -51,21 +62,24 @@
     const paid = order.wechatState === "received";
     const receipt = wechat ? (paid ? order.wechatAmount : null) : order.payoutAmount;
     const receiptDate = wechat ? (paid ? order.wechatDate : "") : order.payoutDate;
-    const settledDate = [receiptDate, order.confirmedDate].sort().at(-1);
+    const freightDate = order.sellerPostageDate || order.shippedDate;
+    const settledDate = [receiptDate, order.confirmedDate, order.purchaseDate, (order.sellerPostage || 0) > 0 ? freightDate : ""].filter(Boolean).sort().at(-1) || "";
     const freight = order.sellerPostage ?? (order.shippingBasis === "by-method" && order.mailMode === "collect" ? 0 : null);
     const expense = order.cost == null || freight == null ? null : order.cost + freight;
     const estimatedFreight = freight ?? order.expectedPostage ?? (order.mailMode === "collect" ? 0 : null);
     const expectedIncome = wechat && paid && order.wechatAmount != null ? order.wechatAmount
       : order.price == null ? null : order.price + (order.postageQuote ?? 0) - (wechat ? 0 : order.expectedFee ?? 0);
-    const estimatedProfit = order.sold && !order.afterSale && expectedIncome != null && order.cost != null && estimatedFreight != null
+    const estimatedProfit = order.sold && expectedIncome != null && order.cost != null && estimatedFreight != null
       ? expectedIncome - order.cost - estimatedFreight : null;
-    const complete = order.sold && !order.afterSale && order.shippedDate && order.confirmedDate && receiptDate && receipt != null && expense != null;
+    const complete = order.sold && order.shippedDate && order.confirmedDate && receiptDate && receipt != null && expense != null;
     const needsReceipt = Boolean(complete && !wechat && order.payoutBasis === "calculated" && order.feeBasis === "xianyu-estimate" && !order.receiptReviewed);
     const needsOverlap = Boolean(order.overlapPending && !order.overlapReviewed);
     const posted = Boolean(complete && !needsReceipt && !needsOverlap);
-    const status = posted ? "已结算" : needsOverlap || needsReceipt || order.afterSale ? "待核对" : !order.sold ? (order.history.length ? "已取消" : "待卖出")
+    const adjustments = order.adjustments ?? [];
+    const netReceipt = receipt == null ? null : receipt + adjustments.reduce((sum, entry) => sum + entry.cents, 0);
+    const status = needsOverlap || needsReceipt || order.afterSale ? "待核对" : posted ? "已结算" : !order.sold ? (order.history.length ? "已取消" : "待卖出")
       : !order.shippedDate ? "待发货" : !order.confirmedDate ? "待确认" : receipt == null || !receiptDate ? "待到账" : "待核对";
-    return { expense, receipt, receiptDate, settledDate, estimatedProfit, needsReceipt, needsOverlap, posted, status, profit: posted ? receipt - expense : null };
+    return { expense, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, posted, status, profit: posted ? netReceipt - expense : null };
   }
 
   function logValue(field, value) {
@@ -83,7 +97,8 @@
       return [[label, logValue(field, order[field])]];
     }));
     return { ...fields, 订单状态: facts.status, 买手支出: facts.expense == null ? null : facts.expense / 100,
-      净到账: facts.receipt == null ? null : facts.receipt / 100, 结算日: facts.posted ? facts.settledDate : null,
+      净到账: facts.netReceipt == null ? null : facts.netReceipt / 100, 结算日: facts.posted ? facts.settledDate : null,
+      售后流水: (order.adjustments ?? []).map(({ date, cents }) => `${date} ${cents < 0 ? "退款" : "补收"} ¥${(Math.abs(cents) / 100).toFixed(2)}`).join("\n"),
       盈亏: facts.profit == null ? null : facts.profit / 100, 小票数量: order.photos.length,
       小票资料: order.photos.map(photo => ({ assetId: photo.assetId, label: photo.name })), 关联原账单: order.matchedRows ?? [] };
   }
@@ -162,6 +177,21 @@
 
   const matchName = value => String(value ?? "").trim().toLocaleLowerCase();
 
+  function paymentRows(orders) {
+    return (orders ?? []).flatMap(order => {
+      const facts = summary(order);
+      if (facts.needsOverlap) return [];
+      const payments = [
+        ["purchase", order.cost, order.purchaseDate, "买手购入"],
+        ["freight", facts.freight, facts.freightDate, "买手运费"],
+      ];
+      return payments.filter(([, cents, paid]) => cents > 0 && (paid || facts.posted)).map(([kind, cents, paid, label]) => ({
+        id: `buyer-payment:${order.id}:${kind}`, orderId: order.id, type: "payment", name: order.name, label,
+        cents: -cents, date: paid || facts.settledDate,
+      }));
+    });
+  }
+
   function candidates(order, facts, nameRows) {
     const dated = [order.purchaseDate, order.dealDate, order.confirmedDate, facts.receiptDate].filter(Boolean);
     const matching = nameRows.filter(row => dated.includes(row.date));
@@ -172,7 +202,7 @@
 
   function preview(input, snapshot) {
     const saved = new Map((snapshot.buyerOrders ?? []).map(order => [order.id, order]));
-    const ledgerRows = scope.MiniCollectionLedger.project(snapshot.records, snapshot.lifeRecords);
+    const ledgerRows = scope.MiniCollectionLedger.project(snapshot.records, snapshot.lifeRecords, true, paymentRows(snapshot.buyerOrders));
     const byName = new Map(), byId = new Map(ledgerRows.map(row => [String(row.id), row]));
     for (const row of ledgerRows.filter(row => row.category === "收藏")) {
       const key = matchName(row.name);
@@ -296,7 +326,7 @@
       if (facts.posted) {
         result.posted++;
         result.expense += facts.expense;
-        result.income += facts.receipt;
+        result.income += facts.netReceipt;
         result.profit += facts.profit;
       } else result.pending++;
     }
@@ -328,15 +358,33 @@
     const linked = new Set();
     const buyer = orders.flatMap(order => {
       const facts = summary(order);
-      if (!facts.posted) return [];
-      for (const id of order.matchedRows ?? []) linked.add(id);
+      if (facts.needsOverlap) return [];
+      if (facts.posted) for (const id of order.matchedRows ?? []) linked.add(id);
+      const { freight, freightDate, posted, receipt, receiptDate, settledDate } = facts;
+      const earlyWechat = order.channel === "both" && order.wechatDate && order.wechatAmount > 0
+        && (receipt == null || order.wechatAmount <= receipt) ? order.wechatAmount : 0;
+      const parts = [
+        { date: order.purchaseDate || (posted ? settledDate : ""), payment: order.cost },
+        { date: freightDate || (posted ? settledDate : ""), payment: freight },
+        ...(earlyWechat ? [{ date: order.wechatDate, revenue: earlyWechat }] : []),
+        { date: facts.needsReceipt ? "" : receiptDate, revenue: receipt == null ? null : receipt - earlyWechat },
+        ...(posted ? [{ date: settledDate, profit: receipt - facts.expense }] : []),
+        ...(order.adjustments ?? []).flatMap(({ date, cents }) => [
+          { date, revenue: cents > 0 ? cents : 0, buyerRefund: cents < 0 ? -cents : 0 },
+          ...(posted ? [{ date: date < settledDate ? settledDate : date, profit: cents }] : []),
+        ]),
+      ].filter(part => part.date && Object.entries(part).some(([key, value]) => key !== "date" && value != null));
+      if (!parts.length) return [];
       return [{ id: `buyer:${order.id}`, sourceType: "buyer", sourceId: order.id, type: "buyer-order", category: "收藏", name: order.name,
-        date: facts.settledDate, profitDate: facts.settledDate, label: "买手订单", note: channels[order.channel] || "买手", cents: facts.profit,
-        expenseCents: facts.expense, incomeCents: facts.receipt, profitCents: facts.profit }];
+        date: posted ? settledDate : parts.map(part => part.date).sort().at(-1), profitDate: posted ? settledDate : "", label: "买手订单",
+        note: [channels[order.channel] || "买手", order.afterSale && "售后待处理", !posted && "待结算"].filter(Boolean).join(" · "),
+        cents: facts.profit, parts, expenseCents: parts.reduce((sum, part) => sum + (part.payment ?? 0), 0),
+        incomeCents: parts.reduce((sum, part) => sum + (part.revenue ?? 0) - (part.buyerRefund ?? 0), 0), profitCents: facts.profit,
+        estimatedProfit: facts.estimatedProfit }];
     });
     return [...original.filter(row => !linked.has(String(row.id))), ...buyer];
   }
 
-  scope.MiniBuyerBackup = { isBuyer, hasOrders, isReceipt, validPhoto, receiptAsset, read, preview, apply, totals, summary, ledgerRows, channels, modes,
+  scope.MiniBuyerBackup = { isBuyer, hasOrders, isReceipt, validPhoto, receiptAsset, read, preview, apply, totals, summary, ledgerRows, paymentRows, channels, modes,
     logFields, liveOrder, withOrder, reviewOptions, reviewOrder };
 })(globalThis);
