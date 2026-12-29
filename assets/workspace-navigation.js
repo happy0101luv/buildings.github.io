@@ -17,6 +17,7 @@
   const preferenceKey = "wanwu-workspace-view";
   const viewport = matchMedia("(max-width: 660px)");
   const requested = new URLSearchParams(location.search).get("view");
+  const pane = window.parent !== window && new URLSearchParams(location.search).has("pane");
   const valid = value => value === "web" || value === "mini";
   let fallback = valid(requested) ? requested : null;
 
@@ -49,7 +50,7 @@
   function url(destination, { from, panel } = {}) {
     const paths = { home: "", buyer: "buyer/", legacyBuyer: "http://127.0.0.1:4336/index.html" };
     const path = paths[destination] ?? (local ? "mini%20program/index.html" : "mini%20program/workspace.html");
-    const link = new URL(path, releaseBase(activeRelease()));
+    const link = new URL(path, local ? releaseBase(pane ? release : activeRelease()) : site);
     link.searchParams.set("view", view());
     if (destination !== "home") link.searchParams.set("workspace", "1");
     if (destination === "legacyBuyer") link.searchParams.set("legacy", "1");
@@ -79,7 +80,7 @@
   async function verifyRelease(manifest, signal, report) {
     const base = releaseBase(manifest.version);
     const files = manifest.files.map(({ path, sha256, size }) => ({ name: path, sha256, size, state: "waiting" }));
-    const entrypoints = new Set(["index.html", "buyer/index.html", "mini program/index.html"]);
+    const entrypoints = new Set(["index.html", "buyer/index.html", "mini program/index.html", "view/index.html"]);
     for (const { name, sha256, size } of files) {
       if (typeof name !== "string" || !name.split("/").every(part => /^[\w .-]+$/.test(part) && !part.startsWith("."))
         || !/^[a-f0-9]{64}$/.test(sha256) || !Number.isSafeInteger(size) || size <= 0) throw new Error("工作台发布清单包含无效资源");
@@ -116,6 +117,7 @@
   }
 
   function switchToRelease(version, publish = false) {
+    if (pane && window.parent.WanwuWorkspaceShell) return window.parent.WanwuWorkspaceShell.reload(version, publish);
     if (!running || !versionPattern.test(version) || compareVersions(version, release) <= 0) return;
     if (publish) {
       try {
@@ -151,8 +153,21 @@
     notice.querySelector("span").textContent = `收放有度 v${next} 已就绪`;
   }
 
-  window.WanwuWorkspace = { view, setView, url, watch, local, release, installedRelease, compareVersions, verifyRelease, switchToRelease };
-  if (navigator.serviceWorker && (!local || release)
+  function followLink(event, navigate) {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const anchor = event.target.closest?.("a[href]");
+    if (!anchor || anchor.hasAttribute("download") || anchor.target && anchor.target !== "_self") return;
+    navigate(new URL(anchor.href), event);
+  }
+
+  if (pane) {
+    document.documentElement.dataset.workspacePane = "true";
+    document.addEventListener("click", event => followLink(event, (link, click) => {
+      window.parent.WanwuWorkspaceShell?.follow(window, link, click);
+    }));
+  }
+  window.WanwuWorkspace = { view, setView, url, watch, local, pane, release, installedRelease, compareVersions, verifyRelease, switchToRelease, followLink };
+  if (!pane && navigator.serviceWorker && (!local || release)
     && (!location.pathname.includes('/mini%20program/') || new URLSearchParams(location.search).get('workspace') === '1')) {
     const worker = new URL(local ? '/workspace-offline.js' : 'workspace-offline.js', site);
     if (local) worker.searchParams.set('release', release);

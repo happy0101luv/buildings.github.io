@@ -23,6 +23,7 @@ test("all workspace entries share one standalone Home Screen app scope", async (
     ["mini program/workspace.html", "mini%20program/workspace.html?workspace=1#/dashboard"],
     ["mini program/workspace.html", "mini%20program/workspace.html?workspace=1#/profile"],
     ["mini program/index.html", "mini%20program/index.html?workspace=1#/profile"],
+    ["view/index.html", "view/index.html?workspace=1&pane=my#/profile"],
   ];
   for (const [filename, entry] of entries) {
     const html = await readFile(new URL(`../${filename}`, import.meta.url), "utf8");

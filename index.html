@@ -10,9 +10,11 @@
   <link rel="manifest" href="./manifest.json">
   <link rel="apple-touch-icon" href="./assets/brand/shoufang-180.png">
   <link rel="icon" href="./assets/brand/shoufang-192.png" type="image/png">
-  <link rel="stylesheet" href="./assets/workspace-home.css?v=1.3.38">
-  <script src="./assets/workspace-navigation.js?v=6" defer></script>
+  <meta name="workspace-version" content="1.3.43">
+  <link rel="stylesheet" href="./assets/workspace-home.css?v=1.3.43">
+  <script src="./assets/workspace-navigation.js?v=7" defer></script>
   <script src="./assets/workspace-home.js?v=1.3.36" defer></script>
+  <script src="./assets/workspace-shell.js?v=1.3.43" defer></script>
 </head>
 <body>
   <!-- workspace-home-start -->
@@ -30,7 +32,7 @@
         <span class="entry-arrow" aria-hidden="true">›</span>
       </a>
       <a class="workspace-card wanwu-entry" id="wanwuEntry" href="./mini%20program/workspace.html?workspace=1#/dashboard">
-        <span class="entry-mark wanwu-mark"><img src="./assets/brand/wanwu_mark.png" alt=""></span>
+        <span class="entry-mark wanwu-mark"><img src="./assets/brand/wanwu-entry.webp" width="192" height="192" alt=""></span>
         <span class="entry-copy"><strong>玩物不丧志</strong><span>收藏、生活记账与储蓄</span></span>
         <span class="entry-arrow" aria-hidden="true">›</span>
       </a>
@@ -41,5 +43,12 @@
     <a href="./" aria-current="page">首页</a>
     <a id="myEntry" href="./mini%20program/workspace.html?workspace=1#/profile">我的</a>
   </nav>
+  <main id="workspacePanes" hidden>
+    <div id="workspaceLoading" hidden>
+      <a href="./" aria-label="返回首页">← 首页</a>
+      <p role="status"></p>
+      <button type="button" hidden>重试</button>
+    </div>
+  </main>
 </body>
 </html>

@@ -26,6 +26,8 @@ const workspace = window.WanwuWorkspace;
 const unifiedRelease = Boolean(workspace?.release);
 let workspaceVaultFocused = false;
 let refreshWorkspaceHome;
+let workspaceHomeElement;
+let datePickerLoad;
 const TITLES = {
   "workspace-home": "收放有度",
   life: "生活记账",
@@ -1938,6 +1940,25 @@ function refreshWorkspaceLayout() {
   if (buyerReturn) buyerReturn.href = workspace.url("buyer");
 }
 
+function mountDatePickers() {
+  if (!content.querySelector("[data-antd-date-picker]")) return;
+  if (window.WanwuAntDatePicker) {
+    window.WanwuAntDatePicker.mountAll(content);
+    return;
+  }
+  if (datePickerLoad) return;
+  const script = document.createElement("script");
+  script.src = document.querySelector('link[rel="workspace-deferred"]').href;
+  script.onload = () => mountDatePickers();
+  script.onerror = () => {
+    datePickerLoad = null;
+    script.remove();
+    if (content.querySelector("[data-antd-date-picker]")) showToast("日期选择器加载失败，请重新打开表单");
+  };
+  datePickerLoad = script;
+  document.head.append(script);
+}
+
 function render() {
   rememberFormDraft();
   collectionCoverObserver?.disconnect();
@@ -1969,11 +1990,12 @@ function render() {
   const views = { life: lifeView, dashboard: dashboardView, collection: collectionView, investment: MiniInvestmentUI.boardView, savings: savingsView, profile: profileView, "collection-wall": collectionWallView, "collection-ledger": collectionLedgerView, add: addView, "life-add": lifeAddView, "preorder-notes": () => MiniInvestmentUI.notesView("preorder"), "sale-notes": () => MiniInvestmentUI.notesView("sale"), "investment-calendar": MiniInvestmentUI.recordsView, "monthly-investment": MiniInvestmentUI.recordsView, "investment-records": MiniInvestmentUI.recordsView, "record-detail": MiniInvestmentUI.detailView, "test-data-guide": MiniInvestmentUI.guideView, "operation-logs": MiniOperationUI.listView, "operation-detail": MiniOperationUI.detailView, "import-result": MiniImportUI.resultView, "import-conflicts": MiniImportUI.conflictsView };
   Object.assign(views, { "buyer-orders": buyerOrdersView, "buyer-order-detail": buyerOrderDetailView });
   window.WanwuAntDatePicker?.unmountAll(content);
-  refreshWorkspaceHome = undefined;
   if (state.route === "workspace-home") {
-    const home = document.getElementById("workspaceHomeTemplate").content.cloneNode(true);
-    refreshWorkspaceHome = window.WanwuWorkspaceHome.bind(home, refreshWorkspaceLayout);
-    content.replaceChildren(home);
+    if (!workspaceHomeElement) {
+      workspaceHomeElement = document.getElementById("workspaceHomeTemplate").content.firstElementChild.cloneNode(true);
+      refreshWorkspaceHome = window.WanwuWorkspaceHome.bind(workspaceHomeElement, refreshWorkspaceLayout);
+    }
+    if (!workspaceHomeElement.isConnected) content.replaceChildren(workspaceHomeElement);
   } else content.innerHTML = views[state.route]();
   refreshWorkspaceLayout();
   const form = formMode && content.querySelector(".form-page");
@@ -2000,7 +2022,7 @@ function render() {
     const record = state.records.find(item => String(item.id) === id);
     if (record) content.querySelector(".inv-detail")?.insertAdjacentHTML("beforeend", collectionTimeline(record));
   }
-  window.WanwuAntDatePicker?.mountAll(content);
+  mountDatePickers();
   content.scrollTop = 0;
   bindViewEvents();
   if (form) {
@@ -3511,6 +3533,7 @@ function prepareProfileUpdate(serviceWorker, version) {
     };
     const requestUpdate = () => {
       if (!serviceWorker.controller) return;
+      if (workspace?.pane && new URL(serviceWorker.controller.scriptURL).pathname !== new URL("./offline-worker.js", location.href).pathname) return;
       channel?.port1.close();
       channel = new MessageChannel();
       channel.port1.onmessage = event => {
@@ -3574,7 +3597,7 @@ async function updateFromProfile() {
         profileVersion.progress.stage = "restarting";
         renderAppUpdateProgress();
         try { sessionStorage.setItem(APP_UPDATE_TARGET_KEY, version); } catch {}
-        workspace.switchToRelease(version, true);
+        await workspace.switchToRelease(version, true);
       } else {
         profileVersion.message = `工作台 v${version} 已通过校验，可返回我的完成更新`;
         profileVersion.progress = null;
@@ -3601,7 +3624,8 @@ async function updateFromProfile() {
         profileVersion.progress.stage = "restarting";
         renderAppUpdateProgress();
         try { sessionStorage.setItem(APP_UPDATE_TARGET_KEY, prepared); } catch {}
-        location.reload();
+        if (workspace?.pane) await window.parent.WanwuWorkspaceShell.reload(prepared);
+        else location.reload();
       }
       else profileVersion.message = `新版 v${prepared} 已准备好，需要重启`;
     } else if (!operationSaving) {
@@ -3610,7 +3634,8 @@ async function updateFromProfile() {
       try { sessionStorage.setItem(APP_UPDATE_TARGET_KEY, version); } catch {}
       const url = new URL(location.href);
       url.searchParams.set("wanwu-version-check", Date.now());
-      location.replace(url);
+      if (workspace?.pane) await window.parent.WanwuWorkspaceShell.reload(version);
+      else location.replace(url);
     }
   } catch (error) {
     if (profileVersion.progress.stage !== "failed") Object.assign(profileVersion.progress, { stage: "failed", error: error.message });
@@ -4047,6 +4072,7 @@ tabbar.addEventListener("click", (event) => {
   if (button) navigate(button.dataset.route);
 });
 function openWorkspaceHome(event) {
+  if (workspace?.pane) return;
   if (!operationStore.snapshot || !window.WanwuWorkspaceHome || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   if (state.route !== "workspace-home") navigate("workspace-home");
@@ -4066,6 +4092,11 @@ headerBack.addEventListener("click", () => {
 window.addEventListener("hashchange", restoreRouteState);
 window.addEventListener("popstate", restoreRouteState);
 window.addEventListener("pagehide", () => { rememberFormDraft(); rememberRouteState(); });
+window.addEventListener("workspace-pane-leave", () => { rememberFormDraft(); rememberRouteState(); });
+window.addEventListener("workspace-show-backup", () => {
+  if (state.route !== "profile") location.replace("#/profile");
+  window.wanwuReady.then(() => requestAnimationFrame(() => content.querySelector(".data-vault")?.scrollIntoView({ block: "start" })));
+});
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void refreshWorkspaceData().catch(() => {});
   if (!document.hidden && state.route === "profile" && !profileVersion.applying) checkProfileVersion();

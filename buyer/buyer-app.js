@@ -31,7 +31,7 @@ if (!sharedBuyer && !legacyBuyer) {
   await new Promise(() => {});
 }
 const inWorkspace = sharedBuyer || backupHandoff;
-if (sharedBuyer) await import(new URL('../assets/workspace-navigation.js?v=6', location.href).href);
+if (sharedBuyer) await import(new URL('../assets/workspace-navigation.js?v=7', location.href).href);
 const workspace = window.WanwuWorkspace;
 if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:\?|$)/.test(location.hash))) {
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
@@ -154,7 +154,7 @@ function saveWorkspaceList() {
 }
 
 function showView() {
-  const view = chosenView ?? (phoneViewport.matches ? 'mini' : 'web');
+  const view = workspace?.view() ?? chosenView ?? (phoneViewport.matches ? 'mini' : 'web');
   document.documentElement.dataset.view = view;
   const home = new URL(workspace?.url('home') ?? byId('workspaceHome').href);
   home.searchParams.set('view', view);

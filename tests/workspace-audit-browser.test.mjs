@@ -19,7 +19,7 @@ before(async () => {
     if (!file.startsWith(root + sep)) return response.writeHead(403).end();
     try {
       const bytes = await readFile(file);
-      const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json", ".css": "text/css", ".png": "image/png" };
+      const mime = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".json": "application/json", ".css": "text/css", ".png": "image/png", ".webp": "image/webp" };
       response.writeHead(200, { "Content-Type": mime[extname(file)] || "application/octet-stream", "Cache-Control": "no-store" }).end(bytes);
     } catch {
       response.writeHead(404).end();
@@ -43,9 +43,13 @@ async function contextFor(t) {
 
 async function open(context, section) {
   const page = await context.newPage();
-  await page.goto(`${origin}/?view=mini`);
+  const entry = {
+    buyer: "/buyer/?workspace=1&view=mini",
+    my: "/mini%20program/workspace.html?workspace=1&view=mini#/profile",
+    wanwu: "/mini%20program/workspace.html?workspace=1&view=mini#/dashboard",
+  };
+  await page.goto(origin + (entry[section] || "/?view=mini"));
   if (!section) return page;
-  await page.locator(`#${section}Entry`).click();
   if (section === "buyer") await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
   else {
     await page.waitForFunction(() => Boolean(window.wanwuReady));
@@ -201,10 +205,49 @@ test("the standalone entry and both modules open offline without the HTTP cache"
   await cdp.send("Network.enable");
   await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
   await cold.goto(`${origin}/`);
+  const logo = cold.locator("#wanwuEntry img");
+  await expect.poll(() => logo.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+  const buyer = cold.frameLocator('iframe[data-screen="buyer"]');
   await cold.locator("#buyerEntry").click();
-  await expect(cold.locator("#recordList")).toHaveAttribute("aria-busy", "false");
-  await cold.locator("#workspaceHome").click();
+  await expect(buyer.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+  await buyer.locator("#workspaceHome").click();
+  const wanwu = cold.frameLocator('iframe[data-screen="wanwu"]');
   await cold.locator("#wanwuEntry").click();
-  await expect(cold.locator("#tabbar")).toBeVisible();
-  await expect(cold.locator("#pageTitle")).toHaveText("总览");
+  await expect(wanwu.locator("#tabbar")).toBeVisible();
+  await expect(wanwu.locator("#pageTitle")).toHaveText("总览");
+  await wanwu.locator("#floatingAdd").click();
+  await expect(wanwu.locator(".ant-picker-input input").first()).toBeVisible();
+  await wanwu.locator("#workspaceHome").click();
+  await cold.locator("#myEntry").click();
+  await expect(cold.frameLocator('iframe[data-screen="my"]').locator("#pageTitle")).toHaveText("我的");
+});
+
+test("the workbench reuses the home and warm sections, supports history and applies the shared view", async t => {
+  const context = await contextFor(t);
+  const page = await open(context);
+  const home = page.locator("#wanwuEntry img");
+  await expect.poll(() => home.evaluate(img => img.naturalWidth)).toBeGreaterThan(0);
+  await home.evaluate(img => { window.testEntryImage = img; });
+  await expect(page.locator("#buyerEntry strong")).toHaveCSS("color", "rgb(255, 254, 250)");
+  const buyer = page.frameLocator('iframe[data-screen="buyer"]');
+  const my = page.frameLocator('iframe[data-screen="my"]');
+
+  await page.locator("#buyerEntry").click();
+  const search = buyer.locator("#search");
+  await search.fill("保留筛选");
+  const started = await search.evaluate(() => performance.timeOrigin);
+  await page.goBack();
+  await expect(home).toBeVisible();
+  assert.equal(await home.evaluate(img => window.testEntryImage === img), true);
+  await page.goForward();
+  await expect(search).toHaveValue("保留筛选");
+  await buyer.locator("#workspaceHome").click();
+  await page.locator("#myEntry").click();
+  await expect(my.locator("#pageTitle")).toHaveText("我的");
+  await my.locator("#workspaceTabHome").click();
+  await page.locator("#switchView").click();
+  await page.locator("#buyerEntry").click();
+  await expect(buyer.locator("html")).toHaveAttribute("data-view", "web");
+  await expect(search).toHaveValue("保留筛选");
+  assert.equal(await search.evaluate(() => performance.timeOrigin), started);
 });

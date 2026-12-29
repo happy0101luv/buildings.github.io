@@ -269,7 +269,7 @@ test("profile shows the running release and restarts only after its replacement 
   const page = await context.newPage();
   await page.goto(origin + appPath + "?v=offline-1#/collection");
   await waitForOfflineWorker(page);
-  const releaseFiles = await page.locator("script[src], link[rel=stylesheet][href]").count() + 1;
+  const releaseFiles = await page.locator("script[src], link:is([rel=stylesheet], [rel=workspace-deferred])[href]").count() + 1;
   await page.evaluate(async () => {
     state.records = [MiniInvestment.normalizeRecord({
       id: "release-record", name: "保留收藏", status: "已入库", price: 100, paid: 100,

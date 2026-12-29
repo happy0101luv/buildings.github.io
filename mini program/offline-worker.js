@@ -1,4 +1,5 @@
 const appScope = new URL(self.registration.scope);
+const sourcePath = new URL(self.wanwuSourcePath || "./", appScope).pathname;
 const indexUrl = new URL("index.html", appScope);
 const workspaceUrl = new URL("workspace.html", appScope);
 const projectScope = new URL("../", appScope);
@@ -29,6 +30,7 @@ let lastStagingPrune = 0;
 function isLocalAsset(url) {
   return url.origin === appScope.origin && (
     url.pathname.startsWith(appScope.pathname)
+    || url.pathname.startsWith(sourcePath)
     || url.pathname.startsWith(assetsPath)
   );
 }
@@ -103,7 +105,7 @@ async function readShellEntry(force) {
 function rewriteShellAssets(html, visit) {
   return html.replace(/<(script|link)\b[^>]*>/gi, (tag, type) => {
     const script = type.toLowerCase() === "script";
-    if (!script && !/\srel="stylesheet"/i.test(tag)) return tag;
+    if (!script && !/\srel="(?:stylesheet|workspace-deferred)"/i.test(tag)) return tag;
     const hash = /\sdata-shell-sha256="([a-f\d]{64})"/i.exec(tag)?.[1];
     return tag.replace(script ? /(\ssrc=")([^"]+)"/i : /(\shref=")([^"]+)"/i, (attribute, prefix, source) => {
       const url = new URL(source.replaceAll("&amp;", "&"), indexUrl);
@@ -449,8 +451,16 @@ self.addEventListener("fetch", event => {
   if (request.mode === "navigate" && url.origin === appScope.origin
       && [appScope.pathname, indexUrl.pathname, workspaceUrl.pathname].includes(url.pathname)) {
     const page = currentShell().catch(() => undefined);
-    event.respondWith(page.then(cached => cached?.entry || fetch(request)));
-    event.waitUntil(page.then(() => refreshShell()).catch(() => {}));
+    const expected = url.searchParams.get("workspace-version");
+    event.respondWith(page.then(async cached => {
+      if (cached && (!expected || cached.entry.headers.get(shellVersionHeader) === expected)) return cached.entry;
+      if (self.wanwuSourcePath && /^\d+\.\d+\.\d+$/.test(expected || "")) {
+        const official = await caches.match(indexUrl.href, { cacheName: workspaceCacheName(expected) });
+        if (official) return official;
+      }
+      return fetch(request);
+    }));
+    if (!expected) event.waitUntil(page.then(() => refreshShell()).catch(() => {}));
     return;
   }
 
@@ -461,8 +471,15 @@ self.addEventListener("fetch", event => {
       const cached = await caches.match(request, { cacheName }).catch(() => undefined);
       if (cached) return cached;
       url.searchParams.delete(shellRevisionParam);
+      const workspaceAsset = self.wanwuSourcePath && await cachedWorkspaceAsset(event, url);
+      if (workspaceAsset) return workspaceAsset;
       return fetch(url);
     })());
+    return;
+  }
+
+  if (self.wanwuSourcePath && ["script", "style"].includes(request.destination) && isLocalAsset(url)) {
+    event.respondWith(cachedWorkspaceAsset(event, url).then(cached => cached || fetch(request)));
     return;
   }
 
@@ -471,3 +488,15 @@ self.addEventListener("fetch", event => {
     if (source) event.respondWith(serveCover(event, source, url.search.slice(1).split("&").some(isCoverRetryParameter)));
   }
 });
+
+function workspaceCacheName(version) {
+  const release = /^\/workspace\/releases\/\d+\.\d+\.\d+\//.test(projectScope.pathname);
+  const scope = release ? "/workspace/" : projectScope.pathname;
+  return `shoufang-workspace:${scope}:${version}:${projectScope.pathname}`;
+}
+
+async function cachedWorkspaceAsset(event, url) {
+  const client = event.clientId && await self.clients.get(event.clientId);
+  const version = client && new URL(client.url).searchParams.get("workspace-version");
+  if (/^\d+\.\d+\.\d+$/.test(version || "")) return caches.match(url.href, { cacheName: workspaceCacheName(version) });
+}
