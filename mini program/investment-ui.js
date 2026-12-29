@@ -109,7 +109,8 @@
     }
     return `<section class="inv-panel inv-recent"><header class="inv-panel-head">
       <div><h2>近期要处理</h2>${records.length ? `<p>${preorderTaskCounts(records)}</p>` : ""}</div>
-      <button class="text-action" type="button" data-inv-more="preorder">查看全部 ›</button>${add}
+      ${extra ? '<button class="text-action" type="button" data-go="tasks">查看全部 ›</button>'
+        : '<button class="text-action" type="button" data-inv-more="preorder" aria-label="查看全部预定待办">查看预定 ›</button>'}${add}
       </header>${extra}${records.slice(0, 3).map((record) => recordCard(record)).join("")}</section>`;
   }
   function boardView() {

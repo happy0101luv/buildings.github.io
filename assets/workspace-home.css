@@ -144,3 +144,6 @@
     --tabbar-height: calc(46px + var(--tabbar-inset));
   }
 }
+
+.home-tasks h2 {display:flex;align-items:center;justify-content:space-between}
+.home-tasks h2 button {background:none;border:0;color:var(--red);font:inherit;font-size:13px;line-height:20px;margin:-10px -6px;padding:12px 6px;cursor:pointer}

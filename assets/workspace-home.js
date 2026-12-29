@@ -39,28 +39,49 @@
     }
   }
 
+  function taskSummary(snapshot) {
+    const records = snapshot.records || [];
+    const counts = MiniBuyerBackup.taskCounts(snapshot.buyerOrders || []);
+    const receipts = { count: 0, received: 0, remaining: 0 };
+    let history = 0, preorders = 0;
+    for (const record of records) {
+      const payment = MiniCollectionLedger.salePaymentState(record);
+      if (MiniInvestment.stage(record)) preorders++;
+      if (MiniInvestment.pendingPreorderRefund(record)) preorders++;
+      if (payment.buyerTask) preorders++;
+      else if (record.status === "已卖出" && payment.waitingForReceipt) {
+        receipts.count++;
+        receipts.received += payment.received ?? 0;
+        receipts.remaining += payment.remaining;
+      }
+      history += (record.saleTransactions || []).filter(MiniCollectionLedger.isHistorical).length;
+    }
+    const items = [
+      [counts.ship, "单待发货", "buyer:ship", "买手 · 待发货"],
+      [receipts.count, "件收藏待回款", "collection?review=receipts", "收藏待回款"],
+      [preorders, "项预定待办", "preorder-notes", "预定待办"],
+      [counts.review, "单买手交易待核对", "buyer:review", "买手 · 待核对"],
+      [counts.payout, "单待到账", "buyer:payout", "买手 · 待到账"],
+      [history, "件历史售出待核对", "collection-ledger?review=history", "历史售出待核对"],
+      [counts.confirm, "单待买家确认", "buyer:confirm", "买手 · 待确认"],
+    ].filter(([number]) => number > 0);
+    return { items, receipts, preorders, total: items.reduce((sum, [n]) => sum + n, 0) };
+  }
+
   function showTasks(home, snapshot) {
     const tasks = home.querySelector(".home-tasks");
     if (!snapshot || !window.MiniInvestment || !window.MiniBuyerBackup || !window.MiniCollectionLedger) {
       showReadError(home);
       return;
     }
-    const records = snapshot.records || [], orders = snapshot.buyerOrders || [];
-    const soon = new Date(MiniInvestment.today() + "T00:00:00Z");
-    soon.setUTCDate(soon.getUTCDate() + 6);
-    const end = soon.toISOString().slice(0,10);
-    const pending = records.filter(record => MiniInvestment.stage(record) === "payment")
-      .map(record => MiniInvestment.schedule(record, "payment").date).filter(date => date && date <= end);
-    const counts = MiniBuyerBackup.taskCounts(orders);
-    const history = records.filter(record => record.saleTransactions?.some(MiniCollectionLedger.isHistorical)).length;
-    const items = [
-      [counts.ship, "单待发货", "buyer:ship"],
-      [pending.length, "件待补款 · 含逾期与未来 7 天", "preorder-notes"],
-      [counts.review, "单买手交易待核对", "buyer:review"],
-      [counts.payout, "单待到账", "buyer:payout"],
-      [history, "件历史售出待核对", "collection-ledger?review=history"],
-      [counts.confirm, "单待买家确认", "buyer:confirm"],
-    ].filter(([number]) => number > 0).slice(0,3);
+    const { items } = taskSummary(snapshot);
+    const heading = tasks.querySelector("h2");
+    heading.querySelector("button")?.remove();
+    const toggle = document.createElement("button");
+    if (items.length > 3) {
+      toggle.type = "button";
+      heading.append(toggle);
+    }
     const rows = items.map(([number, label, action]) => {
       const link = document.createElement("a");
       link.href = target(action);
@@ -73,11 +94,19 @@
       empty.textContent = "暂无待办";
       rows.push(empty);
     }
-    tasks.querySelector("div").replaceChildren(...rows);
+    function display(expanded) {
+      tasks.dataset.expanded = String(expanded);
+      toggle.textContent = "共 " + items.length + " 类 · " + (expanded ? "收起" : "展开");
+      toggle.setAttribute("aria-expanded", String(expanded));
+      tasks.querySelector("div").replaceChildren(...(expanded ? rows : rows.slice(0, 3)));
+    }
+    toggle.onclick = () => display(tasks.dataset.expanded !== "true");
+    display(items.length > 3 && tasks.dataset.expanded === "true");
     showActivity(home, snapshot);
   }
 
   function showReadError(home) {
+    home.querySelector(".home-tasks h2 button")?.remove();
     const retry = document.createElement("button");
     retry.type = "button";
     retry.className = "home-retry";
@@ -158,7 +187,7 @@
     return refresh;
   }
 
-  window.WanwuWorkspaceHome = { bind, monthActivity };
+  window.WanwuWorkspaceHome = { bind, monthActivity, taskSummary };
   const home = document.querySelector("[data-workspace-home]");
   if (!home) {
     const initial = document.getElementById("workspaceInitial");

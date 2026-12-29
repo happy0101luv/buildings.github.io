@@ -19,7 +19,7 @@ const businessMonth = () => Number(MiniInvestment.today().slice(5, 7));
 const PRIMARY_ROUTES = ["life", "dashboard", "collection", "investment", "savings"];
 const buyerDetailRoutes = new Set(["buyer-orders", "buyer-order-detail"]);
 const externalMyRoutes = new Set(["profile", "operation-logs", "operation-detail", "import-result", "import-conflicts", "test-data-guide"]);
-const ROUTES = [...PRIMARY_ROUTES, ...externalMyRoutes, "workspace-home", "collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail"];
+const ROUTES = [...PRIMARY_ROUTES, ...externalMyRoutes, "tasks", "workspace-home", "collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail"];
 const workspaceParams = new URLSearchParams(location.search);
 const inWorkspace = workspaceParams.get("workspace") === "1";
 const workspace = window.WanwuWorkspace;
@@ -29,6 +29,7 @@ let refreshWorkspaceHome;
 let workspaceHomeElement;
 let datePickerLoad;
 const TITLES = {
+  tasks: "全部待办",
   "workspace-home": "收放有度",
   life: "生活记账",
   dashboard: "总览",
@@ -646,7 +647,7 @@ function navigate(route, options = {}) {
   if (options.kind) params.set("kind", options.kind);
   if (options.month) params.set("month", options.month);
   if (options.focus) params.set("focus", options.focus);
-  for (const key of ["view", "scope", "date", "range", "type", "search", "category"]) if (options[key]) params.set(key, options[key]);
+  for (const key of ["view", "scope", "date", "range", "type", "search", "category", "review"]) if (options[key]) params.set(key, options[key]);
   if (["add", "life-add"].includes(route) && options.editingId) params.set("edit", options.editingId);
   const nextHash = `#/${route}${params.size ? `?${params}` : ""}`;
   if (location.hash === nextHash) render();
@@ -1482,7 +1483,8 @@ function brandRow(ledger = allLifeExpenses()) {
   const currentYear = Number(MiniInvestment.today().slice(0, 4));
   const monthly = state.dashboardPeriod === "month";
   const selectedYear = monthly && state.selectedYear === "all" ? currentYear : state.selectedYear;
-  const { total: tasks, collections } = MiniInvestmentUI.preorderTaskTotal(state.records);
+  const { total: tasks, preorders, items } = WanwuWorkspaceHome.taskSummary(state);
+  const { collections } = MiniInvestmentUI.preorderTaskTotal(state.records);
   const ledgerYears = ledger.flatMap(row => (row.parts ? row.parts.map(part => part.date) : [row.date, row.profitDate]).filter(Boolean).map(date => Number(date.slice(0, 4))));
   const years = [...new Set([currentYear, ...state.records.map(yearOf), ...ledgerYears, ...MiniInvestment.calendarEvents(state.records).map((event) => Number(event.date.slice(0, 4))), ...(state.selectedYear === "all" ? [] : [Number(state.selectedYear)])])].filter((year) => Number.isInteger(year) && year > 1900 && year < 10000).sort((a, b) => b - a);
   return `
@@ -1492,7 +1494,7 @@ function brandRow(ledger = allLifeExpenses()) {
         <select class="year-select" id="yearSelect" aria-label="选择年份">
           ${monthly ? "" : `<option value="all" ${selectedYear === "all" ? "selected" : ""}>全部年份</option>`}${years.map((year) => `<option value="${year}" ${year === selectedYear ? "selected" : ""}>${year} 年</option>`).join("")}
         </select>
-        <button class="notice-btn" type="button" aria-label="通知" title="${tasks ? `${tasks} 个待办 · 涉及 ${collections} 件藏品` : "暂无预定待办"}"><i data-lucide="bell"></i>${tasks ? '<span class="notice-dot" aria-hidden="true"></span>' : ""}</button>
+        <button class="notice-btn" type="button" aria-label="通知" title="${tasks ? tasks === preorders ? `${tasks} 个待办 · 涉及 ${collections} 件藏品` : `${tasks} 个待办 · 共 ${items.length} 类` : "暂无预定待办"}"><i data-lucide="bell"></i>${tasks ? '<span class="notice-dot" aria-hidden="true"></span>' : ""}</button>
       </div>
     </div>`;
 }
@@ -1555,6 +1557,22 @@ function dashboardCashView(ledger, month) {
   </section>`;
 }
 
+function taskLinks({ items, receipts }, all = false) {
+  return items.map(([count, description, action, label]) => {
+    const value = `<span>${count} ${description[0]} ›</span>`;
+    if (action === "preorder-notes") return all ? `<button type="button" class="finance-link" data-inv-more="preorder">${label}${value}</button>` : "";
+    if (action.startsWith("buyer:")) return `<a href="${escapeHtml(buyerUrl("todo", action.slice(6)))}" class="finance-link">${label}${value}</a>`;
+    if (action.startsWith("collection-ledger")) return `<button class="finance-link" type="button" data-statement="history">${label}${value}</button>`;
+    return `<button type="button" data-receipts class="finance-link"><div>${label}<br><small>已收 ${ledgerMoney(receipts.received)} · 预计还收 ${ledgerMoney(receipts.remaining)}</small></div>${value}</button>`;
+  }).join("");
+}
+
+function tasksView() {
+  const summary = WanwuWorkspaceHome.taskSummary(state);
+  return `<section class="page inv-page"><section class="inv-panel"><h2>共 ${summary.items.length} 类 · ${summary.total} 项待办</h2>
+    ${taskLinks(summary, true) || '<p>暂无待办</p>'}</section></section>`;
+}
+
 function dashboardView() {
   const allRecords = state.records.filter(record => !record.archived);
   if (!state.records.length && !state.buyerOrders.length && !state.lifeRecords.some(row => row.category === "收藏")) {
@@ -1586,14 +1604,9 @@ function dashboardView() {
   const paymentPeriod = state.dashboardPeriod === "month" ? monthKey : state.selectedYear === "all" ? "" : `${state.selectedYear}`;
   const ledger = allLifeExpenses();
   const finance = collectionLedger.totals(ledger, paymentPeriod);
-  const buyerTasks = MiniBuyerBackup.taskCounts(state.buyerOrders);
-  const historical = ledger.filter(row => row.type === "historical-sale").length;
-  const taskCount = MiniInvestmentUI.preorderTaskTotal(state.records).total + historical
-    + Object.values(buyerTasks).reduce((sum, count) => sum + count, 0);
-  const reminders = [["ship", "待发货"], ["review", "待核对"], ["confirm", "待确认"], ["payout", "待到账"]]
-    .filter(([key]) => buyerTasks[key])
-    .map(([key, label]) => `<a href="${escapeHtml(buyerUrl("todo", key))}" class="finance-link">买手 · ${label}<span>${buyerTasks[key]} 单 ›</span></a>`);
-  if (historical) reminders.push(`<button class="finance-link" type="button" data-statement="history">历史售出待核对<span>${historical} 笔 ›</span></button>`);
+  const summary = WanwuWorkspaceHome.taskSummary(state);
+  const taskCount = summary.total;
+  const reminders = taskLinks(summary);
   const count = records.reduce((sum, record) => sum + quantity(record), 0);
   const preorders = records.filter(isOpenPreorder);
   const preorderCount = preorders.reduce((sum, record) => sum + quantity(record), 0);
@@ -1624,7 +1637,7 @@ function dashboardView() {
       <p class="annual-amount" role="button" tabindex="0" data-statement="all"><small>${finance.net < 0 ? "−¥" : "¥"}</small><strong>${fittedMoney(formatMoney(Math.abs(finance.net) / 100))}</strong></p>
       <div class="annual-footer">
         <div class="annual-details">
-          <dl class="annual-finance-meta"><div role="button" tabindex="0" data-statement="paid"><dt>实付净额</dt><dd>${fittedMoney(ledgerMoney(finance.paidNet))}</dd></div><div role="button" tabindex="0" data-statement="profit"><dt>售出盈亏</dt><dd class="${profitClass(finance.profit)}">${fittedMoney(signedMoney(finance.profit / 100))}</dd></div></dl>
+          <dl class="annual-finance-meta"><div role="button" tabindex="0" data-statement="paid"><dt>实付净额</dt><dd>${fittedMoney(ledgerMoney(finance.paidNet))}</dd></div><div role="button" tabindex="0" data-statement="profit"><dt>售出盈亏${summary.receipts.count ? " · 截至目前" : ""}</dt><dd class="${profitClass(finance.profit)}">${fittedMoney(signedMoney(finance.profit / 100))}</dd></div></dl>
           <p class="annual-meta">新增 ${count} 件&nbsp; · &nbsp;当前 ${taskCount} 项待办</p>
         </div>
         ${recentImage ? `<div class="annual-thumb"><img src="${escapeHtml(recentImage)}" alt="最近收藏" /><span>最近收藏</span></div>` : ""}
@@ -1635,7 +1648,7 @@ function dashboardView() {
       <div class="stat-card"><p>当前待补款</p><strong>${paymentPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small class="stat-payment">${fittedMoney(`¥${formatMoney(due)}`)} 待支付${dueUnknown ? ` · ${dueUnknown} 笔金额待确认` : ""}</small></div>
       <div class="stat-card"><p>当前待到货</p><strong>${arrivalPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small>查看到货进度</small></div>
     </div>
-    ${MiniInvestmentUI.recentPrompt(reminders.join(""))}
+    ${MiniInvestmentUI.recentPrompt(reminders)}
     ${dashboardCashView(ledger, monthKey)}
     ${dashboardTrendView()}
     <div class="section-heading"><h2>最近收藏</h2><button class="text-action" type="button" data-go="collection">查看收藏库 ›</button></div>
@@ -2348,6 +2361,15 @@ function render() {
   state.route = currentRoute();
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const editId = params.get("edit") || "";
+  if (params.get("review") && !history.state?.reviewOpened) {
+    if (state.route === "collection" && params.get("review") === "receipts") {
+      Object.assign(state, { collectionStatus: "已卖出", collectionReceiptOnly: true, collectionSearch: "", collectionSearchDraft: "", collectionCategory: "全部分类", collectionView: "list" });
+    }
+    if (state.route === "collection-ledger" && params.get("review") === "history") {
+      Object.assign(state.ledger, { filter: "history", year: "all", period: "year", source: "", search: "" });
+    }
+    history.replaceState({ ...history.state, reviewOpened: true }, "", location.href);
+  }
   const activity = params.get("activity");
   const showActivity = ["life", "collection", "buyer-orders"].includes(state.route) && /^\d{4}-(0[1-9]|1[0-2])$/.test(activity);
   if (state.route === "add") state.editingId = editId;
@@ -2358,7 +2380,7 @@ function render() {
   const formMode = state.route === "add" || state.route === "life-add";
   const wallMode = state.route === "collection-wall";
   if (!wallMode && (wallJob || state.wallPages.length)) releaseWallImage();
-  const secondaryMode = buyerDetailRoutes.has(state.route) || ["preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts", "collection-ledger"].includes(state.route);
+  const secondaryMode = buyerDetailRoutes.has(state.route) || ["tasks", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts", "collection-ledger"].includes(state.route);
   shell.classList.toggle("form-mode", formMode);
   shell.classList.toggle("wall-mode", wallMode);
   shell.classList.toggle("secondary-mode", secondaryMode);
@@ -2373,7 +2395,7 @@ function render() {
   floatingAdd.hidden = !["life", "dashboard", "collection"].includes(state.route);
   const activeTab = activeNavigationRoute();
   tabbar.querySelectorAll("button").forEach((button) => { button.classList.toggle("active", button.dataset.route === activeTab); if (button.dataset.route === activeTab) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
-  const views = { life: lifeView, dashboard: dashboardView, collection: collectionView, investment: MiniInvestmentUI.boardView, savings: savingsView, profile: profileView, "collection-wall": collectionWallView, "collection-ledger": collectionLedgerView, add: addView, "life-add": lifeAddView, "preorder-notes": () => MiniInvestmentUI.notesView("preorder"), "sale-notes": () => MiniInvestmentUI.notesView("sale"), "investment-calendar": MiniInvestmentUI.recordsView, "monthly-investment": MiniInvestmentUI.recordsView, "investment-records": MiniInvestmentUI.recordsView, "record-detail": MiniInvestmentUI.detailView, "test-data-guide": MiniInvestmentUI.guideView, "operation-logs": MiniOperationUI.listView, "operation-detail": MiniOperationUI.detailView, "import-result": MiniImportUI.resultView, "import-conflicts": MiniImportUI.conflictsView };
+  const views = { tasks: tasksView, life: lifeView, dashboard: dashboardView, collection: collectionView, investment: MiniInvestmentUI.boardView, savings: savingsView, profile: profileView, "collection-wall": collectionWallView, "collection-ledger": collectionLedgerView, add: addView, "life-add": lifeAddView, "preorder-notes": () => MiniInvestmentUI.notesView("preorder"), "sale-notes": () => MiniInvestmentUI.notesView("sale"), "investment-calendar": MiniInvestmentUI.recordsView, "monthly-investment": MiniInvestmentUI.recordsView, "investment-records": MiniInvestmentUI.recordsView, "record-detail": MiniInvestmentUI.detailView, "test-data-guide": MiniInvestmentUI.guideView, "operation-logs": MiniOperationUI.listView, "operation-detail": MiniOperationUI.detailView, "import-result": MiniImportUI.resultView, "import-conflicts": MiniImportUI.conflictsView };
   Object.assign(views, { "buyer-orders": buyerOrdersView, "buyer-order-detail": buyerOrderDetailView });
   window.WanwuAntDatePicker?.unmountAll(content);
   if (state.route === "workspace-home") {
@@ -2434,7 +2456,12 @@ function bindRecordCards() {
 
 function bindCommonButtons() {
   content.querySelectorAll("[data-go]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.go)));
-  content.querySelector(".notice-btn")?.addEventListener("click", () => MiniInvestmentUI.openNotes("preorder"));
+  content.querySelector(".notice-btn")?.addEventListener("click", () => {
+    const { total, preorders } = WanwuWorkspaceHome.taskSummary(state);
+    if (total === preorders) MiniInvestmentUI.openNotes("preorder");
+    else navigate("tasks");
+  });
+  content.querySelector("[data-receipts]")?.addEventListener("click", () => navigate("collection", { review: "receipts" }));
   content.querySelector("#yearSelect")?.addEventListener("change", (event) => { state.selectedYear = selectedYearValue(event.target.value); renderDashboardInPlace("#yearSelect"); });
   content.querySelectorAll("[data-trend-month]").forEach((button) => button.addEventListener("click", () => {
     state.dashboardTrendMonth = Number(button.dataset.trendMonth);
@@ -4475,7 +4502,7 @@ function bindViewEvents() {
       : state.route === "dashboard" ? [state.selectedYear, state.dashboardPeriod, businessMonth()]
       : state.route === "life" ? [state.lifeYear, state.lifePeriod, state.lifeMonth] : ["all","year",businessMonth()];
     const [year, range, month] = period;
-    state.ledger = { year, period: range, month, source: "", filter: button.dataset.monthLedger || button.dataset.statement, search: "", limit: 40 };
+    state.ledger = { year: button.dataset.statement === "history" && state.route !== "life" ? "all" : year, period: button.dataset.statement === "history" && state.route !== "life" ? "year" : range, month, source: "", filter: button.dataset.monthLedger || button.dataset.statement, search: "", limit: 40 };
     navigate("collection-ledger");
   }));
   content.querySelector("[data-month-expenses]")?.addEventListener("click", () => {
