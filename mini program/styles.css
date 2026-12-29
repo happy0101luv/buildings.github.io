@@ -46,6 +46,10 @@ img { display: block; max-width: 100%; }
   border: 1px solid rgba(20, 18, 16, .28);
 }
 
+@media (display-mode: standalone) and (max-width: 599px) {
+  .phone-shell { min-height: 0; max-height: none; border: 0; }
+}
+
 .mini-header {
   position: absolute;
   inset: 0 0 auto;

@@ -26,7 +26,7 @@ const unifiedRelease = Boolean(workspace?.release);
 let workspaceVaultFocused = false;
 let refreshWorkspaceHome;
 const TITLES = {
-  "workspace-home": "收藏工作台",
+  "workspace-home": "收放有度",
   life: "生活记账",
   dashboard: "总览",
   collection: "收藏库",
@@ -1596,7 +1596,7 @@ function profileView() {
   return `<section class="page">
     <div class="profile-head"><div class="avatar">${state.profileAvatar ? `<img src="${escapeHtml(state.profileAvatar)}" alt="当前头像" />` : `<span id="profileInitial">${escapeHtml(username.slice(0, 1))}</span>`}</div><div class="profile-name"><h2><span id="profileUsername">${escapeHtml(username)}</span> <span class="login-badge">已登录</span></h2><p>收藏与储蓄数据已保存在当前设备</p></div><button class="avatar-action" id="changeAvatar" type="button">更换头像 ›</button><input id="profileAvatarFile" type="file" accept="image/jpeg,image/png,image/webp" hidden /></div>
     <div class="account-card app-version-card" id="appVersionCard">
-      <div><h3>${unifiedRelease ? "收藏工作台" : "当前版本"} ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
+      <div><h3>${unifiedRelease ? "收放有度" : "当前版本"} ${appVersion ? `v${escapeHtml(appVersion)}` : "暂未识别"}</h3><p id="appVersionStatus" role="status"></p></div>
       <button class="app-version-button" id="refreshAppVersion" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>检查更新</span></button>
     </div>
     <section class="app-update-progress" id="appUpdateProgress" aria-labelledby="appUpdateTitle" hidden>
@@ -1891,7 +1891,7 @@ function refreshWorkspaceLayout() {
   if (inWorkspace || onHome || onMy) document.documentElement.dataset.workspaceView = mode;
   else delete document.documentElement.dataset.workspaceView;
   document.documentElement.dataset.workspaceSection = onHome ? "home" : onMy ? "my" : "wanwu";
-  const title = onHome ? "收藏工作台" : onMy ? "我的 · 收藏工作台" : "玩物不丧志";
+  const title = onHome ? "收放有度" : onMy ? "我的 · 收放有度" : "玩物不丧志";
   document.title = `${title} · ${mode === "mini" ? "小程序版" : "网页版"}`;
   refreshWorkspaceHome?.();
   const buyerBackup = document.getElementById("workspaceBuyerData");

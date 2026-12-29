@@ -148,7 +148,7 @@
       notice.append(label, action);
       document.body.append(notice);
     }
-    notice.querySelector("span").textContent = `收藏工作台 v${next} 已就绪`;
+    notice.querySelector("span").textContent = `收放有度 v${next} 已就绪`;
   }
 
   window.WanwuWorkspace = { view, setView, url, watch, local, release, installedRelease, compareVersions, verifyRelease, switchToRelease };

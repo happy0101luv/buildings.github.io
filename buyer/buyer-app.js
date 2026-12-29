@@ -31,7 +31,7 @@ if (!sharedBuyer && !legacyBuyer) {
   await new Promise(() => {});
 }
 const inWorkspace = sharedBuyer || backupHandoff;
-if (sharedBuyer) await import(new URL('../assets/workspace-navigation.js?v=4', location.href).href);
+if (sharedBuyer) await import(new URL('../assets/workspace-navigation.js?v=5', location.href).href);
 const workspace = window.WanwuWorkspace;
 if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:\?|$)/.test(location.hash))) {
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
