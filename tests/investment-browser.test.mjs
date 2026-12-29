@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { openSection } from "./workspace-test-navigation.mjs";
 import { after, before, test } from "node:test";
 import { createServer } from "node:http";
 import { readFile, mkdir } from "node:fs/promises";
@@ -65,10 +66,9 @@ async function stored(page) { await page.waitForFunction(() => !operationSaving)
 
 test("preorder channels and one-time settlement move actual cash and clear the original balance", async t => {
   const page = await pageFor(t, null, 390, false);
-  const tab = name => page.locator(`#tabbar [data-route="${name}"]`);
   const dialog = page.locator("dialog.inv-modal");
   async function create(name, channel, method) {
-    await tab("collection").click();
+    await openSection(page, "collection");
     await page.locator("#floatingAdd").click();
     const form = page.locator("#collectionForm");
     await form.locator('[name="name"]').fill(name);
@@ -94,7 +94,7 @@ test("preorder channels and one-time settlement move actual cash and clear the o
     await expect(form).toHaveCount(0);
   }
   async function settle(name, paid, due, difference) {
-    await tab("investment").click();
+    await openSection(page, "investment");
     const card = page.locator(".inv-note").filter({ hasText: name });
     await expect(card).toContainText("模型旗舰店");
     await card.getByRole("button", { name: "登记补款" }).click();
@@ -107,7 +107,7 @@ test("preorder channels and one-time settlement move actual cash and clear the o
     await expect(card.getByRole("button", { name: "登记补款" })).toHaveCount(0);
   }
   async function dashboard(paid, due) {
-    await tab("dashboard").click();
+    await openSection(page, "dashboard");
     await page.locator('[data-dashboard-period="month"]').click();
     await expect(page.locator(".annual-amount strong")).toHaveText(paid);
     await expect(page.locator(".stat-card").filter({ hasText: "当前待补款" })).toContainText(`¥${due} 待支付`);
@@ -137,7 +137,7 @@ test("preorder channels and one-time settlement move actual cash and clear the o
   assert.deepEqual(restored.map(record => globalThis.MiniInvestment.dueCents(record)), [0, 0, 0]);
 });
 async function downloadBackup(page) {
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   const downloaded = page.waitForEvent('download');
   await page.locator('#exportBackup').click();
   return readFile(await (await downloaded).path());
@@ -145,10 +145,10 @@ async function downloadBackup(page) {
 async function importArchiveFile(page, buffer) {
   await beginImport(page, buffer);
   await expect(page.locator('#importPage h2')).toHaveText('导入完成');
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
 }
 async function beginImport(page, archive, confirmation = "accept") {
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   page.once("dialog", dialog => confirmation === "accept" ? dialog.accept() : dialog.dismiss());
   const buffer = Buffer.isBuffer(archive) ? archive : Buffer.from(JSON.stringify(archive));
   await page.locator("#backupImportFile").setInputFiles({ name: "backup.json", mimeType: "application/json", buffer });
@@ -191,7 +191,7 @@ test("collection ledger records dated installments and restores them without clo
   await dialog.getByRole("button", { name: "确认保存", exact: true }).click();
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".inv-detail-title")).toContainText("已收货 · 待到账");
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await expect(page.locator(".inv-recent .inv-panel-head p")).toContainText("1 待到账");
   await page.evaluate(() => navigate("record-detail", { id: "split-receipt" }));
   await timeline.getByRole("button", { name: "登记下一笔到账" }).click();
@@ -430,14 +430,14 @@ test("collection ledger keeps undated receipts visible and archives an unsplit o
 });
 
 async function openCollectionLedger(page) {
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.getByRole("button", { name: "收藏账单", exact: true }).click();
   await expect(page.locator("#pageTitle")).toHaveText("收藏账单");
 }
 
 test("the dashboard bell opens preorder tasks and shows its dot only with pending work", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   const bell = page.getByRole("button", { name: "通知", exact: true });
   await expect(bell.locator(".notice-dot")).toHaveCount(0);
   await bell.click();
@@ -468,7 +468,7 @@ test("monthly life, collection and dashboard totals show the actual year selecte
     { id: "dec-last-year", name: "去年十二月", category: "收藏", amount: 40, date: "2025-12-01" },
     { id: "dec-this-year", name: "今年十二月", category: "收藏", amount: 60, date: "2026-12-01" },
   ] });
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   for (const screen of [
     { year: "#lifeYearSelect", month: "#lifeMonthSelect", toggle: '[data-life-period="month"]', total: ".life-investment .big-money" },
     { year: "#ledgerYearSelect", month: "#ledgerMonthSelect", toggle: '[data-ledger-period="month"]', total: ".ledger-statement-head strong" },
@@ -486,7 +486,7 @@ test("monthly life, collection and dashboard totals show the actual year selecte
     await year.selectOption("2025");
     await expect(total).toHaveText("¥40");
   }
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   const dashboardYear = page.locator("#yearSelect");
   const investment = page.locator(".annual-amount strong");
   await dashboardYear.selectOption("all");
@@ -503,7 +503,7 @@ test("the investment calendar shows provisional legacy amounts and moves them to
   const page = await pageFor(t, null, 390, false);
   await importArchiveFile(page, { version: 3, records: [{ id: "legacy-calendar-provisional", name: "旧付款藏品",
     category: "其他", status: "已入库", price: 100, paid: 100, date: "2026-12-01" }] });
-  await page.locator('#tabbar [data-route="investment"]').click();
+  await openSection(page, "investment");
   const board = page.locator('[data-calendar="board"]');
   await expect(board.locator(".inv-month-summary > div").first()).toHaveText("本月实付¥0");
   await expect(board).toContainText("按购买日期暂记 ¥100，实际付款日期待核对");
@@ -556,13 +556,13 @@ test("a note conflict keeps a separate incoming receipt and a savings ID collisi
 
 test("life restores the draft after navigation and shows a prior-month expense after saving", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator('[data-life-period="month"]').click();
   await page.locator("#floatingAdd").click();
   const form = page.locator("#lifeExpenseForm");
   await form.locator('[name="name"]').fill("补记上月");
   await form.locator('[name="amount"]').fill("10000000000");
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.goBack();
   await expect(form.locator('[name="name"]')).toHaveValue("补记上月");
   await expect(form.locator('[name="amount"]')).toHaveValue("10000000000");
@@ -585,7 +585,7 @@ test("investment calendar keeps month-precision historic payments and removes ar
   });
   await expect(page.locator('.inv-calendar [data-inv-detail="month-only-calendar"]')).toContainText("¥350");
   assert.equal(await page.evaluate(() => MiniInvestment.monthSummary(state.records, "2026-12").dueCents), 0);
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await expect(page.locator(".portrait-stats strong").first()).toHaveText("1");
 });
 
@@ -605,7 +605,7 @@ test("ordinary cached covers travel in a backup without creating a cover conflic
   await importArchiveFile(page, backup);
   const copy = await pageFor(t, null, 390, false);
   await importArchiveFile(copy, backup);
-  await copy.locator('#tabbar [data-route="collection"]').click();
+  await openSection(copy, "collection");
   await expect(copy.locator('[data-record-id="packed-ordinary-cover"] img')).toHaveAttribute("src", testImage);
 });
 
@@ -614,13 +614,12 @@ test("collection ledger defaults a V3 sale, lets it be verified, and round-trips
   const other = { ...sold, id: "legacy-buy-example", name: "普通收藏", status: "已入库", price: 9480, paid: 9480, soldPrice: null };
   const original = { version: 3, records: [sold, other], lifeRecords: [{ id: "manual-only", name: "餐费", category: "食", amount: 20, date: "2026-11-01" }] };
   const page = await pageFor(t, { [key]: JSON.stringify(original.records), [lifeKey]: JSON.stringify(original.lifeRecords) }, 390, false);
-  const life = page => page.locator('#tabbar [data-route="life"]');
-  await life(page).click();
+  await openSection(page, "life");
   await page.locator('[data-life-category="收藏"]').click();
   await expect(page.locator(".life-investment .big-money")).toHaveText("¥10,006");
   await expect(page.getByText("查看金额明细", { exact: true })).toHaveCount(0);
   await expect(page.getByText("历史到账已默认补录", { exact: true })).toHaveCount(0);
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await expect(page.getByRole("button", { name: /收藏账单/ })).toHaveCount(0);
   await openCollectionLedger(page);
   const net = page => page.locator(".ledger-statement-head strong");
@@ -658,7 +657,7 @@ test("collection ledger defaults a V3 sale, lets it be verified, and round-trips
   await page.locator("#headerBack").click();
   await expect(page.locator("#pageTitle")).toHaveText("收藏账单");
   await expect(page.locator('[data-ledger-filter="profit"]')).toHaveAttribute("aria-pressed", "true");
-  await expect(page.locator('#tabbar [data-route="profile"]')).toHaveAttribute("aria-current", "page");
+  await expect(page.locator('#tabbar [data-route="collection"]')).toHaveAttribute("aria-current", "page");
   const backup = await downloadBackup(page);
   const parsed = JSON.parse(backup);
   assert.equal(parsed.version, 6);
@@ -680,7 +679,7 @@ test("collection ledger defaults a V3 sale, lets it be verified, and round-trips
   await beginImport(copy, original);
   await expect(copy.locator("#importPage h2")).toHaveText("导入完成");
   await expect(report).toHaveCount(0);
-  await life(copy).click();
+  await openSection(copy, "life");
   await copy.locator('[data-life-category="收藏"]').click();
   await expect(copy.locator(".life-investment .big-money")).toHaveText("¥10,006");
   await expect(copy.locator("#lifeExpenseResults .expense-card").filter({ hasText: "售出到账" })).toHaveCount(1);
@@ -1167,7 +1166,7 @@ test("confirming a real refund after withdrawing its last receipt allocates it t
   await importArchiveFile(copy, await downloadBackup(page));
   await importArchiveFile(copy, archive(refunded, "old-receipt-backup"));
   await importArchiveFile(copy, archive(cleared, "older-withdrawal"));
-  await copy.locator('#tabbar [data-route="life"]').click();
+  await openSection(copy, "life");
   await expect(copy.locator(".life-investment .investment-split strong").last()).toHaveText("-¥200");
   await copy.locator("#lifeYearSelect").selectOption("all");
   await expect(copy.locator(".life-investment .investment-split strong").last()).toHaveText("-¥200");
@@ -1438,7 +1437,7 @@ test("a cross-year voucher shows the payment's posting date and waits for confir
       series: "测试厂牌", status: "已入库", price: 100, paid: 100, date: "2025-12-12" });
     await persistBusiness({ ...businessSnapshot(), records: [record] }, "合成上年付款", { mode: "fixture" });
   });
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator("#floatingAdd").click();
   const form = page.locator("#lifeExpenseForm");
   await form.locator('[data-life-pick="收藏"]').click();
@@ -1788,8 +1787,7 @@ test("a missing payment link keeps the expense under review until an explicit re
     await persistBusiness({ ...businessSnapshot(), records: [record], lifeRecords: [orphan] }, "合成测试", { mode: "fixture" });
     return collectionLedger.paymentRows(record)[0].id;
   });
-  const life = page.locator('#tabbar [data-route="life"]');
-  await life.click();
+  await openSection(page, "life");
   await page.locator('[data-life-category="收藏"]').click();
   await expect(page.locator(".life-investment .big-money")).toHaveText("¥100");
   const pending = page.getByRole("button", { name: "查看 旧编号支出" });
@@ -1838,7 +1836,7 @@ test("collection timeline opens linked vouchers and can explicitly unlink them",
 test("an expense draft cannot recreate a deleted original without explicitly saving a copy", async t => {
   const expense = { id: "deleted-draft", name: "已删除的草稿来源", category: "行", amount: 42, date: "2026-11-30" };
   const a = await pageFor(t, { [lifeKey]: JSON.stringify([expense]) }, 390, false);
-  await a.locator('#tabbar [data-route="life"]').click();
+  await openSection(a, "life");
   await a.getByRole("button", { name: "查看 已删除的草稿来源" }).click();
   await a.locator('#lifeExpenseForm [name="note"]').fill("保留尚未写入的备注");
   const b = await a.context().newPage();
@@ -1871,7 +1869,7 @@ test("a resumed local expense draft requires a choice for edited fields and keep
   for (const choice of ["current", "draft"]) {
     const record = { id: "editable-draft", name: "跨标签页更正", category: "食", amount: 50, date: baseDate };
     const a = await pageFor(t, { [lifeKey]: JSON.stringify([record]) }, 390, false);
-    await a.locator('#tabbar [data-route="life"]').click();
+    await openSection(a, "life");
     await a.getByRole("button", { name: "查看 跨标签页更正" }).click();
     const form = a.locator("#lifeExpenseForm");
     await form.locator('[name="amount"]').fill("60");
@@ -2015,14 +2013,14 @@ test("date-only operation filters find older batch children and open their paren
 
 test("savings history and operation history display the same Beijing midnight abroad", async t => {
   const page = await pageFor(t, null, 390, false, { timezoneId: "America/Los_Angeles", instant: "2026-12-16T16:30:00Z" });
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await page.locator("#adjustSavingsBalance").click();
   await page.locator('#savingsBalanceForm [name="balance"]').fill("1500");
   await page.locator('#savingsBalanceForm button[value="default"]').click();
   await expect(page.locator(".savings-transaction-item time")).toHaveText("2026/12/17 00:30");
   await page.getByRole("tab", { name: "操作日志" }).click();
   await expect(page.locator(".savings-log-item time")).toHaveText("2026/12/17 00:30");
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.locator("#openOperationLogs").click();
   await page.locator(".op-row").click();
   await expect(page.locator("#operationDetail")).toContainText("2026/12/17 00:30:00");
@@ -2053,11 +2051,11 @@ test("collection, life and the collection ledger show the same accumulated net i
     const received = collectionLedger.setReceipt(sold, collectionLedger.salePaymentState(sold).sale.id, { amount: 150, date: "2026-12-02" });
     await persistBusiness({ ...businessSnapshot(), records: [received] }, "合成测试", { mode: "fixture" });
   });
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator("#lifeYearSelect").selectOption("all");
   await page.locator('[data-life-category="收藏"]').click();
   await expect(page.locator(".life-investment .big-money")).toHaveText("¥50");
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await expect(page.locator(".investment-card .big-money")).toHaveText("¥50");
   await expect(page.locator(".collection-investment-split")).toContainText("实付净额¥100");
   await openCollectionLedger(page);
@@ -2189,7 +2187,7 @@ test("archived collections require restoration for a new sale and keep existing 
   await page.goBack();
   await page.getByRole("button", { name: "恢复到收藏列表" }).click();
   await expect(page.getByRole("button", { name: "管理待卖", exact: true })).toBeVisible();
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.locator('[data-record-id="archived-waiting-cash"]').click();
   await page.getByRole("button", { name: "编辑资料", exact: true }).click();
   await expect(page.locator("#deleteRecord")).toHaveText("归档这条收藏");
@@ -2240,7 +2238,7 @@ test("archived merchant orders stay in preorder tasks until payment and arrival 
   }
   const copy = await pageFor(t, null, 390, false);
   await importArchiveFile(copy, await downloadBackup(page));
-  await copy.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(copy, "dashboard");
   await expect(copy.locator(".inv-recent header p")).toHaveText("1 待补款 · 1 待到货");
   await expect(copy.locator(".stat-card").filter({ hasText: "当前待补款" })).toContainText("¥500 待支付");
   await copy.locator(".inv-recent").getByRole("button", { name: /查看全部/ }).click();
@@ -2272,7 +2270,7 @@ test("merchant arrival and buyer confirmation appear as separate tasks for one a
     const record = I.beginPreorderSale(purchase, { id: "buyer", date: "2026-12-01", platform: "闲鱼", expectedAmount: 700 });
     await persistBusiness({ ...businessSnapshot(), records: [record] }, "合成商家和买家待办", { mode: "fixture" });
   });
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await expect(page.locator(".inv-recent header p")).toHaveText("0 待补款 · 1 待到货 · 1 待买家确认");
   await page.locator(".inv-recent").getByRole("button", { name: /查看全部/ }).click();
   const filter = async status => {
@@ -2307,9 +2305,9 @@ test("archiving a reservation preserves its refund task until the last refund is
   page.once("dialog", dialog => dialog.accept());
   await page.locator("#deleteRecord").click();
   await expect(page.locator("#toast")).toContainText("已归档");
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await expect(page.locator(".annual-meta")).toContainText("当前 1 项待办");
-  await page.locator('#tabbar [data-route="investment"]').click();
+  await openSection(page, "investment");
   const board = page.locator(".inv-panel").filter({ has: page.getByRole("heading", { name: "预定待办", exact: true }) });
   await expect(board).toContainText("1 待退款");
   await expect(board).toContainText("已归档");
@@ -2327,7 +2325,7 @@ test("archiving a reservation preserves its refund task until the last refund is
     await expect(dialog).toHaveCount(0);
   }
   await expect(card).toHaveCount(0);
-  await page.locator('#tabbar [data-route="investment"]').click();
+  await openSection(page, "investment");
   await expect(board).toContainText("预定待办已全部处理");
   assert.deepEqual(await page.evaluate(() => {
     const record = state.records[0], totals = collectionLedger.totals(allLifeExpenses());
@@ -2436,7 +2434,7 @@ test("collection ledger round-trips the supplied V3 sample in an isolated browse
       history: history.length, historicalProfit: history.reduce((sum, row) => sum + row.profitCents, 0), life: state.lifeRecords.length };
   }, year);
   assert.deepEqual(await totals(page), expected);
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator('#lifeYearSelect').selectOption(year);
   await page.locator('[data-life-category="收藏"]').click();
   await expect(page.locator(".life-investment .big-money")).toHaveText(asMoney(expected.paidInYear - expected.historicalProfit));
@@ -2549,7 +2547,7 @@ test("refund corrections keep the payment ID, move the cash to its actual month 
     date: "2026-11-25", refundDate: "2026-11-30", refundStatus: "received", id: "edit-refund", amount: 80,
   }, baseDate);
   const page = await pageFor(t, { [key]: JSON.stringify([source]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 更正错记退款", exact: true }).click();
   await page.getByRole("button", { name: /更正退款.*80/ }).click();
   const dialog = page.locator("dialog.inv-modal");
@@ -2583,7 +2581,7 @@ test("dashboard task count includes pending buyers and refunds alongside merchan
     date: "2026-12-02", refundStatus: "received", amount: 30, id: "partial", awaitingMoreRefund: true,
   }, baseDate);
   const page = await pageFor(t, { [key]: JSON.stringify([sale, refund]) }, 390, false);
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await expect(page.locator(".annual-meta")).toContainText("当前 3 项待办");
   await expect(page.locator(".inv-recent .inv-panel-head p")).toHaveText("1 待补款 · 0 待到货 · 1 待买家确认 · 1 待退款");
 });
@@ -2594,7 +2592,7 @@ test("historic income remains available while an unsettled receipt is excluded f
       confirmedDate: "2026-12-02", expectedAmount: 1200, actualAmount: 1200 }],
   });
   const page = await pageFor(t, { [key]: JSON.stringify([historical]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.locator('[data-status="已卖出"]').click();
   await expect(page.locator(".collection-investment-split")).toContainText("售出净回款¥1,200");
   await expect(page.locator(".sale-headline")).toHaveText("¥0");
@@ -2616,7 +2614,7 @@ test("money cards keep six-digit amounts and cents on one line at phone widths",
   ].map(record => auditInvestment.prepareRecord(record, null, baseDate));
   records.push(auditInvestment.beginPreorderSale(preorder, { id: "wide-buyer", date: baseDate, platform: "闲鱼", expectedAmount: limit }, baseDate));
   const page = await pageFor(t, { [key]: JSON.stringify(records), [savingsKey]: JSON.stringify({ currentBalance: limit }) }, 320, false);
-  const tab = route => page.locator(`#tabbar [data-route="${route}"]`).click();
+  const tab = route => openSection(page, route);
   const fits = async (selector, values) => {
     const amounts = page.locator(selector);
     await expect(amounts).toHaveText(values);
@@ -2673,18 +2671,18 @@ test("collection separates unsettled sales from receipts and gives high-value bu
     const dated = collectionLedger.setReceipt(finished, collectionLedger.salePaymentState(finished).sale.id, { amount: 900.90, date: day });
     await persistBusiness({ ...businessSnapshot(), records: [deal, partial, dated] }, "显示核对数据", { mode: "fixture" });
   });
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.locator('[data-status="已卖出"]').click();
   await expect(page.locator(".investment-card")).toContainText("2 件已入账 · 1 笔待买家确认 · 1 笔待到账");
   await expect(page.locator(".sold-investment-split .fitted-money")).toHaveText(["¥130", "¥1,700.90", "¥999,399.99"]);
   await expect(page.getByRole("button", { name: "编辑 未到账收藏" })).toContainText("已卖出 · 待到账");
-  await page.locator('#tabbar [data-route="investment"]').click();
+  await openSection(page, "investment");
   const note = page.locator('.inv-note[data-inv-detail="pending"]');
   const currency = note.locator(".inv-receipt-value .fitted-money");
   await expect(currency).toHaveText(["¥800", "¥999,199.99"]);
   await expect(note.getByRole("button", { name: "确认买家收货" })).toBeVisible();
   assert.equal(await currency.evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().right <= node.parentElement.getBoundingClientRect().right + 1)), true);
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await expect(page.locator(".life-investment .investment-split strong.profit")).toHaveText("+¥1,570.90");
 });
 
@@ -2697,7 +2695,7 @@ test("follow-up audit: an earlier payment updates the order-level settlement dif
   const page = await pageFor(t, { [key]: JSON.stringify([settled]) }, 390, false);
   await beginImport(page, auditArchive(earlier));
   await expect(page.locator("#importPage h2")).toHaveText("导入完成");
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 整单结算差额", exact: true }).click();
   await expect(page.locator(".inv-facts dt").getByText("整单结算差额", { exact: true }).locator("..")).toHaveText("整单结算差额-¥10");
   await expect(page.locator(".inv-payment-block").filter({ hasText: "已结清" })).toContainText("登记时结算差额 -¥50");
@@ -2718,15 +2716,14 @@ test("follow-up audit: confirmed buyer income leaves merchant arrival and cancel
     }, baseDate);
   });
   const page = await pageFor(t, { [key]: JSON.stringify(rows) }, 390, false);
-  const tab = name => page.locator(`#tabbar [data-route="${name}"]`);
-  await tab("investment").click();
+  await openSection(page, "investment");
   await expect(page.locator(".inv-note").filter({ hasText: "商家待到货" })).toHaveCount(2);
-  await tab("collection").click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 补记商家到货", exact: true }).click();
   await page.getByRole("button", { name: "确认商家到货", exact: true }).click();
   await page.locator("dialog.inv-modal").getByRole("button", { name: "确认保存" }).click();
   await expect(page.locator("dialog.inv-modal")).toHaveCount(0);
-  await tab("collection").click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 补记商家取消", exact: true }).click();
   await page.getByRole("button", { name: "取消预定", exact: true }).click();
   await page.locator("dialog.inv-modal").getByRole("button", { name: "确认取消预定" }).click();
@@ -2734,7 +2731,7 @@ test("follow-up audit: confirmed buyer income leaves merchant arrival and cancel
   const records = await stored(page);
   assert.deepEqual(records.map(row => [row.status, row.soldPrice, row.arrivalCompletedDate || "", row.preorderCancellation?.refundStatus || ""]),
     [["已卖出", 1200, baseDate, ""], ["已卖出", 1200, "", "pending"]]);
-  await tab("investment").click();
+  await openSection(page, "investment");
   await expect(page.locator(".inv-note").filter({ hasText: "商家待到货" })).toHaveCount(0);
   await expect(page.locator(".inv-note").filter({ hasText: "待商家退款" })).toHaveCount(1);
 });
@@ -2746,7 +2743,7 @@ test("follow-up audit: a migrated partial refund can receive later installments 
   }, baseDate);
   assert.equal(old.preorderCancellation.awaitingMoreRefund, undefined);
   const page = await pageFor(t, { [key]: JSON.stringify([old]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 分次退款", exact: true }).click();
   const dialog = page.locator("dialog.inv-modal");
   const addRefund = page.getByRole("button", { name: "继续登记退款", exact: true });
@@ -2878,7 +2875,7 @@ test("audit: editing a purchase date rejects an impossible cancellation chronolo
   const base = auditPreorder("取消日期校验", 100, 0);
   const row = auditInvestment.cancelPreorder(base, { date: "2026-12-02", refundStatus: "none" }, baseDate);
   const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 取消日期校验", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料", exact: true }).click();
   await page.locator('#collectionForm [name="date"]').evaluate((input, value) => {
@@ -2899,7 +2896,7 @@ test("audit: correcting confirmed income updates the sale and logs a difference"
     saleId: "buyer", date: "2026-12-02", amount: 130,
   }, baseDate);
   const page = await pageFor(t, { [key]: JSON.stringify([confirmed]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 更正买家入账", exact: true }).click();
   await page.getByRole("button", { name: "更正实际入账", exact: true }).click();
   const dialog = page.locator("dialog.inv-modal");
@@ -2933,7 +2930,7 @@ test("audit: a reviewed refund keeps its positive operation log and plots as neg
   await saveImportConflict(page);
   const archive = JSON.parse((await downloadBackup(page)).toString());
   assert.deepEqual(archive.operationLogs.filter(event => event.id === operationLogs[0].id).map(event => event.amountCents), [8000]);
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await expect(page.locator(".trend-total").first()).toHaveText("净支出-¥80");
   const december = page.locator('[data-trend-month="12"] .bar-fill.negative');
   await expect(december).toBeVisible();
@@ -2969,7 +2966,7 @@ test("reapplying the same file after restoring a backup replenishes the existing
   await beginImport(page, archive);
   await expect(page.locator("#importPage h2")).toHaveText("无冲突记录已导入");
   const oldResult = page.url();
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   page.once("dialog", dialog => dialog.accept());
   await page.locator("#restorePrevious").click();
   await expect(page.locator("#toast")).toContainText("已恢复上版");
@@ -3007,7 +3004,7 @@ test("opening the same partial backup in another tab syncs saved records without
     await beginImport(other, archive);
     await expect(other).toHaveURL(page.url());
     await expect(other.locator("#importPage h2")).toHaveText("无冲突记录已导入");
-    await other.locator('#tabbar [data-route="collection"]').click();
+    await openSection(other, "collection");
     await expect(other.getByRole("button", { name: "编辑 另一个标签页导入的藏品" })).toBeVisible();
     assert.equal(await other.evaluate(() => operationStore.revision), await page.evaluate(() => operationStore.revision));
   } finally { await other.close(); }
@@ -3090,7 +3087,7 @@ test("a legacy balance reserves an invalid month until review credits it exactly
 
 test("a salary-only estimate does not prevent importing the opening balance or a recorded monthly amount", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await page.locator("#savingsSalary").fill("1500");
   await page.locator("#saveSavingsMonth").click();
   await expect(page.locator("#saveSavingsMonth")).toHaveText("编辑本月记录");
@@ -3259,7 +3256,7 @@ test("older backups ask before restoring explicitly deleted collections", async 
   const record = { id: "deleted-toy", name: "主动删除的藏品", category: "其他", status: "已入库", date: baseDate, price: 0, paid: 0 };
   const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
   const archive = await downloadBackup(page);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 主动删除的藏品", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
   page.once("dialog", dialog => dialog.accept());
@@ -3289,7 +3286,7 @@ test("expense amount and note edits merge independently across devices and from 
   const a = await pageFor(t, seed, 390, false);
   const b = await pageFor(t, seed, 390, false, { instant: `${baseDate}T04:10:00Z` });
   for (const [page, field, value] of [[a, "amount", "150"], [b, "note", "设备 B 改过备注"]]) {
-    await page.locator('#tabbar [data-route="life"]').click();
+    await openSection(page, "life");
     await page.getByRole("button", { name: "查看 跨设备支出" }).click();
     await page.locator(`#lifeExpenseForm [name="${field}"]`).fill(value);
     await page.locator("#formSaveButton").click();
@@ -3550,7 +3547,7 @@ test("confirming an old already-posted month uses only the delta and logs no ext
     months: { "2026-12": { salary: 2000, actual: null, confirmed: false } },
     transactions: [{ id: "old-already-posted", type: "monthly_saving", month: "2026-12", amount: 200 }],
   }) }, 390, false);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await expect(page.locator("#savingsActual")).toHaveValue("200");
   await expect(page.locator("#savingsChangeHint")).toContainText("当前存款不会变化");
   await page.locator("#saveSavingsMonth").click();
@@ -3694,7 +3691,7 @@ test("reimporting an identical pending file reopens its batch and older complete
   await expect(page.locator("#import-section-life")).toContainText("已丢弃（1）");
 });
 async function openFilteredNote(page, kind, code) {
-  await page.locator('#tabbar [data-route="investment"]').click();
+  await openSection(page, "investment");
   await page.locator(`[data-inv-more="${kind}"]`).click();
   const form = page.locator(`[data-inv-filter="${kind}"]`);
   await form.locator('[name="search"]').fill(code);
@@ -3898,7 +3895,7 @@ test("a preorder total survives a later note and retains the original payment", 
   const a = await pageFor(t, seed, 390, false);
   const b = await pageFor(t, seed, 390, false, { instant: `${baseDate}T04:10:00Z` });
   for (const [page, field, value] of [[a, "price", "120"], [b, "note", "较晚编辑的备注"]]) {
-    await page.locator('#tabbar [data-route="collection"]').click();
+    await openSection(page, "collection");
     await page.getByRole("button", { name: "编辑 改总价的预定", exact: true }).click();
     await page.getByRole("button", { name: "编辑资料" }).click();
     await page.locator(`#collectionForm [name="${field}"]`).fill(value);
@@ -4019,7 +4016,7 @@ test("clearing business data invalidates an existing import batch before it can 
   await openImportConflict(page, local.name);
   const oldConflictUrl = page.url();
   const previousEpoch = await page.evaluate(() => operationStore.restoreEpoch);
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   page.once("dialog", dialog => dialog.accept());
   await page.locator("#clearBusinessData").click();
   await expect(page.locator("#toast")).toContainText("收藏与生活记账已清空");
@@ -4034,7 +4031,7 @@ test("clearing business data invalidates an existing import batch before it can 
 
 test("backup history refreshes across tabs and refuses to restore an outdated selection", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   const other = await page.context().newPage();
   try {
     await other.clock.setFixedTime(new Date(`${baseDate}T04:05:00Z`));
@@ -4064,7 +4061,7 @@ test("backup history refreshes across tabs and refuses to restore an outdated se
 
 test("restoring recent versions repeatedly preserves older snapshots and lets the user select one", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   for (const name of ["第一笔", "第二笔", "第三笔"]) {
     await page.locator("#floatingAdd").click();
     await page.locator('#lifeExpenseForm [name="name"]').fill(name);
@@ -4072,7 +4069,7 @@ test("restoring recent versions repeatedly preserves older snapshots and lets th
     await page.locator("#formSaveButton").click();
     await expect(page.locator("#pageTitle")).toHaveText("生活记账");
   }
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   const counts = () => page.evaluate(() => Promise.all(operationStore.backups.map(async entry => (await operationStore.getState(entry.id)).snapshot.lifeRecords.length)));
   assert.deepEqual(await counts(), [2, 1, 0]);
   for (const expected of [2, 3, 2, 3]) {
@@ -4096,7 +4093,7 @@ test("an unchanged collection save preserves its timestamp, revision, and anothe
   const original = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
   const other = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
   const edit = async page => {
-    await page.locator('#tabbar [data-route="collection"]').click();
+    await openSection(page, "collection");
     await page.getByRole("button", { name: "编辑 无修改藏品", exact: true }).click();
     await page.getByRole("button", { name: "编辑资料" }).click();
   };
@@ -4125,7 +4122,7 @@ test("savings backfilled from an older backup keep dated balances in time order"
   await beginImport(page, archive([opening, backfill]));
   await openConflictEditor(page, backfill.title);
   await saveImportConflict(page);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   const rows = page.locator(".savings-transaction-item");
   await expect(rows.locator("strong")).toHaveText([december.title, backfill.title, opening.title]);
   await expect(rows.locator("span")).toHaveText(["余额 ¥600.00", "余额 ¥400.00", "余额 ¥300.00"]);
@@ -4141,7 +4138,7 @@ test("undated legacy savings stay undated through import review and export", asy
       { id: "untimed-zero", type: "manual", title: "明确零余额", balance: 0 }],
   } };
   await importArchiveFile(page, backup);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await expect(page.locator(".savings-transaction-item time")).toHaveText("时间未知");
   await page.getByRole("tab", { name: "操作日志" }).click();
   await expect(page.locator(".savings-log-item time")).toHaveText(["时间未知", "时间未知"]);
@@ -4157,7 +4154,7 @@ test("undated legacy savings stay undated through import review and export", asy
   assert.deepEqual(exported.savings.logs.map(row => [row.createdAt, row.balance, row.balanceAfter]), [["", null, null], ["", 0, 0]]);
   const copy = await pageFor(t, null, 390, false);
   await importArchiveFile(copy, file);
-  await copy.locator('#tabbar [data-route="savings"]').click();
+  await openSection(copy, "savings");
   await expect(copy.locator(".savings-transaction-item time")).toHaveText(["时间未知", "时间未知"]);
   await expect(copy.locator(".savings-balance-amount")).toHaveText("¥350.00");
   await expect(copy.locator(".savings-transaction-item").filter({ hasText: "旧存款修正" })).toContainText("当时余额未知");
@@ -4172,7 +4169,7 @@ test("legacy unknown savings times display safely and record tabs preserve an ac
     logs: [{ id: "old-savings-log", type: "manual", title: "旧日志", balance: 300, createdAt: "未知" }],
   } };
   await importArchiveFile(page, Buffer.from(JSON.stringify(backup)));
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await expect(page.locator(".savings-transaction-item")).toContainText("时间未知");
   await page.locator("#savingsSalary").fill("4500");
   await page.locator("#savingsActual").fill("125");
@@ -4190,7 +4187,7 @@ test("legacy unknown savings times display safely and record tabs preserve an ac
 test("confirming a purchase price correction updates the original cash event, not the operation cash total", async t => {
   const record = { id: "stock-correction", name: "现货藏品", category: "其他", series: "测试厂牌", status: "已入库", date: baseDate, price: 100, paid: 100, paymentLedgerVersion: 1, payments: [{ id: "initial-stock-correction", type: "purchase", amount: 100, date: baseDate }] };
   const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 现货藏品", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
   await page.locator('#collectionForm [name="price"]').fill("110");
@@ -4224,7 +4221,7 @@ test("merging divergent price corrections and descriptive edits preserves both i
   const other = await pageFor(t, null, 390, false);
   await importArchiveFile(other, await downloadBackup(main));
   const edit = async page => {
-    await page.locator('#tabbar [data-route="collection"]').click();
+    await openSection(page, "collection");
     await page.getByRole("button", { name: "编辑 分别编辑", exact: true }).click();
     await page.getByRole("button", { name: "编辑资料" }).click();
   };
@@ -4268,7 +4265,7 @@ test("merging divergent price corrections and descriptive edits preserves both i
 
 test("savings validates amount limits before committing and ordinary balances round-trip", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await page.locator("#savingsSalary").fill("5000");
   await page.locator("#savingsActual").fill("100000000000000");
   await page.locator("#saveSavingsMonth").click();
@@ -4298,7 +4295,7 @@ test("first confirmation credits an old unconfirmed savings month and the log re
   const page = await pageFor(t, null, 390, false);
   const archive = { version: 4, records: [], savings: { months: { "2026-12": { salary: 5000, actual: 40, confirmed: false } }, transactions: [] } };
   await importArchiveFile(page, Buffer.from(JSON.stringify(archive)));
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await expect(page.locator("#savingsActual")).toHaveValue("40");
   await page.locator("#saveSavingsMonth").click();
   await expect(page.locator(".savings-balance-amount")).toHaveText("¥40.00");
@@ -4321,7 +4318,7 @@ test("invalid life expenses are held for review before changing totals", async t
 
 test("a failed savings edit can be saved again with the same amount and note", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await page.locator("#savingsSalary").fill("5000");
   await page.locator("#savingsActual").fill("100");
   await page.locator("#saveSavingsMonth").click();
@@ -4356,7 +4353,7 @@ test("imported case and width variants share one collection category and stay fi
   const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
   const backup = { version: 5, records: [{ ...row, id: "lower", name: "另一设备藏品", category: "ｇｕｎｄａｍ" }], collectionCategories: ["ｇｕｎｄａｍ"], operationLogs: [] };
   await importArchiveFile(page, Buffer.from(JSON.stringify(backup)));
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await expect(page.locator('button[data-category="ｇｕｎｄａｍ"]')).toHaveCount(0);
   await page.locator("#manageCategories").click();
   await page.getByRole("button", { name: "隐藏分类 高达模型" }).click();
@@ -4369,7 +4366,7 @@ test("imported case and width variants share one collection category and stay fi
 test("a zero-price purchase correction creates a dated original payment and an edit log", async t => {
   const row = { id: "free-correction", name: "零元误录", series: "样品", category: "其他", date: baseDate, status: "已入库", price: 0, paid: 0, paymentLedgerVersion: 1, payments: [] };
   const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 零元误录", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
   await page.locator('#collectionForm [name="price"]').fill("50");
@@ -4385,7 +4382,7 @@ test("a zero-price purchase correction creates a dated original payment and an e
 test("sale chronology enforces the actual listing date and existing sales can be corrected", async t => {
   const row = { id: "sale-date", name: "上架日期验证", series: "样品", category: "其他", date: "2026-12-01", status: "已入库", price: 100, sale: { status: "listed", listedDate: baseDate } };
   const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 上架日期验证", exact: true }).click();
   await page.getByRole("button", { name: "管理待卖" }).click();
   const dialog = page.locator("dialog.inv-modal");
@@ -4424,7 +4421,7 @@ test("profile opens the existing wishlist and contribution panels in the browser
 
 test("new collections can be backfilled as sold with a known sale date and unknown purchase date", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.locator("#floatingAdd").click();
   const form = page.locator("#collectionForm");
   await form.locator('[name="name"]').fill("补录卖出的藏品");
@@ -4452,7 +4449,7 @@ test("new collections can be backfilled as sold with a known sale date and unkno
 
 test("creating a sold collection with real cash writes a separate receipt operation", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.locator("#floatingAdd").click();
   const form = page.locator("#collectionForm");
   await form.locator('[name="name"]').fill("新补录已售出");
@@ -4481,7 +4478,7 @@ test("creating a sold collection with real cash writes a separate receipt operat
 test("a preorder may be sold before payment and buyer confirmation waits for the genuine settlement date", async t => {
   const row = { id: "independent-steps", name: "按实际补录", series: "样品", category: "其他", date: "2026-12-01", status: "预定中", price: 100, paid: 20, paymentLedgerVersion: 1, payments: [{ type: "deposit", id: "initial-independent-steps", amount: 20, date: "2026-12-01" }] };
   const page = await pageFor(t, { [key]: JSON.stringify([row]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 按实际补录", exact: true }).click();
   await page.getByRole("button", { name: "登记售出", exact: true }).click();
   const dialog = page.locator("dialog.inv-modal");
@@ -4520,7 +4517,7 @@ test("an upfront payment permits buyer receipt without a balance or a merchant a
     id: "buyer", platform: "闲鱼", date: "2026-12-01", expectedAmount: 1200,
   }, baseDate);
   const page = await pageFor(t, { [key]: JSON.stringify([pending]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 下单当天付全款", exact: true }).click();
   await expect(page.getByRole("button", { name: "登记补款", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "确认买家收货并入账", exact: true }).click();
@@ -4547,10 +4544,9 @@ test("preorder cancellation, buyer cancellation, and confirmed income keep both 
   }, null, baseDate));
   const page = await pageFor(t, { [key]: JSON.stringify(rows) }, 390, false);
   const dialog = page.locator("dialog.inv-modal");
-  const tab = name => page.locator(`#tabbar [data-route="${name}"]`);
   const submit = label => dialog.getByRole("button", { name: label, exact: true }).click();
   async function detail(name) {
-    await tab("collection").click();
+    await openSection(page, "collection");
     await page.locator('[data-status="全部"]').click();
     await page.getByRole("button", { name: `编辑 ${name}`, exact: true }).click();
   }
@@ -4561,7 +4557,7 @@ test("preorder cancellation, buyer cancellation, and confirmed income keep both 
     await expect(dialog).toHaveCount(0);
   }
   async function soldSummary(expected) {
-    await tab("collection").click();
+    await openSection(page, "collection");
     await page.locator('[data-status="全部"]').click();
     await expect(page.locator("[data-pending-revenue]")).toHaveCount(0);
     await page.locator('[data-status="已卖出"]').click();
@@ -4635,7 +4631,7 @@ test("archived sale, purchase date and the initial payment date survive a differ
   const other = await pageFor(t, null, 390, false);
   await importArchiveFile(other, await downloadBackup(main));
   const edit = async page => {
-    await page.locator('#tabbar [data-route="collection"]').click();
+    await openSection(page, "collection");
     await page.getByRole("button", { name: "编辑 合并时保留售出", exact: true }).click();
     await page.getByRole("button", { name: "编辑资料" }).click();
   };
@@ -4686,7 +4682,7 @@ test("the sum of valid payments from multiple backups must remain within the sup
 test("restoring a savings month makes its stale draft review the amount and transaction delta before saving", async t => {
   for (const choice of ["current", "draft"]) {
     const page = await pageFor(t, null, 390, false);
-    await page.locator('#tabbar [data-route="savings"]').click();
+    await openSection(page, "savings");
     const actual = page.locator("#savingsActual");
     const save = page.locator("#saveSavingsMonth");
     const edit = async () => { await save.click(); await page.locator("#confirmSavingsEdit").click(); };
@@ -4703,11 +4699,11 @@ test("restoring a savings month makes its stale draft review the amount and tran
     await edit();
     await actual.fill("400");
 
-    await page.locator('#tabbar [data-route="profile"]').click();
+    await openSection(page, "profile");
     page.once("dialog", dialog => dialog.accept());
     await page.locator("#restorePrevious").click();
     await expect(page.locator("#toast")).toContainText("已恢复上版");
-    await page.locator('#tabbar [data-route="savings"]').click();
+    await openSection(page, "savings");
     await expect(actual).toHaveValue("200");
     await expect(page.locator("#savingsNote")).toHaveValue("历史备注");
     await expect(save).toBeDisabled();
@@ -4744,7 +4740,7 @@ test("collection acquisition totals use the purchase date and cancelled preorder
   await page.getByRole("button", { name: "生成收藏墙" }).click();
   await expect(page.locator('#wallYear option[value="2026"]')).toHaveCount(0);
   await expect(page.locator("#wallYear option")).toHaveText(["全部年份", "2025 年"]);
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   const card = page.locator(".stat-card").filter({ hasText: "本年新增" });
   await expect(card.locator("strong")).toHaveText("1");
   await expect(card).toContainText("0 预定 · 1 已取消");
@@ -4790,8 +4786,7 @@ test("a vanished collection wall category resets to all and re-enables generatin
 
 test("savings drafts survive reload by month and review a newer amount from another tab", async t => {
   const page = await pageFor(t, null, 390, false);
-  const savings = '#tabbar [data-route="savings"]';
-  await page.locator(savings).click();
+  await openSection(page, "savings");
   await page.locator("#savingsPrevMonth").click();
   const actual = page.locator("#savingsActual"), salary = page.locator("#savingsSalary"), note = page.locator("#savingsNote");
   const save = page.locator("#saveSavingsMonth");
@@ -4853,7 +4848,7 @@ test("savings drafts survive reload by month and review a newer amount from anot
 
 test("savings month drafts are independent and a negative balance dialog can be canceled", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await page.locator("#savingsSalary").fill("5200");
   await page.locator("#savingsActual").fill("-50");
   await page.locator("#savingsNote").fill("十二月草稿");
@@ -4881,7 +4876,7 @@ test("after importing a monthly saving, the source balance is labeled separately
     logs: [{ id: "other-log", type: "month", month: "2026-12", title: "来源月份已确认", balance: 600, actual: 100 }],
   } };
   await importArchiveFile(page, Buffer.from(JSON.stringify(backup)));
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await expect(page.locator(".savings-balance-amount")).toHaveText("¥1,100.00");
   await page.getByRole("tab", { name: "操作日志" }).click();
   await expect(page.locator(".savings-log-item")).toContainText("来源备份余额¥600.00");
@@ -4891,9 +4886,9 @@ test("after importing a monthly saving, the source balance is labeled separately
 
 test("Chinese business dates agree across life and savings when the device local date is a different year", async t => {
   const page = await pageFor(t, null, 390, false, { timezoneId: "America/Los_Angeles", instant: "2026-12-31T16:30:00Z" });
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await expect(page.locator("#savingsMonthInput")).toHaveValue("2027-01");
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator('[data-life-period="month"]').click();
   await expect(page.locator(".life-card-title")).toHaveText("2027 年 01 月生活支出");
   await page.locator("#floatingAdd").click();
@@ -4933,18 +4928,18 @@ test("editing a legacy collection note preserves monthly expenses and the saving
   const legacy = { id: "legacy-expense", name: "旧版藏品", category: "其他", series: "测试厂牌", status: "已入库", price: 100, paid: 100, date: baseDate };
   const page = await pageFor(t, { [key]: JSON.stringify([legacy]) }, 390, false);
   const estimate = async () => {
-    await page.locator('#tabbar [data-route="savings"]').click();
+    await openSection(page, "savings");
     await page.locator("#savingsSalary").fill("1000");
     await expect(page.locator("#savingsEstimate")).toHaveText("¥900.00");
   };
   await estimate();
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 旧版藏品", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
   await page.locator('#collectionForm [name="note"]').fill("仅修改备注");
   await page.locator("#formSaveButton").click();
   await expect(page.locator("#toast")).toContainText("收藏已更新");
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator('[data-life-period="month"]').click();
   await expect(page.locator(".life-investment .big-money")).toHaveText("¥100");
   await expect(page.locator(".expense-card")).toContainText("按购买日期归账");
@@ -4961,7 +4956,7 @@ test("identical backup imports leave another tab writable and stale imports expl
   const revision = await page.evaluate(() => operationStore.revision);
   await importArchiveFile(page, archive);
   assert.equal(await page.evaluate(() => operationStore.revision), revision);
-  await other.locator('#tabbar [data-route="life"]').click();
+  await openSection(other, "life");
   await other.locator("#floatingAdd").click();
   await other.locator('#lifeExpenseForm [name="name"]').fill("另一页的新支出");
   await other.locator('#lifeExpenseForm [name="amount"]').fill("10");
@@ -4974,7 +4969,7 @@ test("identical backup imports leave another tab writable and stale imports expl
 
 test("life expenses enforce their amount limit and existing over-limit backups can be restored", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator("#floatingAdd").click();
   await page.locator('#lifeExpenseForm [name="name"]').fill("历史金额样本");
   const input = page.locator('#lifeExpenseForm [name="amount"]');
@@ -4999,7 +4994,7 @@ test("deleting the last expense of a selected year keeps the monthly ledger and 
     { id: "old-year-last-expense", name: "旧年最后一条支出", category: "食", amount: 35, date: "2024-01-15" },
     { id: "current-year-expense", name: "今年午餐", category: "食", amount: 40, date: "2026-01-15" },
   ]) }, 390, false);
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator("#lifeYearSelect").selectOption("2024");
   await page.getByRole("button", { name: "按月", exact: true }).click();
   await page.locator("#lifeMonthSelect").selectOption("1");
@@ -5016,7 +5011,7 @@ test("deleting the last expense of a selected year keeps the monthly ledger and 
 
 test("a future expense remains selectable after switching the life ledger to another year", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator("#floatingAdd").click();
   await page.locator('#lifeExpenseForm [name="name"]').fill("跨年支出");
   await page.locator('#lifeExpenseForm [name="amount"]').fill("20");
@@ -5035,7 +5030,7 @@ test("a future expense remains selectable after switching the life ledger to ano
 
 test("saving the displayed cents-only balance leaves the savings ledger unchanged", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   for (const amount of ["0.10", "0.20"]) {
     await page.locator("#savingsSalary").fill("100");
     await page.locator("#savingsActual").fill(amount);
@@ -5057,8 +5052,7 @@ test("replacing a failed cover clears its cached failure without reloading the p
   const source = new URL("/assets/brand/missing-cover-fixture.png", origin).href;
   const record = { id: "cover-retry", name: "更换封面样本", category: "其他", series: "测试厂牌", status: "已入库", date: baseDate, price: 20, paid: 20, imageUrl: source };
   const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
-  const collection = page.locator('#tabbar [data-route="collection"]');
-  await collection.click();
+  await openSection(page, "collection");
   await expect(page.locator(".record-card .image-load-failed")).toBeVisible();
   await page.getByRole("button", { name: "编辑 更换封面样本", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
@@ -5066,7 +5060,7 @@ test("replacing a failed cover clears its cached failure without reloading the p
   await expect(page.locator("#imagePreview img")).toHaveAttribute("src", /^data:image\/webp/);
   await page.locator("#formSaveButton").click();
   await expect(page.locator("#toast")).toContainText("收藏已更新");
-  await collection.click();
+  await openSection(page, "collection");
   await expect(page.locator(".record-card .record-image img.loaded")).toHaveAttribute("src", /^data:image\/webp/);
 });
 
@@ -5075,9 +5069,9 @@ test("wall generates with a blocked remote cover, reports actual cash and can sh
   source.hostname = "localhost";
   const record = { id: "wall-cash", name: "仅付定金预定", category: "其他", series: "测试厂牌", status: "预定中", date: baseDate, price: 100, paid: 20, imageUrl: source.href };
   const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await expect(page.locator(".record-card img.loaded")).toBeVisible();
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.evaluate(() => {
     window.posterText = [];
     const fillText = CanvasRenderingContext2D.prototype.fillText;
@@ -5181,7 +5175,7 @@ test("a slower wall job cannot replace the preview for a newer category filter",
 
 test("savings rejects incomplete and sub-cent input without reversing a recorded deposit", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   const submit = page.locator("#saveSavingsMonth");
   const actual = page.locator("#savingsActual");
   await page.locator("#savingsSalary").fill("1000");
@@ -5214,20 +5208,20 @@ test("dashboard counts multiquantity preorders and attributes cross-month paymen
     ],
   };
   const page = await pageFor(t, { [key]: JSON.stringify([order]) }, 390, false);
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await expect(page.locator(".stat-card").first()).toContainText("0 已入库 · 3 预定");
   await expect(page.locator(".stat-card").nth(2).locator("strong")).toHaveText("3");
   await page.locator('[data-dashboard-period="month"]').click();
   await expect(page.locator(".annual-amount strong")).toHaveText("80");
   await expect(page.locator(".trend-total").first()).toHaveText("已支付¥80");
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await page.locator('[data-life-period="month"]').click();
   await expect(page.locator(".life-investment .big-money")).toHaveText("¥80");
 });
 
 test("collection form rejects an oversized quantity and old backups retain exact quantities", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.locator("#floatingAdd").click();
   const form = page.locator("#collectionForm");
   await form.locator('[name="name"]').fill("合法数量");
@@ -5256,8 +5250,7 @@ test("a pending upload stays with its form and cannot attach to another draft", 
     const compress = compressImage;
     compressImage = file => new Promise((resolve, reject) => window.uploadResolvers.push(() => compress(file).then(resolve, reject)));
   });
-  const tab = page.locator('#tabbar [data-route="collection"]');
-  await tab.click();
+  await openSection(page, "collection");
   await page.locator("#floatingAdd").click();
   const form = page.locator("#collectionForm");
   await form.locator('[name="name"]').fill("草稿 A");
@@ -5267,7 +5260,7 @@ test("a pending upload stays with its form and cannot attach to another draft", 
   await expect(page.locator("#uploadNote")).toContainText("正在压缩");
   await page.locator("#formSaveButton").click();
   await expect(page.locator("#toast")).toContainText("图片还在压缩");
-  await tab.click();
+  await openSection(page, "collection");
   await page.locator("#floatingAdd").click();
   await form.locator('[name="name"]').fill("草稿 B");
   await form.locator('[name="series"]').fill("测试");
@@ -5290,7 +5283,7 @@ test("confirming an unknown preorder price preserves the payment plan separately
     payments: [{ id: "initial-price-confirm", type: "deposit", amount: 30, date: baseDate }],
   };
   const page = await pageFor(t, { [key]: JSON.stringify([order]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 确认总价预定", exact: true }).click();
   await page.getByRole("button", { name: "编辑资料" }).click();
   await expect(page.locator('[data-input-name="arrivalDate"] input')).toHaveValue("");
@@ -5312,7 +5305,7 @@ test("sale may predate arrival and later payments, but not purchase, and a rever
       { id: "sale-chronology-payment", type: "balance", amount: 80, date: "2026-12-02" }],
   };
   const page = await pageFor(t, { [key]: JSON.stringify([record]) }, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.getByRole("button", { name: "编辑 检查售出日期", exact: true }).click();
   await page.getByRole("button", { name: "加入闲鱼待卖", exact: true }).click();
   const dialog = page.locator("dialog.inv-modal");
@@ -5330,7 +5323,7 @@ test("sale may predate arrival and later payments, but not purchase, and a rever
   await expect(page.locator(".inv-detail-title")).toContainText("已入库");
   const [saved] = await stored(page);
   assert.deepEqual([saved.sale, saved.soldDate, saved.soldPrice], [null, "", null]);
-  await page.locator('#tabbar [data-route="investment"]').click();
+  await openSection(page, "investment");
   await page.locator('[data-inv-more="sale"]').click();
   const filter = page.locator('[data-inv-filter="sale"]');
   await filter.locator('[name="status"]').selectOption("sold");
@@ -5390,7 +5383,7 @@ test("profile separates tagged test cleanup from clearing collection and living 
 
 test('editing a purchase date updates its initial payment and the exported file can be imported', async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.locator('#floatingAdd').click();
   await page.locator('#collectionForm [name="name"]').fill('跨日修改藏品');
   await page.locator('#collectionForm [name="series"]').fill('测试厂牌');
@@ -5416,7 +5409,7 @@ test('editing a purchase date updates its initial payment and the exported file 
 
 test('backup merge preserves two similar expenses, newer savings, and intentionally cleared notes', async t => {
   const page = await pageFor(t, null, 390, false);
-  const tab = route => page.locator(`#tabbar [data-route="${route}"]`).click();
+  const tab = route => openSection(page, route);
   await tab('life');
   for (let index = 0; index < 2; index++) {
     await page.locator('#floatingAdd').click();
@@ -5452,7 +5445,7 @@ test('backup merge preserves two similar expenses, newer savings, and intentiona
 
   const copy = await pageFor(t, null, 390, false);
   await importArchiveFile(copy, old);
-  await copy.locator('#tabbar [data-route="life"]').click();
+  await openSection(copy, "life");
   await expect(copy.getByRole('button', { name: '查看 同日早餐' })).toHaveCount(2);
   await expect(copy.locator('.life-investment .big-money')).toHaveText('¥25');
 });
@@ -5461,7 +5454,7 @@ test('life search preserves focus and its collection expense opens the original 
   const name = 'RX-78 测试藏品';
   const real = { id: 'actual-record', name, category: '其他', series: '测试系列', status: '已入库', date: baseDate, price: 100, paid: 100, paymentLedgerVersion: 1, payments: [{ id: 'initial-actual-record', type: 'purchase', amount: 100, date: baseDate }] };
   const page = await pageFor(t, { [key]: JSON.stringify([real]) }, 390, false);
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   const search = page.locator('#lifeSearch');
   await search.fill('找不到的条目');
   await expect(page.locator('.expense-card')).toHaveCount(0);
@@ -5494,17 +5487,17 @@ test('profile avatar picker saves a valid photo and persists across reload', asy
   await expect(photo).toHaveAttribute('src', src);
 });
 
-test("empty app includes six tabs, three board sections, and the empty task and calendar pages", async (t) => {
+test("empty app includes five business tabs, three board sections, and the empty task and calendar pages", async (t) => {
   const page = await pageFor(t);
-  assert.equal(await page.locator("#tabbar button").count(), 6);
-  await page.locator('[data-route="dashboard"]').click();
+  assert.equal(await page.locator("#tabbar button").count(), 5);
+  await openSection(page, "dashboard");
   await expect(page.locator(".inv-recent")).toContainText("近期没有待处理事项");
   await page.locator('.inv-recent [data-inv-more="preorder"]').click();
   await expect(page.locator("#pageTitle")).toHaveText("预定待办");
   await expect(page.locator("#tabbar")).toBeVisible();
   await page.locator("#headerBack").click();
   await expect(page.locator("#pageTitle")).toHaveText("总览");
-  await page.locator('[data-route="investment"]').click();
+  await openSection(page, "investment");
   assert.deepEqual(await page.locator(".inv-page > .inv-panel > header h2").allTextContents(), ["预定待办", "闲鱼待卖", "投资日历"]);
   await expect(page.locator(".inv-schedule")).toHaveCount(0);
   await page.locator('[data-inv-more="calendar-board"]').click();
@@ -5514,7 +5507,7 @@ test("empty app includes six tabs, three board sections, and the empty task and 
 test('operation logs: create and payment -80, safe read-only detail, filters and return preserve the list', async t => {
   const page = await pageFor(t, null, 390, false);
   await page.locator('#openOperationLogs').click(); await expect(page.locator('#operationList')).toContainText('还没有操作日志');
-  await page.locator('#tabbar [data-route="collection"]').click(); await page.locator('#floatingAdd').click();
+  await openSection(page, "collection"); await page.locator('#floatingAdd').click();
   const form = page.locator('#collectionForm'); await form.locator('[name=name]').fill('操作日志验收收藏'); await form.locator('[name=series]').fill('BANDAI');
   await page.getByRole('button', { name: '预定中', exact: true }).click();
   await form.locator('[name=price]').fill('500');
@@ -5527,7 +5520,7 @@ test('operation logs: create and payment -80, safe read-only detail, filters and
   await page.locator('[data-record-id]').first().click(); await page.getByRole('button', { name: '登记补款', exact: true }).click();
   await page.locator('dialog [name=amount]').fill('80'); await page.locator('dialog [name=explanation]').fill('<img src=x onerror="window.logInjected=1">第二次补款');
   await page.locator('dialog button[type=submit]').click(); await expect(page.locator('dialog')).toHaveCount(0);
-  await page.locator('#tabbar [data-route="profile"]').click(); await page.locator('#openOperationLogs').click(); await expect(page.locator('.op-row')).toHaveCount(2);
+  await openSection(page, "profile"); await page.locator('#openOperationLogs').click(); await expect(page.locator('.op-row')).toHaveCount(2);
   await page.locator('.op-row').first().click(); await expect(page.locator('#pageTitle')).toHaveText('日志详情'); await expect(page.locator('.op-detail-money')).toHaveText('−¥80.00');
   await expect(page.locator('#operationDetail')).toContainText('第二次补款'); await expect(page.locator('#operationDetail')).toContainText('剩余待补'); assert.equal(await page.evaluate(() => window.logInjected), undefined);
   await page.screenshot({ path: `${output}/operation-payment-detail-390.png` });
@@ -5591,7 +5584,7 @@ test('log archives round-trip with image references, deduplicate, reject conflic
   const importFile = async data => {
     await beginImport(copy, data);
     await expect(copy.locator('#importPage h2')).toHaveText(/导入完成|无冲突记录已导入|有待处理的冲突/);
-    await copy.locator('#tabbar [data-route="profile"]').click();
+    await openSection(copy, "profile");
   };
   await importFile(archive); const first = await copy.evaluate(() => operationStore.archive()); assert.equal(first.snapshot.lifeRecords.length, 1); assert.equal(first.operationAssets.length, 1);
   await importFile(archive); assert.equal((await copy.evaluate(() => operationStore.all())).operationLogs.length, first.operationLogs.length);
@@ -5611,13 +5604,13 @@ test('log archives round-trip with image references, deduplicate, reject conflic
 test('life, monthly savings, manual balances and category controls log saved changes and skip unchanged UI actions', async t => {
   const page = await pageFor(t, null, 390, false);
   const logs = () => page.evaluate(async () => (await operationStore.all()).operationLogs);
-  await page.locator('#tabbar [data-route=life]').click(); await page.locator('#floatingAdd').click();
+  await openSection(page, "life"); await page.locator('#floatingAdd').click();
   await page.locator('#lifeExpenseForm [name=name]').fill('午餐'); await page.locator('#lifeExpenseForm [name=amount]').fill('30'); await page.locator('#formSaveButton').click(); await expect(page.locator('#lifeExpenseForm')).toHaveCount(0);
   assert.equal((await logs()).length, 1);
   await page.locator('[data-expense-id][data-expense-source=life]').click(); await expect(page.locator('#pageTitle')).toHaveText('修改支出');
   await page.locator('#lifeExpenseForm [name=amount]').fill('40'); await page.locator('#formSaveButton').click(); await expect(page.locator('#lifeExpenseForm')).toHaveCount(0);
   assert.equal((await logs()).length, 2); assert.equal((await logs()).find(entry => entry.type === 'edit').amountCents, null);
-  await page.locator('#tabbar [data-route=savings]').click(); await page.locator('#savingsSalary').fill('5000'); await page.locator('#savingsActual').fill('1000'); await page.locator('#saveSavingsMonth').click();
+  await openSection(page, "savings"); await page.locator('#savingsSalary').fill('5000'); await page.locator('#savingsActual').fill('1000'); await page.locator('#saveSavingsMonth').click();
   await expect(page.locator('#saveSavingsMonth')).toHaveText('编辑本月记录'); assert.equal((await logs()).length, 3);
   const month = (await logs()).find(entry => entry.module === 'savings'); assert.equal(month.after.预计储蓄, 4960); assert.equal(month.amountCents, 100000);
   await page.locator('#saveSavingsMonth').click(); await page.locator('#confirmSavingsEdit').click(); await page.locator('#savingsActual').fill('1200'); await page.locator('#saveSavingsMonth').click(); await expect(page.locator('#saveSavingsMonth')).toHaveText('编辑本月记录');
@@ -5625,9 +5618,9 @@ test('life, monthly savings, manual balances and category controls log saved cha
   await page.locator('#saveSavingsMonth').click(); await page.locator('#confirmSavingsEdit').click(); await page.locator('#saveSavingsMonth').click(); await expect(page.locator('#toast')).toContainText('内容没有变化'); assert.equal((await logs()).length, 4);
   await page.locator('#adjustSavingsBalance').click(); await page.locator('#savingsBalanceForm [name=balance]').fill('1500'); await page.locator('#savingsBalanceForm button[value=default]').click(); await expect(page.locator('#savingsBalanceDialog')).not.toBeVisible();
   assert.equal((await logs()).length, 5); assert.ok((await logs()).some(entry => entry.entityId === 'balance' && entry.amountCents === 30000));
-  await page.locator('#tabbar [data-route=collection]').click(); await page.locator('#manageCategories').click(); await page.locator('[data-category-move="1"]').first().click();
+  await openSection(page, "collection"); await page.locator('#manageCategories').click(); await page.locator('[data-category-move="1"]').first().click();
   await expect.poll(async () => (await logs()).length).toBe(6); await page.locator('#closeCategoryManager').click();
-  await page.locator('#tabbar [data-route=profile]').click(); await page.locator('#toggleSavingsPrivacy').click(); await page.locator('#reloadCollectionImages').click(); assert.equal((await logs()).length, 6);
+  await openSection(page, "profile"); await page.locator('#toggleSavingsPrivacy').click(); await page.locator('#reloadCollectionImages').click(); assert.equal((await logs()).length, 6);
   await page.locator('#openOperationLogs').click(); await expect(page.locator('.op-row')).toHaveCount(6); await page.locator('[data-op-filter]').click();
   await page.locator('#operationFilterDialog [name=module]').selectOption('savings'); await page.locator('#operationFilterDialog [name=from]').fill('2026-12-01'); await page.locator('#operationFilterDialog [name=to]').fill('2026-12-04');
   await page.screenshot({ path: `${output}/operation-filter-390.png` }); await page.getByRole('button', { name: '应用筛选', exact: true }).click(); await expect(page.locator('.op-row')).toHaveCount(3);
@@ -5636,7 +5629,7 @@ test('life, monthly savings, manual balances and category controls log saved cha
 
 test("a negative savings balance can be adjusted without restating the month's savings", async t => {
   const page = await pageFor(t, null, 390, false);
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await openSection(page, "savings");
   await page.locator("#savingsSalary").fill("1000");
   await page.locator("#savingsActual").fill("-500");
   await page.locator("#saveSavingsMonth").click();
@@ -5669,23 +5662,28 @@ test('legacy missing timestamps stay unknown and schema upgrades retain existing
   await page.reload(); await page.evaluate(() => window.wanwuReady); const migrated = await page.evaluate(() => operationStore.archive());
   assert.deepEqual(migrated.snapshot, archive.snapshot); assert.equal(migrated.operationLogs.length, 1); assert.equal(migrated.operationLogs[0].id, archive.operationLogs[0].id); assert.equal(migrated.operationLogs[0].occurredAt, '');
 });
-test("every registered page level keeps all six navigation items visible and reserves space for form saves", async (t) => {
+test("management and business pages use their own mobile navigation and reserve space for form saves", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page);
   await page.locator("#toast").evaluate((node) => node.classList.remove("show"));
   const base = page.url().split("#")[0];
   const routes = await page.evaluate(() => ROUTES);
+  const workspaceRoutes = new Set(["workspace-home", "profile", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts"]);
   for (const width of [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     for (const route of routes) {
       const params = route === "record-detail" ? "?id=wanwu-fixture-p02&kind=preorder" : "";
       await page.goto(`${base}#/${route}${params}`);
       await page.waitForFunction((route) => state.route === route || ["investment-calendar", "monthly-investment"].includes(route) && state.route === "investment-records", route, { timeout: 5000 });
-      const tabs = page.locator("#tabbar");
+      const onWorkspace = workspaceRoutes.has(route);
+      const tabs = page.locator(onWorkspace ? "#workspaceTabs" : "#tabbar");
       await expect(tabs).toBeVisible();
-      await expect(page.getByRole("link", { name: "返回首页", exact: true })).toBeInViewport();
-      assert.deepEqual(await tabs.locator("button span").allTextContents(), ["生活", "总览", "收藏", "投资看板", "储蓄", "我的"]);
-      for (const button of await tabs.locator("button").all()) await expect(button).toBeInViewport();
+      await expect(page.locator(onWorkspace ? "#tabbar" : "#workspaceTabs")).toBeHidden();
+      if (route !== "workspace-home") await expect(page.getByRole("link", { name: "返回首页", exact: true })).toBeInViewport();
+      const items = tabs.locator(":is(a, button)");
+      const labels = await items.allTextContents();
+      assert.deepEqual(labels.map(label => label.trim()), onWorkspace ? ["首页", "我的"] : ["生活", "总览", "收藏", "投资看板", "储蓄"]);
+      for (const item of await items.all()) await expect(item).toBeInViewport();
       const tabBox = await tabs.boundingBox();
       const contentBox = await page.locator("#pageContent").boundingBox();
       assert.ok(contentBox.y + contentBox.height <= tabBox.y + 1, `${width}px ${route}: content overlaps navigation`);
@@ -5704,16 +5702,17 @@ test("every registered page level keeps all six navigation items visible and res
 });
 test("workspace My and its log pages keep the mobile header home link", async t => {
   const page = await pageFor(t, null, 320, false);
-  const workspace = `${origin}/mini%20program/workspace.html?workspace=1&view=mini`;
-  await page.goto(workspace + "#/profile");
-  await page.evaluate(() => window.wanwuReady);
+  await expect(page.locator("#workspaceTabMy")).toHaveAttribute("aria-current", "page");
   const home = page.getByRole("link", { name: "返回首页", exact: true });
   await expect(home).toBeInViewport();
+  await expect(home).toHaveText("← 首页");
   await expect(home).toHaveAttribute("href", `${origin}/?view=mini`);
   await expect(page.locator("#workspaceTabHome")).toBeVisible();
   await page.locator("#openOperationLogs").click();
   await expect(home).toBeInViewport();
   await expect(page.locator("#headerBack")).toBeVisible();
+  await home.click();
+  await expect(page.locator("#workspaceTabHome")).toHaveAttribute("aria-current", "page");
 });
 test("mobile Home and My use the same bottom navigation without moving it", async t => {
   const page = await pageFor(t, null, 320, false);
@@ -5746,7 +5745,7 @@ test("mobile Home and My use the same bottom navigation without moving it", asyn
 test("nested pages retain their entry tab highlight and the persistent menu can switch sections", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page);
-  await page.locator('#tabbar [data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await page.locator('[data-trend-month="12"]').click();
   await page.locator("[data-trend-more]").click();
   await expect(page.locator('#tabbar [data-route="dashboard"]')).toHaveAttribute("aria-current", "page");
@@ -5754,22 +5753,22 @@ test("nested pages retain their entry tab highlight and the persistent menu can 
   await expect(page.locator('#tabbar [data-route="dashboard"]')).toHaveAttribute("aria-current", "page");
   await page.reload();
   await expect(page.locator('#tabbar [data-route="dashboard"]')).toHaveAttribute("aria-current", "page");
-  await page.locator('#tabbar [data-route="investment"]').click();
+  await openSection(page, "investment");
   await page.locator('[data-inv-more="preorder"]').click();
   await expect(page.locator('#tabbar [data-route="investment"]')).toHaveAttribute("aria-current", "page");
   await page.locator(".inv-notes-list .inv-note").first().click();
   await page.getByRole("button", { name: "编辑资料", exact: true }).click();
   await expect(page.locator('#tabbar [data-route="investment"]')).toHaveAttribute("aria-current", "page");
   await expect(page.locator("#formSaveButton")).toBeVisible();
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   await expect(page.locator("#pageTitle")).toHaveText("生活记账");
   await expect(page.locator("#formSaveBar")).not.toBeVisible();
   await expect(page.locator('#tabbar [data-route="life"]')).toHaveAttribute("aria-current", "page");
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.locator('[data-go="collection-wall"]').click();
   await expect(page.locator("#pageTitle")).toHaveText("我的收藏墙");
-  await expect(page.locator('#tabbar [data-route="profile"]')).toHaveAttribute("aria-current", "page");
-  await page.locator('#tabbar [data-route="savings"]').click();
+  await expect(page.locator('#tabbar [data-route="collection"]')).toHaveAttribute("aria-current", "page");
+  await openSection(page, "savings");
   await expect(page.locator("#pageTitle")).toHaveText("储蓄");
   await expect(page.locator('#tabbar [data-route="savings"]')).toHaveAttribute("aria-current", "page");
 });
@@ -5796,7 +5795,7 @@ test("test writer preserves real/life/savings data, repeats without duplicates a
 test("three/four previews stay capped, full lists contain overflow, and the calendar retains its board entrance", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page, "four");
-  await page.locator('[data-route="investment"]').click();
+  await openSection(page, "investment");
   assert.equal(await page.locator('.inv-page > .inv-panel').nth(0).locator(".inv-note").count(), 3);
   assert.equal(await page.locator('.inv-page > .inv-panel').nth(1).locator(".inv-note").count(), 3);
   await page.locator('[data-inv-more="preorder"]').click();
@@ -5811,7 +5810,7 @@ test("three/four previews stay capped, full lists contain overflow, and the cale
   await expect(page.locator(".inv-schedule-total")).toHaveClass(/arrival/);
   await page.locator("#headerBack").click();
   await expect(page.locator('[data-inv-month="board"]')).toHaveValue("2027-01");
-  await page.locator('[data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await page.locator('.inv-recent [data-inv-more="preorder"]').click();
   await expect(page.locator("#pageTitle")).toHaveText("预定待办");
   await page.locator("#headerBack").click();
@@ -5820,7 +5819,7 @@ test("three/four previews stay capped, full lists contain overflow, and the cale
 test("monthly trend switches month totals and details, handles empty and future months, and survives back and refresh", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page);
-  await page.locator('[data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await page.locator("#yearSelect").selectOption("2026");
   const trend = page.locator(".trend-card");
   await expect(trend.locator("#trendMonthLabel")).toHaveText("12 月");
@@ -5871,7 +5870,7 @@ test("monthly trend switches month totals and details, handles empty and future 
 test("monthly trend caps previews at three and the secondary monthly list paginates with preserved return context", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page, "stress");
-  await page.locator('[data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   const trend = page.locator(".trend-card");
   await trend.locator('[data-trend-month="10"]').click();
   await expect(trend.locator(".trend-detail-row")).toHaveCount(3);
@@ -5911,7 +5910,7 @@ test("monthly trend caps previews at three and the secondary monthly list pagina
 test("monthly detail filters and search preserve whole-month totals, refresh, and the related payment-calendar return", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page);
-  await page.locator('[data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await page.locator('[data-trend-month="12"]').click();
   const trend = page.locator(".trend-card");
   await expect(trend.locator(".trend-detail-row")).toHaveCount(3);
@@ -5965,7 +5964,7 @@ test("monthly detail filters and search preserve whole-month totals, refresh, an
 test("monthly secondary page retains the original trend and row view with synchronized chart navigation", async (t) => {
   const page = await pageFor(t);
   await writeFixtures(page);
-  await page.locator('[data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await page.locator('[data-trend-month="12"]').click();
   const overview = page.locator(".trend-card");
   const bars = await overview.locator(".bar-month").evaluateAll((nodes) => nodes.map((node) => ({ label: node.getAttribute("aria-label"), columns: node.querySelector(".bar-columns").innerHTML })));
@@ -6014,7 +6013,7 @@ test("monthly preview shows complete short months and reserves the more entrance
   for (const count of [1, 3, 4]) {
     const records = Array.from({ length: count }, (_, index) => ({ ...structuredClone(source), id: `monthly-threshold-${index}`, name: `月度预览 ${index + 1}`, payments: source.payments.map((entry) => ({ ...entry, id: `threshold-${index}-${entry.id}` })) }));
     const page = await pageFor(t, { [key]: JSON.stringify(records) });
-    await page.locator('[data-route="dashboard"]').click();
+    await openSection(page, "dashboard");
     await page.locator('[data-trend-month="12"]').click();
     const trend = page.locator(".trend-card");
     await expect(trend.locator(".trend-detail-row")).toHaveCount(Math.min(count, 3));
@@ -6234,7 +6233,7 @@ for (const surface of ["dashboard", "investment"]) test(`P10 stays in the same t
   const page = await pageFor(t, { [key]: JSON.stringify(records) });
   const panelFor = (route) => page.locator(route === "dashboard" ? ".inv-recent" : ".inv-page > .inv-panel").first();
   const ids = (panel) => panel.locator(".inv-note").evaluateAll((nodes) => nodes.map((node) => node.dataset.invDetail));
-  await page.locator(`[data-route="${surface}"]`).click();
+  await openSection(page, surface);
   const panel = panelFor(surface);
   const before = await ids(panel);
   assert.equal(before.length, 3);
@@ -6247,7 +6246,7 @@ for (const surface of ["dashboard", "investment"]) test(`P10 stays in the same t
   assert.deepEqual(await ids(panel), before);
   await expect(page.locator("#pageTitle")).toHaveText(surface === "dashboard" ? "总览" : "投资看板");
   const other = surface === "dashboard" ? "investment" : "dashboard";
-  await page.locator(`[data-route="${other}"]`).click();
+  await openSection(page, other);
   const shared = panelFor(other);
   await expect(shared.locator(`[data-inv-detail="${targetId}"] .inv-note-bottom strong`)).toHaveText("已付清");
   assert.deepEqual(await ids(shared), before);
@@ -6270,7 +6269,7 @@ for (const surface of ["dashboard", "investment"]) test(`P10 stays in the same t
 test("preorder lifecycle settles balance, waits for arrival, and ends with the completed empty state", async (t) => {
   const original = { id: "lifecycle-ironman", name: "钢铁侠", category: "兵人/人偶", series: "11", status: "预定中", preorderStage: "payment", price: 100, paid: 10, quantity: 1, date: "2026-11-23", purchaseDate: "2026-11-23", dueDate: "2027-03-03", paymentLedgerVersion: 1, legacyPaid: 0, payments: [{ id: "ironman-deposit", type: "deposit", amount: 10, date: "2026-11-23" }] };
   const page = await pageFor(t, { [key]: JSON.stringify([original]) });
-  await page.locator('[data-route="investment"]').click();
+  await openSection(page, "investment");
   let panel = page.locator(".inv-page > .inv-panel").first();
   await expect(panel).toContainText("1 待补款 · 0 待到货");
   await expect(panel.locator(".inv-note-bottom strong")).toHaveText("¥90");
@@ -6294,12 +6293,12 @@ test("preorder lifecycle settles balance, waits for arrival, and ends with the c
   assert.equal(records[0].payments.length, 2);
   assert.equal(globalThis.MiniInvestment.calendarEvents(records).filter((event) => event.eventType === "due").length, 0);
   assert.equal(globalThis.MiniInvestment.monthSummary(records, "2026-12").paidCents, 9000);
-  await page.locator('[data-route="dashboard"]').click();
+  await openSection(page, "dashboard");
   await expect(page.locator(".inv-recent")).toContainText("已付清");
   await page.locator('.inv-recent [data-inv-more="preorder"]').click();
   await expect(page.locator(".inv-notes-list .inv-note-bottom strong")).toHaveText("已付清");
   await page.locator("#headerBack").click();
-  await page.locator('[data-route="investment"]').click();
+  await openSection(page, "investment");
   await page.locator(".inv-page > .inv-panel").first().getByRole("button", { name: "确认到货", exact: true }).click();
   await page.locator("dialog").getByRole("button", { name: "确认保存", exact: true }).click();
   panel = page.locator(".inv-page > .inv-panel").first();
@@ -6327,7 +6326,7 @@ test("preorder lifecycle settles balance, waits for arrival, and ends with the c
 for (const source of ["detail", "quick"]) test(`explained overpayment from ${source} preserves full cash and log data through backup and import`, async (t) => {
   const sample = globalThis.MiniInvestmentFixtures.create(baseDate).records.find((record) => record.testData.code === "P01");
   const page = await pageFor(t, { [key]: JSON.stringify([sample]) });
-  await page.locator('[data-route="investment"]').click();
+  await openSection(page, "investment");
   if (source === "detail") {
     await page.locator(".inv-page > .inv-panel").first().locator(".inv-note").click();
     await page.getByRole("button", { name: "登记补款", exact: true }).click();
@@ -6358,7 +6357,7 @@ for (const source of ["detail", "quick"]) test(`explained overpayment from ${sou
   await page.reload();
   await expect(page.locator(".inv-payment-block").last()).toContainText("补付运费和商品差价");
   await page.locator("#headerBack").click();
-  await page.locator('[data-route="profile"]').click();
+  await openSection(page, "profile");
   const downloading = page.waitForEvent("download");
   await page.locator("#exportBackup").click();
   const archive = JSON.parse(await readFile(await (await downloading).path(), "utf8"));
@@ -6382,7 +6381,7 @@ test("arrival retains purchase date and sale can be listed then recorded at zero
   const arrived = (await stored(page)).find((record) => record.testData.code === "A02");
   assert.equal(arrived.purchaseDate, "2026-10-04");
   assert.equal(arrived.arrivalCompletedDate, baseDate);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   const card = page.getByRole("button", { name: "编辑 " + arrived.name, exact: true });
   await expect(card.locator("time")).toHaveText("入库于 " + baseDate.replaceAll("-", "."));
   await openFilteredNote(page, "sale", "S01");
@@ -6416,7 +6415,7 @@ test("storage failures keep original records and show payment and checkpoint err
   await page.locator('[data-dialog-close]').first().click();
   await page.locator("#headerBack").click();
   await page.locator("#headerBack").click();
-  await page.locator('[data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.evaluate((key) => { localStorage.removeItem(key); window.__originalSetItem = Storage.prototype.setItem; Storage.prototype.setItem = function (name, value) { if (name === key) throw new DOMException("Test quota full", "QuotaExceededError"); return window.__originalSetItem.call(this, name, value); }; }, checkpointKey);
   await page.locator("#writeInvestmentTestData").click();
   await page.locator("dialog").getByRole("button", { name: "备份并写入" }).click();
@@ -6435,7 +6434,7 @@ test('localStorage quota does not block saving a collection and its picture to I
     };
   }, key);
   await page.reload();
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await page.locator('#floatingAdd').click();
   await page.locator('#collectionForm [name="name"]').fill('带图藏品');
   await page.locator('#collectionForm [name="series"]').fill('测试厂牌');
@@ -6456,9 +6455,9 @@ test("empty isolation restores exact original data; guide and fixture download a
   page.on("dialog", (dialog) => dialog.accept());
   await writeFixtures(page, "empty", "isolated");
   assert.equal((await stored(page)).length, 0);
-  await page.locator('[data-route="investment"]').click();
+  await openSection(page, "investment");
   await expect(page.locator("#pageContent")).toContainText("预定待办已全部处理。");
-  await page.locator('[data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.locator("#restoreInvestmentTestData").click();
   await expect(page.locator("#restoreInvestmentTestData")).toBeDisabled();
   expect(await stored(page)).toMatchObject(JSON.parse(original));
@@ -6475,7 +6474,7 @@ test("repeated JSON import preserves event ids and does not duplicate fixture co
   page.on("dialog", (dialog) => dialog.accept());
   const fixture = globalThis.MiniInvestmentFixtures.create(baseDate);
   for (let index = 0; index < 2; index++) {
-    await page.locator('#tabbar [data-route="profile"]').click();
+    await openSection(page, "profile");
     await page.locator("#backupImportFile").setInputFiles({ name: "fixtures.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({ version: 4, records: fixture.records })) });
     await expect(page.locator("#toast")).toContainText("合并完成");
     assert.equal((await stored(page)).length, 43);
@@ -6495,7 +6494,7 @@ test("390px complete board, profile entry, detail edit and calendar are usable",
   await writeFixtures(page);
   await page.locator("#writeInvestmentTestData").scrollIntoViewIfNeeded();
   await page.screenshot({ path: `${output}/profile-390.png` });
-  await page.locator('[data-route="investment"]').click();
+  await openSection(page, "investment");
   await page.locator("#toast").evaluate((node) => node.classList.remove("show"));
   await page.screenshot({ path: `${output}/board-390.png` });
   await openFilteredNote(page, "preorder", "P02");
@@ -6518,7 +6517,7 @@ test("390px complete board, profile entry, detail edit and calendar are usable",
 test("240-row list paginates and restores scroll; narrow layouts and long text do not overflow", async (t) => {
   const page = await pageFor(t, null, 320);
   await writeFixtures(page, "stress");
-  await page.locator('[data-route="investment"]').click();
+  await openSection(page, "investment");
   await page.screenshot({ path: `${output}/board-320.png`, fullPage: true });
   assert.ok(await page.locator(".phone-shell").evaluate((node) => node.scrollWidth <= node.clientWidth + 1));
   await page.locator('[data-inv-more="preorder"]').click();

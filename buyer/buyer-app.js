@@ -32,8 +32,12 @@ if (!sharedBuyer && !legacyBuyer) {
 }
 const inWorkspace = sharedBuyer || backupHandoff;
 if (sharedBuyer) await import(new URL('../assets/workspace-navigation.js?v=4', location.href).href);
-const records = sharedBuyer ? await import('./workspace-records.js') : legacyRecords;
 const workspace = window.WanwuWorkspace;
+if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:\?|$)/.test(location.hash))) {
+  location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
+  await new Promise(() => {});
+}
+const records = sharedBuyer ? await import('./workspace-records.js') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -154,15 +158,11 @@ function showView() {
   const home = new URL(workspace?.url('home') ?? byId('workspaceHome').href);
   home.searchParams.set('view', view);
   byId('workspaceHome').href = home.href;
-  for (const id of ['workspaceBackup', 'backupReturnMy']) {
-    const anchor = byId(id);
-    const my = new URL(workspace?.url('my', { from: 'buyer', panel: 'backup' }) ?? anchor.href);
-    my.searchParams.set('view', view);
-    anchor.href = my.href;
-  }
-  byId('workspaceBackup').hidden = !sharedBuyer;
-  byId('openBackup').hidden = sharedBuyer;
-  byId('backupReturnMy').hidden = !backupHandoff;
+  const backupReturn = byId('backupReturnMy');
+  const my = new URL(backupReturn.href);
+  my.searchParams.set('view', view);
+  backupReturn.href = my.href;
+  backupReturn.hidden = !backupHandoff;
   newButton.hidden = legacyBuyer;
   byId('editRecord').hidden = legacyBuyer;
   if (inWorkspace) document.title = `买手 Buyer · ${view === 'mini' ? '小程序版' : '网页版'}`;
@@ -1352,7 +1352,6 @@ function openLocalBackup() {
   byId('backupMessage').textContent = '';
   backup.showModal();
 }
-byId('openBackup').addEventListener('click', openLocalBackup);
 backup.addEventListener('cancel', (event) => { if (importJob?.committing) event.preventDefault(); });
 
 // 日志列表、日期分组和前后对照沿用「玩物不丧志」小程序版的交互。

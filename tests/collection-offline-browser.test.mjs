@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { openSection } from "./workspace-test-navigation.mjs";
 import { createServer } from "node:http";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -157,7 +158,7 @@ test("107 saved collections open offline, warm covers survive reopening, and fai
 
   const readyBeforeRetry = coverRequests.filter(url => url.pathname === readyCover).length;
   retryAvailable = true;
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.locator("#reloadCollectionImages").click();
   const result = page.getByRole("dialog", { name: "封面检查完成" });
   await expect(result).toContainText("0 张加载失败");
@@ -278,7 +279,7 @@ test("profile shows the running release and restarts only after its replacement 
 
   appVersion = "1.0.1";
   brokenDeployment = true;
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   const version = page.locator("#appVersionCard h3");
   const status = page.locator("#appVersionStatus");
   const refresh = page.locator("#refreshAppVersion");
@@ -434,7 +435,7 @@ test("a recovered legacy cover travels in the downloaded backup and displays aft
   const result = page.getByRole("dialog", { name: "封面检查完成" });
   await expect(result).toContainText("补回 1 张");
   await result.getByRole("button", { name: "确定" }).click();
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   const [download] = await Promise.all([
     page.waitForEvent("download"),
     page.locator("#exportBackup").click(),
@@ -449,7 +450,7 @@ test("a recovered legacy cover travels in the downloaded backup and displays aft
   await imported.locator("#backupImportFile").setInputFiles({ name: download.suggestedFilename(), mimeType: "application/json", buffer: archive });
   await expect.poll(() => imported.evaluate(() => state.records.find(record => record.id === "legacy-backup-cover")?.imageUrl)).toBe(image)
     .catch(async error => { throw new Error(await imported.locator("#pageContent").innerText(), { cause: error }); });
-  await imported.locator('#tabbar [data-route="collection"]').click();
+  await openSection(imported, "collection");
   await expect(imported.locator('[data-record-id="legacy-backup-cover"] img.loaded')).toHaveCount(1);
 
   const currentCover = image.replace("image/png;", "image/x-png;");
@@ -523,7 +524,7 @@ test("a successful HTTP response with an empty bundle is rejected, keeping the p
   await waitForOfflineWorker(page);
   appVersion = "1.0.6";
   emptyBundle = true;
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await expect(page.locator("#refreshAppVersion")).toHaveText("更新并重启");
   await page.locator("#refreshAppVersion").click();
   await expect(page.locator("#appUpdateProgress li[data-state=failed]")).toContainText("文件校验失败");
@@ -589,7 +590,7 @@ test("a different open tab exports recovered cached bytes and the imported image
   imported.once("dialog", dialog => dialog.accept());
   await imported.locator("#backupImportFile").setInputFiles({ name: "portable-cover.json", mimeType: "application/json", buffer: archive });
   await expect.poll(() => imported.evaluate(() => state.records.find(record => record.id === "portable-cover")?.imageUrl)).toBe(image);
-  await imported.locator('#tabbar [data-route="collection"]').click();
+  await openSection(imported, "collection");
   await expect(imported.locator('[data-record-id="portable-cover"] img.loaded')).toHaveCount(1);
 });
 
@@ -613,7 +614,7 @@ test("removing a recovered cover persists across reload and another full scan", 
   await expect(page.locator("#toast")).toContainText("收藏已更新");
   await expect.poll(() => page.evaluate(() => state.records[0].coverRemoved)).toBe(true);
   await page.reload();
-  await page.locator('#tabbar [data-route="profile"]').click();
+  await openSection(page, "profile");
   await page.locator("#reloadCollectionImages").click();
   await expect(result).toContainText("1 张已手动移除");
   await result.getByRole("button", { name: "确定" }).click();
@@ -635,12 +636,12 @@ test("a late cover scan waits for the collection page before opening the result 
   delayedCover = new Promise(resolve => { release = resolve; });
   await page.locator("#reloadCollectionImages").click();
   await expect(page.locator("#collectionCoverStatus")).toBeVisible();
-  await page.locator('#tabbar [data-route="life"]').click();
+  await openSection(page, "life");
   release();
   await expect(page.locator("#toast")).toHaveText("封面检查完成，返回收藏查看结果");
   const result = page.getByRole("dialog", { name: "封面检查完成" });
   await expect(result).toHaveCount(0);
-  await page.locator('#tabbar [data-route="collection"]').click();
+  await openSection(page, "collection");
   await expect(result).toContainText("1 张可显示");
   await result.getByRole("button", { name: "确定" }).click();
   await expect(result).toHaveCount(0);

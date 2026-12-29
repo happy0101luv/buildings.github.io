@@ -16,14 +16,13 @@ const COMPRESSED_IMAGE_MAX_BYTES = 180 * 1024;
 const COMPRESSED_IMAGE_MAX_SIDE = 1280;
 const businessYear = () => Number(MiniInvestment.today().slice(0, 4));
 const businessMonth = () => Number(MiniInvestment.today().slice(5, 7));
-const ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile", "collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts"];
-const PRIMARY_ROUTES = ["life", "dashboard", "collection", "investment", "savings", "profile"];
+const PRIMARY_ROUTES = ["life", "dashboard", "collection", "investment", "savings"];
+const externalMyRoutes = new Set(["profile", "operation-logs", "operation-detail", "import-result", "import-conflicts", "test-data-guide"]);
+const ROUTES = [...PRIMARY_ROUTES, ...externalMyRoutes, "workspace-home", "collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail", "add", "life-add", "preorder-notes", "sale-notes", "investment-calendar", "monthly-investment", "investment-records", "record-detail"];
 const workspaceParams = new URLSearchParams(location.search);
 const inWorkspace = workspaceParams.get("workspace") === "1";
-if (inWorkspace) ROUTES.push("workspace-home");
 const workspace = window.WanwuWorkspace;
-const unifiedRelease = inWorkspace && Boolean(workspace.release);
-const externalMyRoutes = new Set(["profile", "operation-logs", "operation-detail", "import-result", "import-conflicts"]);
+const unifiedRelease = Boolean(workspace?.release);
 let workspaceVaultFocused = false;
 let refreshWorkspaceHome;
 const TITLES = {
@@ -61,6 +60,10 @@ const shell = document.querySelector("#phoneShell");
 const content = document.querySelector("#pageContent");
 const pageTitle = document.querySelector("#pageTitle");
 const headerBack = document.querySelector("#headerBack");
+const workspaceHomeLink = document.querySelector("#workspaceHome");
+const workspaceTabs = document.querySelector("#workspaceTabs");
+const workspaceTabHome = document.querySelector("#workspaceTabHome");
+const workspaceTabMy = document.querySelector("#workspaceTabMy");
 const tabbar = document.querySelector("#tabbar");
 const floatingAdd = document.querySelector("#floatingAdd");
 const formSaveBar = document.querySelector("#formSaveBar");
@@ -563,11 +566,12 @@ const collectionRouteFields = ["collectionStatus", "collectionReceiptOnly", "col
 
 function activeNavigationRoute() {
   if (PRIMARY_ROUTES.includes(state.route)) return state.route;
+  if (externalMyRoutes.has(state.route) || state.route === "workspace-home") return null;
   if (PRIMARY_ROUTES.includes(history.state?.activeTab)) return history.state.activeTab;
   const parent = (history.state?.wanwuParent || "").replace(/^#\/?/, "").split("?")[0];
   if (PRIMARY_ROUTES.includes(parent)) return parent;
   if (state.route === "life-add") return "life";
-  if (["collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail", "test-data-guide", "operation-logs", "operation-detail", "import-result", "import-conflicts"].includes(state.route)) return "profile";
+  if (["collection-wall", "collection-ledger", "buyer-orders", "buyer-order-detail"].includes(state.route)) return "collection";
   if (["add", "record-detail"].includes(state.route)) return "collection";
   return "investment";
 }
@@ -607,7 +611,8 @@ function goBack() {
   else if (state.route === "import-result") navigate("profile");
   else if (history.state?.wanwuParent) { rememberRouteState(); history.back(); }
   else if (state.route === "operation-detail") navigate("operation-logs");
-  else if (["operation-logs", "collection-ledger"].includes(state.route)) navigate("profile");
+  else if (state.route === "operation-logs") navigate("profile");
+  else if (state.route === "collection-ledger") navigate("collection");
   else if (["monthly-investment", "investment-records"].includes(state.route)) navigate("dashboard");
   else navigate(state.route === "test-data-guide" ? "profile" : ["preorder-notes", "sale-notes", "investment-calendar", "record-detail"].includes(state.route) ? "investment" : state.addReturnRoute || "collection");
 }
@@ -762,7 +767,7 @@ function buyerOrdersView() {
       expenseCents: facts.posted ? facts.expense : null, incomeCents: facts.posted ? facts.receipt : null, profitCents: facts.profit, estimatedProfit: facts.estimatedProfit });
   });
   return `<section class="page"><div class="archive-intro"><h2>买手订单 <small>${orders.length} 单</small></h2><p>已结算订单按结算日进入收藏账单，每单一行。</p></div>
-    ${rows.length ? `<div class="expense-list">${rows.join("")}</div>` : '<div class="empty-state"><p>暂无买手订单</p><button type="button" class="inv-outline-button" data-go="profile">打开资料保险箱</button></div>'}</section>`;
+    ${rows.length ? `<div class="expense-list">${rows.join("")}</div>` : '<div class="empty-state"><p>暂无买手订单</p></div>'}</section>`;
 }
 
 function buyerOrderDetailView() {
@@ -1626,12 +1631,12 @@ function profileView() {
       ${MiniImportUI.profileLinks()}
       <input id="backupImportFile" type="file" accept="application/json,.json" hidden />
     </div>
-    ${inWorkspace && workspace.local ? `<a id="workspaceBuyerData" class="workspace-backup-link" href="${escapeHtml(workspace.url("legacyBuyer", { panel: "backup", from: "my" }))}"><i data-lucide="folder-open"></i><span>导出旧版买手备份<small>已有买手备份可直接在资料保险箱选择「合并导入」</small></span><i data-lucide="chevron-right"></i></a>` : ""}
-    ${inWorkspace && workspaceParams.get("from") === "buyer" ? `<a id="workspaceBuyerReturn" class="workspace-backup-link" href="${escapeHtml(workspace.url("buyer"))}"><i data-lucide="arrow-up-right"></i><span>返回买手订单</span><i data-lucide="chevron-right"></i></a>` : ""}
+    ${workspace?.local ? `<a id="workspaceBuyerData" class="workspace-backup-link" href="${escapeHtml(workspace.url("legacyBuyer", { panel: "backup", from: "my" }))}"><i data-lucide="folder-open"></i><span>导出旧版买手备份<small>已有买手备份可直接在资料保险箱选择「合并导入」</small></span><i data-lucide="chevron-right"></i></a>` : ""}
+    ${workspace && workspaceParams.get("from") === "buyer" ? `<a id="workspaceBuyerReturn" class="workspace-backup-link" href="${escapeHtml(workspace.url("buyer"))}"><i data-lucide="arrow-up-right"></i><span>返回买手订单</span><i data-lucide="chevron-right"></i></a>` : ""}
     <p class="profile-section-title">测试工具</p>
     <button class="clear-test-data" id="clearTestData" type="button"><span><b>清理投资测试数据</b><small>仅处理带测试标记的藏品</small></span><i data-lucide="trash-2"></i></button>
     <p class="profile-section-title">账户与安全</p>
-    <div class="account-card"><div><h3>本地资料库</h3><p>支持 JSON 备份与恢复</p></div><a href="${inWorkspace ? escapeHtml(workspace.url("home")) : "../"}">退出到首页 ›</a></div>
+    <div class="account-card"><div><h3>本地资料库</h3><p>支持 JSON 备份与恢复</p></div><a href="${escapeHtml(workspace?.url("home") ?? "../")}">退出到首页 ›</a></div>
   </section>`;
 }
 
@@ -1874,23 +1879,20 @@ function bindDraftReview(form, setPaymentRef) {
 }
 
 function refreshWorkspaceLayout() {
-  const home = document.getElementById("workspaceHome");
-  if (workspace) home.href = workspace.url("home");
-  const onHome = inWorkspace && state.route === "workspace-home";
-  const onMy = inWorkspace && externalMyRoutes.has(state.route);
+  const onHome = state.route === "workspace-home";
+  const onMy = externalMyRoutes.has(state.route);
+  if (workspace) workspaceHomeLink.href = workspace.url("home");
+  workspaceTabHome.href = workspaceHomeLink.href;
   tabbar.hidden = onHome || onMy;
-  if (!inWorkspace) return;
-  const mode = workspace.view();
-  document.documentElement.dataset.workspaceView = mode;
+  workspaceTabs.hidden = !(onHome || onMy);
+  if (onHome) workspaceTabHome.setAttribute("aria-current", "page"); else workspaceTabHome.removeAttribute("aria-current");
+  if (onMy) workspaceTabMy.setAttribute("aria-current", "page"); else workspaceTabMy.removeAttribute("aria-current");
+  const mode = (inWorkspace || onHome || onMy) ? workspace?.view() ?? "mini" : "mini";
+  if (inWorkspace || onHome || onMy) document.documentElement.dataset.workspaceView = mode;
+  else delete document.documentElement.dataset.workspaceView;
   document.documentElement.dataset.workspaceSection = onHome ? "home" : onMy ? "my" : "wanwu";
   const title = onHome ? "收藏工作台" : onMy ? "我的 · 收藏工作台" : "玩物不丧志";
   document.title = `${title} · ${mode === "mini" ? "小程序版" : "网页版"}`;
-  document.getElementById("workspaceTabs").hidden = !(onHome || onMy);
-  const homeTab = document.getElementById("workspaceTabHome");
-  const myTab = document.getElementById("workspaceTabMy");
-  homeTab.href = home.href;
-  if (onHome) homeTab.setAttribute("aria-current", "page"); else homeTab.removeAttribute("aria-current");
-  if (onMy) myTab.setAttribute("aria-current", "page"); else myTab.removeAttribute("aria-current");
   refreshWorkspaceHome?.();
   const buyerBackup = document.getElementById("workspaceBuyerData");
   if (buyerBackup) buyerBackup.href = workspace.url("legacyBuyer", { panel: "backup", from: "my" });
@@ -3951,12 +3953,14 @@ tabbar.addEventListener("click", (event) => {
   const button = event.target.closest("[data-route]");
   if (button) navigate(button.dataset.route);
 });
-document.getElementById("workspaceTabHome").addEventListener("click", event => {
-  if (!inWorkspace || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+function openWorkspaceHome(event) {
+  if (!operationStore.snapshot || !window.WanwuWorkspaceHome || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
   if (state.route !== "workspace-home") navigate("workspace-home");
-});
-document.getElementById("workspaceTabMy").addEventListener("click", () => {
+}
+workspaceHomeLink.addEventListener("click", openWorkspaceHome);
+workspaceTabHome.addEventListener("click", openWorkspaceHome);
+workspaceTabMy.addEventListener("click", () => {
   if (state.route !== "profile") navigate("profile");
 });
 workspace?.watch(refreshWorkspaceLayout);
@@ -4035,6 +4039,9 @@ content.addEventListener("scroll", () => {
 document.addEventListener('submit', event => { if (operationSaving) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);
 document.addEventListener('click', event => { if (operationSaving && event.target.closest('button,a,[role=button]')) { event.preventDefault(); event.stopImmediatePropagation(); showToast('正在保存，请稍候'); } }, true);
 window.wanwuReady = (async () => {
+  const legacyBackupRoute = /^#\/?backup(?:\?|$)/.test(location.hash);
+  const openBackupPanel = legacyBackupRoute || workspaceParams.get("panel") === "backup";
+  if (legacyBackupRoute || (openBackupPanel && !location.hash)) history.replaceState(history.state, "", "#/profile");
   state.route = currentRoute();
   refreshWorkspaceLayout();
   const { snapshot, migrated } = await operationStore.open(workspaceBusiness.loadLegacy);
@@ -4062,7 +4069,7 @@ window.wanwuReady = (async () => {
   }
   state.selectedYear = Math.max(businessYear(), ...state.records.map(yearOf).filter(Number.isInteger));
   if (!location.hash) history.replaceState(null, '', '#/dashboard');
-  if (inWorkspace && workspaceParams.get("panel") === "backup") {
+  if (openBackupPanel) {
     const openVault = () => {
       if (workspaceVaultFocused || state.route !== "profile") return;
       const vault = content.querySelector(".data-vault");
