@@ -1883,6 +1883,7 @@ function refreshWorkspaceLayout() {
   const onMy = externalMyRoutes.has(state.route);
   if (workspace) workspaceHomeLink.href = workspace.url("home");
   workspaceTabHome.href = workspaceHomeLink.href;
+  workspaceHomeLink.hidden = onHome || state.route === "profile";
   tabbar.hidden = onHome || onMy;
   workspaceTabs.hidden = !(onHome || onMy);
   if (onHome) workspaceTabHome.setAttribute("aria-current", "page"); else workspaceTabHome.removeAttribute("aria-current");

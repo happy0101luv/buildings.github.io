@@ -1,5 +1,3 @@
-.tabbar { grid-template-columns: repeat(6, minmax(0, 1fr)); padding-inline: 2px; }
-.tabbar button { min-width: 0; padding: 0 1px; white-space: nowrap; }
 .phone-shell.secondary-mode .floating-add { display: none; }
 .inv-page { padding: 18px 13px 30px; }
 .inv-page:not(.inv-secondary):not(.inv-detail) { padding-bottom: 34px; }

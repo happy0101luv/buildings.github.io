@@ -114,8 +114,8 @@ test("savings navigation and locked editing UI are wired into the mini program",
     readFile(new URL("../mini program/app.js", import.meta.url), "utf8"),
     readFile(new URL("../mini program/styles.css", import.meta.url), "utf8"),
   ]);
-  assert.match(html, /data-route="collection"[\s\S]*data-route="savings"[\s\S]*data-route="profile"/);
-  assert.match(css, /grid-template-columns:\s*repeat\(5, 1fr\)/);
+  assert.match(html, /id="tabbar"[\s\S]*data-route="collection"[\s\S]*data-route="savings"[\s\S]*<\/nav>\s*<nav[^>]*id="workspaceTabs"[\s\S]*id="workspaceTabMy"/);
+  assert.match(css, /grid-template-columns:\s*repeat\(5, minmax\(0, 1fr\)\)/);
   assert.match(source, /id="savingsNote"/);
   assert.match(source, /id="savingsEditDialog"/);
   assert.match(source, /\$\{profileSavingsCard\(\)\}[\s\S]*收藏画像/);

@@ -5696,12 +5696,24 @@ test("management and business pages use their own mobile navigation and reserve 
       const tabs = page.locator(onWorkspace ? "#workspaceTabs" : "#tabbar");
       await expect(tabs).toBeVisible();
       await expect(page.locator(onWorkspace ? "#tabbar" : "#workspaceTabs")).toBeHidden();
-      if (route !== "workspace-home") await expect(page.getByRole("link", { name: "返回首页", exact: true })).toBeInViewport();
+      const homeLink = page.locator("#workspaceHome");
+      if (route === "workspace-home" || route === "profile") await expect(homeLink).toBeHidden();
+      else await expect(homeLink).toBeInViewport();
       const items = tabs.locator(":is(a, button)");
       const labels = await items.allTextContents();
       assert.deepEqual(labels.map(label => label.trim()), onWorkspace ? ["首页", "我的"] : ["生活", "总览", "收藏", "投资看板", "储蓄"]);
       for (const item of await items.all()) await expect(item).toBeInViewport();
       const tabBox = await tabs.boundingBox();
+      if (!onWorkspace) {
+        const positions = await items.evaluateAll(nodes => nodes.map(node => {
+          const { left, right, width } = node.getBoundingClientRect();
+          return { left, right, width };
+        }));
+        const rightGap = tabBox.x + tabBox.width - positions.at(-1).right;
+        const leftGap = positions[0].left - tabBox.x;
+        assert.ok(rightGap <= 3 && Math.abs(rightGap - leftGap) <= 1, `${width}px ${route}: uneven navigation edges`);
+        assert.ok(positions.every(item => Math.abs(item.width - positions[0].width) <= 1), `${width}px ${route}: unequal tab widths`);
+      }
       const contentBox = await page.locator("#pageContent").boundingBox();
       assert.ok(contentBox.y + contentBox.height <= tabBox.y + 1, `${width}px ${route}: content overlaps navigation`);
       if (["add", "life-add"].includes(route)) {
@@ -5717,19 +5729,23 @@ test("management and business pages use their own mobile navigation and reserve 
     }
   }
 });
-test("workspace My and its log pages keep the mobile header home link", async t => {
+test("workspace My uses the bottom Home link while log pages keep their header navigation", async t => {
   const page = await pageFor(t, null, 320, false);
   await expect(page.locator("#workspaceTabMy")).toHaveAttribute("aria-current", "page");
-  const home = page.getByRole("link", { name: "返回首页", exact: true });
+  const home = page.locator("#workspaceHome");
+  const homeTab = page.locator("#workspaceTabHome");
+  await expect(home).toBeHidden();
+  await expect(homeTab).toBeVisible();
+  await homeTab.click();
+  await expect(homeTab).toHaveAttribute("aria-current", "page");
+  await page.locator("#workspaceTabMy").click();
+  await page.locator("#openOperationLogs").click();
   await expect(home).toBeInViewport();
   await expect(home).toHaveText("← 首页");
   await expect(home).toHaveAttribute("href", `${origin}/?view=mini`);
-  await expect(page.locator("#workspaceTabHome")).toBeVisible();
-  await page.locator("#openOperationLogs").click();
-  await expect(home).toBeInViewport();
   await expect(page.locator("#headerBack")).toBeVisible();
   await home.click();
-  await expect(page.locator("#workspaceTabHome")).toHaveAttribute("aria-current", "page");
+  await expect(homeTab).toHaveAttribute("aria-current", "page");
 });
 test("mobile Home and My use the same bottom navigation without moving it", async t => {
   const page = await pageFor(t, null, 320, false);
