@@ -1,10 +1,10 @@
 import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
-import '../mini%20program/data-utils.js?v=1.4.21';
+import '../mini%20program/data-utils.js?v=1.4.22';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.21';
+import '../mini%20program/buyer-backup.js?v=1.4.22';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { countOrderUnits, indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.21';
+import { countOrderUnits, indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.22';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -91,15 +91,20 @@ export function accounting(order) {
 
 export const statusOf = order => accounting(order).stage;
 
+let suffixes = new Map();
+export const orderSuffix = id => suffixes.get(id) ?? id.slice(-6);
+
 async function orderIndex(signal) {
   if (signal?.aborted) throw signal.reason || new DOMException('读取已取消', 'AbortError');
   const version = generation;
   const request = cached ??= ready().then(async () => {
     const initial = firstOrders;
     firstOrders = undefined;
-    if (initial) return indexOrderCards(initial.orders, initial.revision, accounting, initial.collections);
-    const { snapshot, revision } = await store.getState('current', { timeout: listReadTimeout });
-    return indexOrderCards(snapshot.buyerOrders ?? [], revision, accounting, snapshot.records);
+    const latest = initial ? null : await store.getState('current', { timeout: listReadTimeout });
+    const index = initial ? indexOrderCards(initial.orders, initial.revision, accounting, initial.collections)
+      : indexOrderCards(latest.snapshot.buyerOrders ?? [], latest.revision, accounting, latest.snapshot.records);
+    if (version === generation) suffixes = globalThis.MiniProgramData.orderSuffixes(index.cards);
+    return index;
   });
   const index = await request.catch(error => {
     if (cached === request) cached = undefined;

@@ -157,6 +157,10 @@ test("sale date validation preserves partial precision and prevents impossible r
   resold = L.setReceipt(resold, L.salePaymentState(resold).sale.id, { amount: 650, date: today }, { today });
   const summary = globalThis.MiniProgramData.summarizeCollectionRecords([resold]);
   assert.deepEqual([summary.soldRevenue, summary.soldCost, summary.realizedProfit], [620, 500, 120]);
+  const split = globalThis.MiniProgramData.summarizeCollectionRecords([resold], { separateReturns: true });
+  assert.deepEqual([split.soldRevenue, split.soldCost, split.realizedProfit], [650, 500, 150]);
+  assert.deepEqual(split.returnedSales.map(row => row.profitCents), [-3000]);
+  assert.equal(split.realizedProfit + split.returnedSales[0].profitCents / 100, summary.realizedProfit);
 });
 
 test("correcting an auto-complete installment reopens the expected balance, while explicit settlement stays closed", () => {

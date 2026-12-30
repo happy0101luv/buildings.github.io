@@ -1972,6 +1972,97 @@ test("signed buyer totals fit narrow screens, including selected orders and peri
   }
 });
 
+test("a returned collection sale keeps fees visible and links to its own timeline", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const ledger = MiniCollectionLedger;
+    let item = MiniInvestment.prepareRecord({ id:"manual", name:"独立藏品", category:"其他", status:"已卖出",
+      quantity:3, price:600, paid:600, soldPrice:960, soldDate:"2026-02-01", date:"2026-01-01" });
+    item = ledger.syncSale(item, null);
+    const id = ledger.salesOf(item)[0].id;
+    item = ledger.setReceipt(item, id, { amount:945, date:"2026-02-04" });
+    item = ledger.recordBuyerRefund(item, id, { amount:960, date:"2026-04-15", returned:true });
+    await persistAllData([item], [], "独立售出退款");
+    navigate("collection");
+  });
+  await page.locator("[data-status=已卖出]").click();
+  await expect(page.locator(".sale-headline")).toHaveText("-¥15");
+  await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 0 件");
+  await page.locator(".full-returns summary").click();
+  await page.locator("[data-return-record]").click();
+  await expect(page.locator("#collectionTimeline")).toContainText("买家退款");
+});
+
+test("sold collection counts full returns separately and subtracts postage once on resale", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:430,height:932} });
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => persistAllData([MiniInvestment.prepareRecord({ id:"batch", name:"同批",
+    quantity:3, category:"其他", price:600, paid:600, status:"已入库", date:"2026-01-01" })], [], "售后"));
+  const buyer = await open(context, "buyer");
+  const recordSale = returned => buyer.evaluate(async returned => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const order = normalizeRecord({ id:crypto.randomUUID(), name:"同批", collectionId:"batch", collectionUnits:3,
+      cost:60000, buyer:"小林", purchaseDate:"2026-01-01", sold:true, channel:"xianyu", dealDate:"2026-02-01",
+      shippedDate:"2026-02-02", confirmedDate:"2026-02-03", payoutDate:"2026-02-04", price:96000,
+      payoutAmount:94500, expectedFee:1500, shippingBasis:"by-method",
+      ...(returned ? { sellerPostage:0, mailMode:"collect", returnedUnits:3,
+        adjustments:[{ id:crypto.randomUUID(), date:"2026-04-15", cents:-96000 }] }
+        : { mailMode:"included", sellerPostage:2000, courierTotal:2000, sellerPostageDate:"2026-02-02" }) });
+    await saveRecord(order);
+    return order.id;
+  }, returned);
+  const sold = async () => {
+    await page.reload();
+    await page.waitForFunction(() => Boolean(window.wanwuReady));
+    await page.evaluate(async () => { await window.wanwuReady; navigate("collection"); });
+    await page.locator("[data-status=已卖出]").click();
+  };
+  const id = await recordSale(true);
+  await sold();
+  await expect(page.locator(".sale-headline")).toHaveText("-¥15");
+  await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 0 件");
+  await page.locator(".full-returns summary").click();
+  await page.locator("[data-return-order]").click();
+  await expect(page.locator("[data-buyer-detail]")).toContainText(id);
+  await recordSale(false);
+  await sold();
+  await expect(page.locator(".sale-headline")).toHaveText("+¥310");
+  await expect(page.locator(".sold-freight")).toContainText("¥20");
+  await expect(page.locator(".full-returns summary")).toContainText("损益 -¥15");
+  await page.locator(".full-returns summary").click();
+  assert.ok(await page.locator("#floatingAdd").evaluate(el =>
+    el.getBoundingClientRect().bottom <= document.querySelector("#pageContent").getBoundingClientRect().top));
+  await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 3 件");
+  assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).profit), 31000);
+});
+
+test("buyer order suffix collisions stay distinct and copying uses the actual whole ID", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const page = await open(context, "buyer");
+  const ids = ["ffc15884-e96f-49d1-a5cf-052f2fed4391", "ac131664-e96f-49d1-a5cf-052fa4ed4391"];
+  await page.evaluate(async ids => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (const id of ids) await saveRecord(normalizeRecord({ id, name:"同名", buyer:"小林", purchaseDate:"2026-01-01", cost:20000 }));
+  }, ids);
+  await page.reload();
+  await expect(page.locator(".card-suffix")).toHaveCount(2);
+  assert.deepEqual((await page.locator(".card-suffix").allTextContents()).sort(), ["#2fed4391", "#a4ed4391"]);
+  await page.locator('[data-record="' + ids[1] + '"].card-title').click();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable:true,
+      value:{ writeText:async value => { window.testCopiedId = value; } } });
+  });
+  await page.locator("[data-copy-order]").click();
+  await expect(page.locator(".order-copy")).toContainText("订单号已复制");
+  assert.equal(await page.evaluate(() => window.testCopiedId), ids[1]);
+  await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { value:undefined }); });
+  await page.locator("[data-copy-order]").click();
+  await expect(page.locator(".order-copy input")).toHaveValue(ids[1]);
+});
+
 test("buyer status changes keep the toolbar and scroll position stable until the latest query completes", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:1440,height:730}, isMobile:false });
   const page = await open(context, "buyer");

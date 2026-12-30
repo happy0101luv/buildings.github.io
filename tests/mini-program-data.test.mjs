@@ -27,6 +27,29 @@ test("receipt searches normalize buyer names, respect explicit suffixes and reta
   assert.deepEqual(find(""), rows);
 });
 
+test("combined receipt terms must match one order within its batch and month", () => {
+  const rows = [
+    { order:{ id:"first-ab1234", buyer:"小林", dealDate:"2026-02-14" } },
+    { order:{ id:"second-ab5678", buyer:"小王", dealDate:"2026-03-14" } },
+    { id:"direct" },
+  ];
+  const find = (query, month) => globalThis.MiniProgramData.filterReceiptLines(collection({ name:"RX-78" }), rows, query, month);
+  assert.deepEqual(find("小林　＃ ＡＢ１２３４ RX-78"), [rows[0]]);
+  assert.deepEqual(find("AB1234 小林", "2026-02"), [rows[0]]);
+  assert.deepEqual(find("小林 #ab5678"), []);
+  assert.deepEqual(find("小林 #ab1234", "2026-03"), []);
+  assert.deepEqual(find("RX-78 #"), []);
+  assert.deepEqual(find("RX-78"), rows);
+});
+
+test("order suffixes extend collisions only, including deeper and case-insensitive ones", () => {
+  const ids = ["first-ab123456", "second-AB123456", "other-123456", "plain-987654"];
+  const labels = globalThis.MiniProgramData.orderSuffixes(ids.map(id => ({ id })));
+  assert.equal(labels.size, 3);
+  assert.equal(new Set(ids.map(id => labels.get(id)?.toLowerCase())).size, 4);
+  assert.ok(ids.slice(0, 3).every(id => id.endsWith(labels.get(id))));
+});
+
 test("receipt months use deal dates, keep undated rows apart and intersect buyer searches", () => {
   const { filterReceiptLines, receiptQueryMonth } = globalThis.MiniProgramData;
   const rows = [

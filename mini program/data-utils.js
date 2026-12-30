@@ -509,18 +509,38 @@
   function filterReceiptLines(record, lines, query, month = "") {
     if (month) lines = lines.filter(line => receiptMonth(line) === month);
     const needle = categoryKey(query);
-    if (!needle) return lines;
-    const explicitId = needle.startsWith("#");
-    const suffix = needle.replace(/^#\s*/, "");
-    // The displayed six-character suffix is a search term, never an order identity.
-    const hits = lines.filter(({ order }) => {
-      if (!order) return false;
-      const id = categoryKey(order.id);
-      if (explicitId) return Boolean(suffix) && id.endsWith(suffix);
-      return categoryKey(order.buyer).includes(needle) || id === needle || (needle.length >= 4 && id.endsWith(needle));
-    });
-    if (explicitId || hits.length) return hits;
-    return collectionSearchText(record).includes(needle) ? lines : [];
+    if (!needle || !lines.length) return lines;
+    const shared = collectionSearchText(record);
+    const candidates = lines.map(line => ({ line, id: categoryKey(line.order?.id), buyer: categoryKey(line.order?.buyer) }));
+    // Prefer order-specific hits over the batch name. All such terms must match the same order.
+    let hits = candidates;
+    for (const word of needle.replace(/#\s+/g, "#").split(" ")) {
+      const explicit = word.startsWith("#");
+      const match = ({ id, buyer }) => explicit ? word.length > 1 && id.endsWith(word.slice(1))
+        : buyer.includes(word) || id === word || (word.length >= 4 && id.endsWith(word));
+      if (!explicit && shared.includes(word) && !candidates.some(match)) continue;
+      hits = hits.filter(match);
+      if (!hits.length) break;
+    }
+    return hits.map(({ line }) => line);
+  }
+
+  // Extend only colliding display numbers. Navigation, search and copying always use the actual ID.
+  function orderSuffixes(orders) {
+    const groups = new Map();
+    const extended = new Map();
+    for (const { id } of orders) {
+      const key = categoryKey(id.slice(-6));
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(id);
+    }
+    for (const ids of groups.values()) {
+      if (ids.length < 2) continue;
+      let width = 8;
+      while (ids.some(id => id.length > width) && new Set(ids.map(id => categoryKey(id.slice(-width)))).size < ids.length) width += 2;
+      for (const id of ids) extended.set(id, id.slice(-width));
+    }
+    return extended;
   }
 
   function resetCollectionFilters(filters) {
@@ -544,7 +564,7 @@
     });
   }
 
-  function summarizeCollectionRecords(records) {
+  function summarizeCollectionRecords(records, { separateReturns = false } = {}) {
     const ledger = globalScope.MiniCollectionLedger;
     const investment = globalScope.MiniInvestment;
     const summary = (Array.isArray(records) ? records : []).reduce((result, record) => {
@@ -553,7 +573,21 @@
       const paid = collectionPaidCents(record);
       const paidNet = ledger ? ledger.totals(ledger.paymentRows(record)).paidNet : investment?.netPaidCents(record) ?? paid;
       const payment = ledger?.salePaymentState(record);
-      const sales = ledger?.saleRows(record) || [];
+      let sales = ledger?.saleRows(record) || [];
+      if (separateReturns && sales.length && record.saleTransactions?.some(sale => sale.returned)) {
+        const groups = new Map(ledger.salesOf(record).filter(sale => sale.returned).map(sale => [sale.id, []]));
+        sales = sales.filter(row => {
+          const history = groups.get(row.saleId);
+          if (!history) return true;
+          history.push(row);
+          return false;
+        });
+        for (const rows of groups.values()) {
+          const receipt = rows.find(row => row.type === "sale");
+          if (!receipt) continue;
+          result.returnedSales.push({ record, receipt, profitCents: receipt.costCents == null ? null : ledger.totals(rows).profit });
+        }
+      }
       const postedSale = sales.find(row => row.type === "sale" && row.saleId === payment?.sale?.id);
       result.totalCount += itemQuantity;
       result.totalPaid += paid;
@@ -580,6 +614,7 @@
       if (collectionPreorderStage(record) === "arrival") result.arrivalPendingCount += 1;
       return result;
     }, {
+      ...(separateReturns ? { returnedSales: [] } : {}),
       totalCount: 0,
       totalPaid: 0,
       paidNet: 0,
@@ -835,6 +870,7 @@
   globalScope.MiniProgramData = {
     canonicalizeRecordCategories,
     categoryKey,
+    orderSuffixes,
     collectionScopeLabel,
     currentMonthKey,
     currencyCents,

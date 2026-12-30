@@ -170,7 +170,7 @@ body:has(.quick-profit:not([hidden])) .record-list :is(input, button) { scroll-m
 .card-title { padding: 0; border: 0; text-align: left; background: transparent; font: inherit; font-weight: 730; overflow-wrap: anywhere; }
 .card-title:hover { color: var(--red-dark); }
 .card-meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-.card-suffix { white-space: nowrap; font: 12px ui-monospace, monospace; }
+.card-suffix { overflow-wrap: anywhere; font: 12px ui-monospace, monospace; }
 .card-bottom { align-items: flex-end; }
 .card-money { display: flex; flex-wrap: wrap; gap: 8px 19px; margin: 0; }
 .card-money div { display: grid; gap: 4px; }
@@ -236,6 +236,11 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 .detail-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .detail-actions .button { min-height: 40px; padding-inline: 13px; }
 .detail-body { min-height: 0; flex: 1; }
+.order-copy { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
+.order-copy button { font-size: inherit; min-height: 36px; padding: 5px 10px; }
+.order-copy span { min-width: 0; }
+.order-copy input { width: 100%; font: 16px ui-monospace, monospace; }
+#orderDetail .dialog-kicker { overflow-wrap: anywhere; }
 .detail-profit { margin: 0 0 11px; padding: 12px 14px; }
 .detail-profit p { margin-top: 4px; color: var(--muted); font-size: 13px; }
 .detail-profit > strong { font-size: clamp(20px, 5vw, 28px); font-variant-numeric: tabular-nums; }

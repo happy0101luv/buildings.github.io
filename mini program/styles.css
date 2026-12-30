@@ -1251,6 +1251,12 @@ html[data-workspace-view="web"] .page:has(>.inv-recent-empty)>.dashboard-cash{gr
 .payment-choice label { min-height: 42px; display: flex; align-items: center; gap: 8px; border-top: 1px solid #eeeae3; font-size: 14px; cursor: pointer; }
 .payment-choice input { accent-color: #bb2629; width: 17px; height: 17px; }
 .workspace-dialog-actions [data-workspace-alternate]:disabled { opacity: .48; }
+.investment-card .sold-freight, .full-returns { margin: 12px 0 0; font-size: 13px; line-height: 1.55; color: #d6d1cc; }
+.full-returns { border-top: 1px solid #423f3b; }
+.full-returns summary { padding: 12px 0 6px; cursor: pointer; font-weight: 700; }
+.full-returns button { display: flex; align-items: center; justify-content: space-between; gap: 10px; width: 100%; min-height: 44px; padding: 8px 0; border: 0; background: transparent; color: #fff; text-align: start; font: inherit; overflow-wrap: anywhere; }
+.full-returns strong { flex: none; max-width: 48%; text-align: end; }
+.full-returns small { display: block; color: #c4bfb9; font-size: 12px; }
 .investment-card .batch-cost + p { margin: 12px 0 2px; font-size: 12px; line-height: 1.55; }
 /* Keep the first candidate visible when the safe action receives focus. */
 @media (min-height: 465px) {
