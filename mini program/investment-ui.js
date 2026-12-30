@@ -15,7 +15,11 @@
     return { boardMonth: date.slice(0, 7), boardDate: date, calendarMonth: date.slice(0, 7), calendarDate: date, calendarYear: Number(date.slice(0, 4)), scheduleType: "payment", search: "", category: "全部分类", eventType: "all", monthlyMonth: date.slice(0, 7), monthlySearch: "", monthlyType: "all", monthlyLimit: 20, monthlyMode: "list", monthlyDate: date, monthlyRangeDate: "", monthlyScope: "month", monthlyCategory: "全部分类", monthlyDayLimit: 20, monthlyScroll: { list: 0, calendar: 0 }, monthlyChartCollapsed: false, noteSearch: "", noteCategory: "全部分类", preorderFilter: "active", saleFilter: "active", noteLimit: 20, scheduleLimit: 20, ...saved };
   }
   const view = () => state.investment;
-  function persistView() { try { sessionStorage.setItem(VIEW_KEY, JSON.stringify(view())); } catch {} }
+  function persistView() {
+    // Pending text belongs to its browser history entry, not a new records page.
+    const { monthlySearchDraft, noteDraft, ...saved } = view();
+    try { sessionStorage.setItem(VIEW_KEY, JSON.stringify(saved)); } catch {}
+  }
   function refresh(keepScroll = true) {
     const scroll = content.scrollTop;
     persistView();
@@ -257,10 +261,17 @@
   }
   function loadRecordPage(event, limitKey, selector) {
     const offset = view()[limitKey];
+    // Dated and undated schedules each have their own slice of the same size.
+    const previous = limitKey === "scheduleLimit" && event.detail === 0
+      ? new Set(Array.from(content.querySelectorAll(selector), row => row.dataset.invDetail)) : null;
     view()[limitKey] += 20;
-    refreshRecords(true);
+    if (limitKey === "noteLimit") {
+      refresh(true);
+      rememberRouteState();
+    } else refreshRecords(true);
     if (event.detail !== 0) return;
-    const first = content.querySelectorAll(selector)[offset];
+    const rows = content.querySelectorAll(selector);
+    const first = previous ? Array.from(rows).find(row => !previous.has(row.dataset.invDetail)) : rows[offset];
     first?.focus({ preventScroll: true });
     first?.scrollIntoView({ block: "nearest", behavior: "instant" });
     rememberRouteState();
@@ -289,6 +300,7 @@
     rememberRouteState();
   }
   function enterRecords(patch, focus = "") {
+    if (Object.hasOwn(patch, "monthlySearch")) patch = { ...patch, monthlySearchDraft: null };
     const next = { ...view(), ...patch };
     navigate("investment-records", { ...recordsParams(next), focus, investmentContext: patch });
   }
@@ -322,7 +334,7 @@
     const isList = view().monthlyMode === "list";
     const focus = new URLSearchParams(location.hash.split("?")[1] || "").get("focus");
     if (focus) queueMicrotask(() => focusSchedule());
-    return `<section class="page inv-page inv-secondary investment-records-page monthly-investment-page"><section class="trend-card monthly-trend-card ${view().monthlyChartCollapsed ? "records-chart-collapsed" : ""}">${trendChartMarkup(month, { full: true })}<button type="button" class="records-chart-toggle" data-records-chart-toggle aria-expanded="${!view().monthlyChartCollapsed}">${view().monthlyChartCollapsed ? "展开全年趋势图" : "收起全年趋势图"}</button><p class="inv-footnote">汇总为所选整月，图表与汇总不受下方筛选影响。</p>${isList ? `<button type="button" class="monthly-calendar-link" data-monthly-calendar ${hasDue ? "" : "disabled"}>${hasDue ? "查看本月补款安排 ›" : "本月暂无补款安排"}</button>` : ""}<div class="records-view-tabs" role="tablist" aria-label="投资记录视图">${[["list", "明细视图"], ["calendar", "日历视图"]].map(([mode, title]) => `<button type="button" role="tab" data-records-view="${mode}" aria-selected="${view().monthlyMode === mode}" class="${view().monthlyMode === mode ? "active" : ""}">${title}</button>`).join("")}</div><form class="inv-filter-form" data-monthly-search><label class="search-box"><i data-lucide="search"></i><input name="search" value="${escapeHtml(view().monthlySearch)}" placeholder="搜索商品、系列或付款说明" aria-label="搜索投资记录" /></label><div class="records-filter-actions"><select name="category" data-records-category aria-label="投资记录分类">${categoryOptions(view().monthlyCategory)}</select><button type="submit" class="inv-small-button">搜索</button><button type="button" data-monthly-reset>重置</button></div></form><div class="monthly-type-tabs" role="group" aria-label="投资事件类型">${[["all", "全部"], ["purchase", "购买"], ["balance", "实际补款"], ["due", "预计补款"], ...(view().monthlyType === "refund" || events.some(event => event.eventType === "refund") ? [["refund", "商家退款"]] : [])].map(([value, title]) => `<button type="button" class="${view().monthlyType === value ? "active" : ""}" data-monthly-type="${value}" aria-pressed="${view().monthlyType === value}"><span>${title}</span><b>${counts[value]}</b></button>`).join("")}</div>${isList ? `<section class="trend-month-details monthly-list"><header class="monthly-list-heading"><h3>${month.slice(0, 4)} 年 ${month.slice(5, 7)} 月明细</h3><span>${filtered.length} 条</span></header>${view().monthlyScope === "day" ? `<div class="records-range"><span>当前范围：${formatDate(view().monthlyRangeDate)}</span><button type="button" data-records-whole-month>查看整月 ›</button></div>` : ""}${view().monthlySearch || view().monthlyType !== "all" || view().monthlyCategory !== "全部分类" ? '<p class="inv-footnote">以下为当前条件的筛选结果。</p>' : ""}${filtered.length ? filtered.slice(0, view().monthlyLimit).map(trendEventRow).join("") : empty(events.length ? "没有符合条件的记录，可重置筛选查看" : "这个月暂无投资记录")}${filtered.length > view().monthlyLimit ? `<button type="button" class="inv-load-more" data-monthly-load>加载更多明细（${Math.min(view().monthlyLimit, filtered.length)}/${filtered.length}）</button>` : ""}</section>` : `<section class="records-calendar-body">${calendarMarkup(true)}</section>`}</section>${isList ? "" : `<p class="records-schedule-note">下方为全年履约安排，按搜索与分类筛选；购买／补款类型只影响上方资金记录，到货不新增投入。</p>${history.state?.wanwuParent?.startsWith("#/investment-records?") && new URLSearchParams(history.state.wanwuParent.split("?")[1]).get("view") === "list" ? '<button type="button" class="inv-outline-button" data-records-return>返回明细视图</button>' : ""}${scheduleMarkup()}`}</section>`;
+    return `<section class="page inv-page inv-secondary investment-records-page monthly-investment-page"><section class="trend-card monthly-trend-card ${view().monthlyChartCollapsed ? "records-chart-collapsed" : ""}">${trendChartMarkup(month, { full: true })}<button type="button" class="records-chart-toggle" data-records-chart-toggle aria-expanded="${!view().monthlyChartCollapsed}">${view().monthlyChartCollapsed ? "展开全年趋势图" : "收起全年趋势图"}</button><p class="inv-footnote">汇总为所选整月，图表与汇总不受下方筛选影响。</p>${isList ? `<button type="button" class="monthly-calendar-link" data-monthly-calendar ${hasDue ? "" : "disabled"}>${hasDue ? "查看本月补款安排 ›" : "本月暂无补款安排"}</button>` : ""}<div class="records-view-tabs" role="tablist" aria-label="投资记录视图">${[["list", "明细视图"], ["calendar", "日历视图"]].map(([mode, title]) => `<button type="button" role="tab" data-records-view="${mode}" aria-selected="${view().monthlyMode === mode}" class="${view().monthlyMode === mode ? "active" : ""}">${title}</button>`).join("")}</div><form class="inv-filter-form" data-monthly-search><label class="search-box"><i data-lucide="search"></i><input name="search" value="${escapeHtml(view().monthlySearchDraft ?? view().monthlySearch)}" placeholder="搜索商品、系列或付款说明" aria-label="搜索投资记录" /></label><div class="records-filter-actions"><select name="category" data-records-category aria-label="投资记录分类">${categoryOptions(view().monthlyCategory)}</select><button type="submit" class="inv-small-button">搜索</button><button type="button" data-monthly-reset>重置</button></div><p class="inv-footnote" role="status" data-monthly-draft hidden></p></form><div class="monthly-type-tabs" role="group" aria-label="投资事件类型">${[["all", "全部"], ["purchase", "购买"], ["balance", "实际补款"], ["due", "预计补款"], ...(view().monthlyType === "refund" || events.some(event => event.eventType === "refund") ? [["refund", "商家退款"]] : [])].map(([value, title]) => `<button type="button" class="${view().monthlyType === value ? "active" : ""}" data-monthly-type="${value}" aria-pressed="${view().monthlyType === value}"><span>${title}</span><b>${counts[value]}</b></button>`).join("")}</div>${isList ? `<section class="trend-month-details monthly-list"><header class="monthly-list-heading"><h3>${month.slice(0, 4)} 年 ${month.slice(5, 7)} 月明细</h3><span>${filtered.length} 条</span></header>${view().monthlyScope === "day" ? `<div class="records-range"><span>当前范围：${formatDate(view().monthlyRangeDate)}</span><button type="button" data-records-whole-month>查看整月 ›</button></div>` : ""}${view().monthlySearch || view().monthlyType !== "all" || view().monthlyCategory !== "全部分类" ? '<p class="inv-footnote">以下为当前条件的筛选结果。</p>' : ""}${filtered.length ? filtered.slice(0, view().monthlyLimit).map(trendEventRow).join("") : empty(events.length ? "没有符合条件的记录，可重置筛选查看" : "这个月暂无投资记录")}${filtered.length > view().monthlyLimit ? `<button type="button" class="inv-load-more" data-monthly-load>加载更多明细（${Math.min(view().monthlyLimit, filtered.length)}/${filtered.length}）</button>` : ""}</section>` : `<section class="records-calendar-body">${calendarMarkup(true)}</section>`}</section>${isList ? "" : `<p class="records-schedule-note">下方为全年履约安排，按搜索与分类筛选；购买／补款类型只影响上方资金记录，到货不新增投入。</p>${history.state?.wanwuParent?.startsWith("#/investment-records?") && new URLSearchParams(history.state.wanwuParent.split("?")[1]).get("view") === "list" ? '<button type="button" class="inv-outline-button" data-records-return>返回明细视图</button>' : ""}${scheduleMarkup()}`}</section>`;
   }
   function notesView(kind) {
     const isSale = kind === "sale";
@@ -344,7 +356,7 @@
     const count = !isSale && filter === "active"
       ? `${preorderTaskTotal(records).total} 个待办 · 涉及 ${records.length} 件藏品` : `${records.length} 件藏品`;
     const options = isSale ? [["active", "全部待卖"], ["planned", "待上架"], ["listed", "已上架"], ["paused", "暂停出售"], ["sold", "已售出"], ["all", "全部记录"]] : [["active", "全部待办"], ["payment", "待补款"], ["arrival", "待到货"], ["buyer", "待买家确认"], ["receipt", "待到账"], ["settlement", "待结清"], ["refund", "待退款"], ["completed", "已完成"], ["cancelled", "预定已取消"]];
-    return `<section class="page inv-page inv-secondary"><div class="inv-intro"><p class="eyebrow">${isSale ? "RESALE NOTES" : "PREORDER NOTES"}</p><h2>${isSale ? "闲鱼待卖" : "预定待办"} <small>${count}</small></h2><p>${isSale ? "为准备出手的藏品记好价格与进度。" : "补款和到货，每一项都有着落。"}</p></div>${isSale ? `<button class="inv-outline-button" type="button" data-inv-add-sale>＋ 添加待卖藏品</button>` : ""}<form class="inv-filter-form" data-inv-filter="${kind}"><label class="search-box"><i data-lucide="search"></i><input name="search" value="${escapeHtml(view().noteSearch)}" placeholder="搜索名称、系列" aria-label="搜索${isSale ? "闲鱼待卖" : "预定待办"}" /></label><div class="inv-filter-row"><select name="status" aria-label="便签状态">${options.map(([value, title]) => `<option value="${value}" ${filter === value ? "selected" : ""}>${title}</option>`).join("")}</select><select name="category" aria-label="便签分类">${categoryOptions(view().noteCategory)}</select><button class="inv-small-button" type="submit">筛选</button><button type="button" data-inv-reset="notes">重置</button></div></form><div class="inv-notes-list">${records.length ? records.slice(0, view().noteLimit).map((record) => recordCard(record, kind)).join("") : empty(emptyMessage)}</div>${records.length > view().noteLimit ? `<button type="button" class="inv-load-more" data-inv-load="notes">加载更多（已显示${view().noteLimit}/${records.length}）</button>` : ""}</section>`;
+    return `<section class="page inv-page inv-secondary"><div class="inv-intro"><p class="eyebrow">${isSale ? "RESALE NOTES" : "PREORDER NOTES"}</p><h2>${isSale ? "闲鱼待卖" : "预定待办"} <small>${count}</small></h2><p>${isSale ? "为准备出手的藏品记好价格与进度。" : "补款和到货，每一项都有着落。"}</p></div>${isSale ? `<button class="inv-outline-button" type="button" data-inv-add-sale>＋ 添加待卖藏品</button>` : ""}<form class="inv-filter-form" data-inv-filter="${kind}"><label class="search-box"><i data-lucide="search"></i><input name="search" value="${escapeHtml(view().noteSearch)}" placeholder="搜索名称、系列" aria-label="搜索${isSale ? "闲鱼待卖" : "预定待办"}" /></label><div class="inv-filter-row"><select name="status" aria-label="便签状态">${options.map(([value, title]) => `<option value="${value}" ${filter === value ? "selected" : ""}>${title}</option>`).join("")}</select><select name="category" aria-label="便签分类">${categoryOptions(view().noteCategory)}</select><button class="inv-small-button" type="submit">筛选</button><button type="button" data-inv-reset="notes">重置</button></div><p class="inv-footnote" role="status" hidden></p></form><div class="inv-notes-list">${records.length ? records.slice(0, view().noteLimit).map((record) => recordCard(record, kind)).join("") : empty(emptyMessage)}</div>${records.length > view().noteLimit ? `<button type="button" class="inv-load-more" data-inv-load="notes">加载更多（已显示${view().noteLimit}/${records.length}）</button>` : ""}</section>`;
   }
   function preorderLifecycleMarkup(record) {
     const cancellation = record.preorderCancellation;
@@ -702,8 +714,64 @@
     enterRecords({ monthlyMonth: view().boardMonth, monthlyMode: "calendar", monthlyDate: view().boardDate, monthlyScope: "month", monthlyRangeDate: "", monthlySearch: "", monthlyCategory: "全部分类", monthlyType: "all", monthlyLimit: 20, monthlyDayLimit: 20, monthlyScroll: { list: 0, calendar: 0 }, scheduleType: "payment", scheduleLimit: 20 });
   }
   function openNotes(kind) {
-    Object.assign(view(), { noteLimit: 20, noteSearch: "", noteCategory: "全部分类", preorderFilter: "active", saleFilter: "active" });
+    Object.assign(view(), { noteLimit: 20, noteDraft: null, noteSearch: "", noteCategory: "全部分类", preorderFilter: "active", saleFilter: "active" });
     navigate(kind === "sale" ? "sale-notes" : "preorder-notes");
+  }
+  function bindFilterDraft(form, save, message) {
+    const hint = form.querySelector("[role=status]");
+    const updateHint = () => {
+      const text = message();
+      hint.hidden = !text;
+      if (hint.textContent !== text) hint.textContent = text;
+    };
+    let timer;
+    const changed = event => {
+      if (!form.isConnected) return;
+      save();
+      updateHint();
+      clearTimeout(timer);
+      if (!event.isComposing) timer = setTimeout(() => {
+        if (form.isConnected) rememberRouteState();
+      }, 160);
+    };
+    updateHint();
+    const input = form.elements.namedItem("search");
+    input.addEventListener("input", changed);
+    input.addEventListener("compositionend", changed);
+    if (form.hasAttribute("data-inv-filter")) form.addEventListener("change", changed);
+  }
+  function bindNoteFilters(form) {
+    const kind = form.dataset.invFilter;
+    const filter = kind === "sale" ? "saleFilter" : "preorderFilter";
+    const { search, status, category } = form.elements;
+    const draft = view().noteDraft;
+    if (draft?.kind === kind) {
+      search.value = draft.search;
+      for (const select of [status, category]) {
+        const value = draft[select.name];
+        if (Array.from(select.options).some(item => item.value === value)) select.value = value;
+      }
+    }
+    const changed = () => search.value.trim() !== view().noteSearch.trim()
+      || status.value !== view()[filter] || category.value !== view().noteCategory;
+    bindFilterDraft(form, () => {
+      view().noteDraft = { kind, search: search.value, status: status.value, category: category.value };
+    }, () => changed() ? "点筛选应用新条件，当前结果保持不变" : "");
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      Object.assign(view(), { noteSearch: search.value.trim(), noteCategory: category.value,
+        [filter]: status.value, noteLimit: 20, noteDraft: null });
+      refresh(false);
+      content.querySelector("[data-inv-filter] [type=submit]")?.focus({ preventScroll: true });
+      rememberRouteState();
+    });
+    form.querySelector("[data-inv-reset]").addEventListener("click", event => {
+      Object.assign(view(), { noteSearch: "", noteCategory: "全部分类", preorderFilter: "active",
+        saleFilter: "active", noteLimit: 20, noteDraft: null });
+      refresh(false);
+      if (!event.detail) content.querySelector("[data-inv-filter] [name=search]")?.focus({ preventScroll: true });
+      rememberRouteState();
+    });
   }
   function bind() {
     content.querySelector("[data-monthly-month]")?.addEventListener("change", event => {
@@ -721,28 +789,38 @@
       Object.assign(view(), { monthlyType: button.dataset.monthlyType, monthlyLimit: 20, monthlyDayLimit: 20 });
       refreshRecordFilters(event.detail === 0 ? "[data-monthly-type].active" : "");
     }));
-    const applyRecordFilters = (form, focusSelector) => {
-      const data = new FormData(form);
-      Object.assign(view(), {
-        monthlySearch: String(data.get("search") || "").trim(), monthlyCategory: String(data.get("category") || "全部分类"),
-        monthlyLimit: 20, monthlyDayLimit: 20, scheduleLimit: 20
+    const form = content.querySelector("[data-monthly-search]");
+    if (form) {
+      const input = form.elements.namedItem("search");
+      bindFilterDraft(form, () => {
+        view().monthlySearchDraft = input.value;
+      }, () => {
+        const current = view().monthlySearch;
+        if (input.value.trim() === current) return "";
+        return current ? "点搜索更新结果，当前搜索为「" + current + "」" : "点搜索应用关键词";
       });
-      refreshRecordFilters(focusSelector);
-    };
-    content.querySelector("[data-monthly-search]")?.addEventListener("submit", event => {
-      event.preventDefault();
-      applyRecordFilters(event.currentTarget, "[data-monthly-search] [type=submit]");
-    });
-    content.querySelector("[data-records-category]")?.addEventListener("change", event => {
-      applyRecordFilters(event.target.form, "[data-records-category]");
-    });
-    content.querySelector("[data-monthly-reset]")?.addEventListener("click", event => {
-      Object.assign(view(), {
-        monthlySearch: "", monthlyCategory: "全部分类", monthlyType: "all", monthlyScope: "month",
-        monthlyRangeDate: "", monthlyLimit: 20, monthlyDayLimit: 20, scheduleLimit: 20
+      const apply = focusSelector => {
+        Object.assign(view(), {
+          monthlyCategory: form.elements.namedItem("category").value,
+          monthlyLimit: 20, monthlyDayLimit: 20, scheduleLimit: 20
+        });
+        refreshRecordFilters(focusSelector);
+      };
+      form.addEventListener("submit", event => {
+        event.preventDefault();
+        view().monthlySearch = input.value.trim();
+        view().monthlySearchDraft = null;
+        apply("[data-monthly-search] [type=submit]");
       });
-      refreshRecordFilters(event.detail === 0 ? "[data-monthly-search] [name=search]" : "");
-    });
+      form.querySelector("[data-records-category]").addEventListener("change", () => apply("[data-records-category]"));
+      form.querySelector("[data-monthly-reset]").addEventListener("click", event => {
+        Object.assign(view(), {
+          monthlySearch: "", monthlySearchDraft: null, monthlyCategory: "全部分类", monthlyType: "all",
+          monthlyScope: "month", monthlyRangeDate: "", monthlyLimit: 20, monthlyDayLimit: 20, scheduleLimit: 20
+        });
+        refreshRecordFilters(event.detail === 0 ? "[data-monthly-search] [name=search]" : "");
+      });
+    }
     content.querySelector("[data-monthly-load]")?.addEventListener("click", event =>
       loadRecordPage(event, "monthlyLimit", ".monthly-list .trend-detail-row"));
     content.querySelector("[data-records-day-load]")?.addEventListener("click", event =>
@@ -751,10 +829,19 @@
     content.querySelectorAll("[data-records-view]").forEach((button) => button.addEventListener("click", () => switchRecordsMode(button.dataset.recordsView)));
     content.querySelector("[data-records-day-details]")?.addEventListener("click", () => switchRecordsMode("list", { day: true }));
     content.querySelector("[data-records-whole-month]")?.addEventListener("click", () => { Object.assign(view(), { monthlyScope: "month", monthlyRangeDate: "", monthlyLimit: 20 }); refreshRecords(true); });
-    content.querySelector("[data-records-chart-toggle]")?.addEventListener("click", () => { view().monthlyChartCollapsed = !view().monthlyChartCollapsed; refreshRecords(true); });
+    content.querySelector("[data-records-chart-toggle]")?.addEventListener("click", event => {
+      view().monthlyChartCollapsed = !view().monthlyChartCollapsed;
+      refreshRecords(true, event.detail === 0 ? "[data-records-chart-toggle]" : "");
+    });
     content.querySelector("[data-records-return]")?.addEventListener("click", () => { if (history.state?.wanwuParent?.startsWith("#/investment-records?") && new URLSearchParams(history.state.wanwuParent.split("?")[1]).get("view") === "list") goBack(); else switchRecordsMode("list"); });
     content.querySelectorAll("[data-inv-detail]").forEach((card) => {
-      const open = (event) => { if (event.target.closest("[data-inv-action]")) return; navigate("record-detail", { id: card.dataset.invDetail, kind: card.dataset.detailKind || "preorder" }); };
+      const open = event => {
+        if (event.target.closest("[data-inv-action]")) return;
+        navigate("record-detail", {
+          id: card.dataset.invDetail, kind: card.dataset.detailKind || "preorder",
+          listFocus: listRowFocus(card, event)
+        });
+      };
       card.addEventListener("click", open);
       if (card.tagName !== "BUTTON") card.addEventListener("keydown", (event) => { if (event.target !== card) return; if (["Enter", " "].includes(event.key)) { event.preventDefault(); open(event); } });
     });
@@ -797,15 +884,19 @@
     content.querySelector("[data-inv-year]")?.addEventListener("change", event => {
       setRecordsMonth(`${event.target.value}-${view().monthlyMonth.slice(5, 7)}`, { keepScroll: true, focusSelector: "[data-inv-year]" });
     });
-    content.querySelectorAll("[data-inv-schedule]").forEach((button) => button.addEventListener("click", () => { view().scheduleType = button.dataset.invSchedule; view().scheduleLimit = 20; refreshRecords(true); focusSchedule(); }));
-    content.querySelectorAll("[data-inv-filter]").forEach((form) => form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      const data = new FormData(form);
-      Object.assign(view(), { noteSearch: String(data.get("search") || ""), noteCategory: data.get("category"), [form.dataset.invFilter === "sale" ? "saleFilter" : "preorderFilter"]: data.get("status"), noteLimit: 20 });
-      refresh(false);
+    content.querySelectorAll("[data-inv-schedule]").forEach(button => button.addEventListener("click", event => {
+      if (view().scheduleType === button.dataset.invSchedule) return;
+      view().scheduleType = button.dataset.invSchedule;
+      view().scheduleLimit = 20;
+      refreshRecords(true, event.detail === 0 ? "[data-inv-schedule].active" : "");
+      if (event.detail !== 0) focusSchedule();
     }));
-    content.querySelectorAll("[data-inv-reset]").forEach((button) => button.addEventListener("click", () => { Object.assign(view(), { noteSearch: "", noteCategory: "全部分类", preorderFilter: "active", saleFilter: "active", noteLimit: 20 }); refresh(false); }));
-    content.querySelectorAll("[data-inv-load]").forEach((button) => button.addEventListener("click", () => { view()[button.dataset.invLoad === "notes" ? "noteLimit" : "scheduleLimit"] += 20; if (button.dataset.invLoad === "notes") refresh(); else refreshRecords(true); }));
+    const notes = content.querySelector("[data-inv-filter]");
+    if (notes) bindNoteFilters(notes);
+    content.querySelectorAll("[data-inv-load]").forEach(button => button.addEventListener("click", event => {
+      if (button.dataset.invLoad === "notes") loadRecordPage(event, "noteLimit", ".inv-notes-list .inv-note");
+      else loadRecordPage(event, "scheduleLimit", ".inv-schedule .inv-note");
+    }));
     content.querySelector("[data-inv-add-sale]")?.addEventListener("click", () => {
       const records = state.records.filter((record) => !record.archived && !record.preorderCancellation && !I.latestPreorderSale(record)?.confirmedDate
         && !buyerSale(record) && !I.pendingPreorderSale(record) && record.status !== "已卖出" && !["planned", "listed"].includes(record.sale?.status));

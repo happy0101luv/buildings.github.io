@@ -6258,6 +6258,12 @@ test("B shares search category and payment event ids in both views without chang
   await expect(page.locator("[data-records-category]")).toHaveValue(targetCategory);
   await page.locator('[data-inv-date="2026-12-03"][data-scope="calendar"]').click();
   assert.deepEqual(await page.locator(".inv-day-events [data-event-id]").evaluateAll((nodes) => nodes.map((node) => node.dataset.eventId)), ids);
+  const secondPayment = page.locator(".inv-day-events [data-event-id]").nth(1);
+  await secondPayment.press("Enter");
+  await expect(page.locator(".inv-detail")).toBeVisible();
+  await page.locator("#headerBack").click();
+  await expect(secondPayment).toBeFocused();
+  await expect(secondPayment).toHaveAttribute("data-event-id", ids[1]);
   await expect(page.locator(".monthly-summary strong")).toHaveText(["¥370", "¥10,002,338"]);
   await expect(page.locator(".inv-schedule .inv-note")).toHaveCount(1);
   await expect(page.locator(".inv-schedule .inv-note")).toContainText("P12");

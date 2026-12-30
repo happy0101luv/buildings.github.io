@@ -3182,6 +3182,164 @@ test("clearing an actual deposit followed by a note edit preserves blank versus 
     state.savings.transactions.map(row => row.amount)]), [0,0,[200,-200]]);
 });
 
+async function openInvestmentList(t) {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = Array.from({ length: 43 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "event-" + i, name: "模型" + (i + 1), category: "其他", price: 5, paid: 5, status: "已入库", date
+    }, null, date));
+    await persistAllData(rows, [], "投资返回与搜索测试");
+    location.hash = "#/investment-records?month=2026-12&view=list&type=all";
+  });
+  await page.locator("[data-monthly-load]").waitFor();
+  return page;
+}
+
+test("investment back restores the keyboard event in a paged list without forcing touch focus", async t => {
+  const page = await openInvestmentList(t);
+  const rows = page.locator(".monthly-list .trend-detail-row");
+  await page.locator("[data-monthly-load]").press("Enter");
+  await expect(rows.nth(20)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(rows.nth(21)).toBeFocused();
+  // Compare exact positions with the row fully visible, away from either sticky edge.
+  await rows.nth(21).evaluate(row => row.scrollIntoView({ block: "center", behavior: "instant" }));
+  await page.waitForFunction(() => content.scrollTop > 0 && !content.classList.contains("is-scrolling")
+    && history.state?.scrollTop === content.scrollTop);
+  const top = await page.evaluate(() => content.scrollTop);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".inv-detail")).toBeVisible();
+  await page.goBack();
+  await expect(rows).toHaveCount(40);
+  await expect(rows.nth(21)).toBeFocused();
+  assert.equal(await page.evaluate(() => content.scrollTop), top);
+  await page.keyboard.press("Tab");
+  await expect(rows.nth(22)).toBeFocused();
+  // Simulate opening the next item while its Tab scroll is still pending.
+  await rows.nth(22).evaluate(row => content.scrollBy({
+    top: row.getBoundingClientRect().top - content.getBoundingClientRect().bottom, behavior: "instant"
+  }));
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".inv-detail")).toBeVisible();
+  await page.goBack();
+  await expect(rows.nth(22)).toBeFocused();
+  await page.waitForFunction(() => document.activeElement.getBoundingClientRect().bottom
+    <= content.getBoundingClientRect().bottom + 1);
+  await rows.nth(22).tap();
+  await expect(page.locator(".inv-detail")).toBeVisible();
+  await page.locator("#headerBack").tap();
+  await expect(rows).toHaveCount(40);
+  await expect(rows.nth(22)).not.toBeFocused();
+});
+
+test("investment search draft survives chart, view, category and reload without changing applied results", async t => {
+  const page = await openInvestmentList(t);
+  const input = page.locator("[data-monthly-search] [name=search]");
+  const hint = page.locator("[data-monthly-draft]");
+  const rows = page.locator(".monthly-list .trend-detail-row");
+  await input.fill("模型1");
+  const toggle = page.locator("[data-records-chart-toggle]");
+  await toggle.press("Enter");
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(input).toHaveValue("模型1");
+  await page.locator("[data-records-view=calendar]").tap();
+  await expect(input).toHaveValue("模型1");
+  await page.locator("[data-records-category]").selectOption("其他");
+  await page.locator("[data-records-view=list]").tap();
+  await expect(input).toHaveValue("模型1");
+  await expect(hint).toBeVisible();
+  await expect(rows).toHaveCount(20);
+  assert.equal(await page.evaluate(() => state.investment.monthlySearch), "");
+  await input.fill("模型12");
+  await page.waitForFunction(() => history.state?.investment?.monthlySearchDraft === "模型12");
+  await page.reload();
+  await expect(input).toHaveValue("模型12");
+  await expect(rows).toHaveCount(20);
+  await input.fill("模型1");
+  await input.press("Enter");
+  await expect(rows).toHaveCount(11);
+  await expect(hint).toBeHidden();
+  await input.fill("");
+  await page.locator("[data-records-chart-toggle]").tap();
+  await expect(input).toHaveValue("");
+  await expect(hint).toContainText("模型1");
+  await expect(rows).toHaveCount(11);
+  await page.locator("[data-monthly-reset]").press("Enter");
+  await expect(input).toHaveValue("");
+  await expect(hint).toBeHidden();
+  await expect(rows).toHaveCount(20);
+});
+
+test("investment notes preserve pending filters across paging and only apply on submit", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = Array.from({ length: 24 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "note-" + i, name: "模型" + (i + 1), category: "其他", price: 25, paid: 5,
+      status: "预定中", preorderChannel: "淘宝", date
+    }, null, date));
+    await persistAllData(rows, [], "待办筛选测试");
+    navigate("preorder-notes");
+  });
+  const form = page.locator("[data-inv-filter]");
+  const input = form.locator("[name=search]");
+  const category = form.locator("[name=category]");
+  const rows = page.locator(".inv-notes-list .inv-note");
+  await input.fill("模型12");
+  await category.selectOption("其他");
+  await page.locator("[data-inv-load=notes]").press("Enter");
+  await expect(rows).toHaveCount(24);
+  await expect(rows.nth(20)).toBeFocused();
+  await expect(input).toHaveValue("模型12");
+  await expect(category).toHaveValue("其他");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".inv-detail")).toBeVisible();
+  await page.goBack();
+  await expect(rows.nth(20)).toBeFocused();
+  await expect(input).toHaveValue("模型12");
+  await input.press("Enter");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("模型12");
+  await expect(form.locator("[role=status]")).toBeHidden();
+  await input.fill("新草稿");
+  await form.locator("[data-inv-reset]").press("Enter");
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue("");
+  await expect(rows).toHaveCount(20);
+});
+
+test("investment schedule paging finds the first new undated item and keeps an active tab expanded", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = Array.from({ length: 28 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "plan-" + i, name: "模型" + i, category: "其他", price: 25, paid: 5, date,
+      status: "预定中", preorderChannel: "淘宝", dueDate: i < 5 ? "2026-12-29" : ""
+    }, null, date));
+    await persistAllData(rows, [], "混合排期测试");
+    location.hash = "#/investment-records?month=2026-12&view=calendar&type=all";
+  });
+  const schedule = page.locator(".inv-schedule .inv-note");
+  await expect(schedule).toHaveCount(25);
+  await page.locator("[data-inv-load=schedule]").press("Enter");
+  await expect(page.locator(".inv-undated .inv-note").nth(20)).toBeFocused();
+  await page.locator("[data-inv-schedule=payment]").tap();
+  await expect(schedule).toHaveCount(28);
+  const arrival = page.locator("[data-inv-schedule=arrival]");
+  await arrival.press("Enter");
+  await expect(arrival).toBeFocused();
+  await expect(schedule).toHaveCount(0);
+});
+
 test("investment navigation keeps the focused month, visible filter and loaded rows across repeated actions", async t => {
   const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
   await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));

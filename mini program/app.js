@@ -832,6 +832,8 @@ function rememberRouteState({ listFocus = null } = {}) {
 function restoreRouteState() {
   MiniInvestmentUI.closeDialog();
   if (history.state?.investment) state.investment = { ...state.investment, ...history.state.investment };
+  state.investment.monthlySearchDraft = history.state?.investment?.monthlySearchDraft ?? null;
+  state.investment.noteDraft = history.state?.investment?.noteDraft ?? null;
   if (history.state?.dashboard) {
     for (const key of Object.keys(dashboardRouteState())) if (history.state.dashboard[key] !== undefined) state[key] = history.state.dashboard[key];
   }
@@ -3425,17 +3427,20 @@ function render({ keepScroll = false } = {}) {
   if (pendingWorkspaceRefresh && !workspaceRefreshBlocked()) void refreshWorkspaceData().catch(() => {});
 }
 
-const listRowSelector = "[data-record-id], [data-expense-id]";
+const listRowSelector = "[data-record-id], [data-expense-id], [data-inv-detail]";
 const listRowAction = row => row.querySelector(".buyer-card-open") || row;
+
+function listRowFocus(row, event) {
+  // Only keyboard and assistive activations should restore a focus ring on Back.
+  if (event.detail) return null;
+  const index = Array.from(content.querySelectorAll(listRowSelector)).indexOf(row);
+  const { recordId, expenseId, invDetail, eventId, detailKind } = row.dataset;
+  return { index, recordId, expenseId, invDetail, eventId, detailKind };
+}
 
 function bindListRow(row, open) {
   const action = listRowAction(row);
-  const activate = event => {
-    // Keyboard and assistive clicks have no pointer click count.
-    if (event.detail) return open(null);
-    const index = Array.from(content.querySelectorAll(listRowSelector)).indexOf(row);
-    open({ index, recordId: row.dataset.recordId, expenseId: row.dataset.expenseId });
-  };
+  const activate = event => open(listRowFocus(row, event));
   action.addEventListener("click", activate);
   if (action.tagName !== "BUTTON") action.addEventListener("keydown", event => {
     if (event.key !== "Enter" && event.key !== " ") return;
@@ -3444,12 +3449,25 @@ function bindListRow(row, open) {
   });
 }
 
-function restoreListFocus({ index, recordId, expenseId }) {
+function restoreListFocus({ index, recordId, expenseId, invDetail, eventId, detailKind }) {
   const rows = Array.from(content.querySelectorAll(listRowSelector));
-  const row = rows.find(el => el.dataset.recordId === recordId && el.dataset.expenseId === expenseId)
-    || rows[Math.min(index, rows.length - 1)];
-  const target = row ? listRowAction(row) : content.querySelector("#activitySearch, #lifeSearch, #collectionSearch, #ledgerSearch");
+  // A single item may have several payments in the same list.
+  const matches = ({ dataset: data }) => data.recordId === recordId && data.expenseId === expenseId
+    && data.invDetail === invDetail && data.eventId === eventId && data.detailKind === detailKind;
+  const row = rows[index] && matches(rows[index]) ? rows[index]
+    : rows.find(matches) || rows[Math.min(index, rows.length - 1)];
+  const target = row ? listRowAction(row) : content.querySelector("#activitySearch, #lifeSearch, #collectionSearch, #ledgerSearch, [data-monthly-reset], [data-inv-filter] input");
   target?.focus({ preventScroll: true });
+  // A fast Enter can interrupt Tab scrolling before the new row becomes visible.
+  if (invDetail && row) requestAnimationFrame(() => {
+    if (!row.isConnected || document.activeElement !== target) return;
+    const bounds = content.getBoundingClientRect();
+    const tabs = content.querySelector(".records-view-tabs")?.getBoundingClientRect();
+    const top = tabs && tabs.top <= bounds.top + 1 ? tabs.bottom : bounds.top;
+    const box = row.getBoundingClientRect();
+    if (box.top < top - 1) content.scrollBy({ top: box.top - top - 4, behavior: "instant" });
+    else if (box.bottom > bounds.bottom + 1) content.scrollBy({ top: box.bottom - bounds.bottom + 4, behavior: "instant" });
+  });
 }
 
 function focusNextPage(list, offset) {
@@ -6060,7 +6078,7 @@ content.addEventListener("scroll", () => {
     content.classList.remove("is-scrolling");
     // Chromium can snapshot reload state before pagehide. Write the settled
     // list position once, without overwriting newer search or pagination state.
-    if (route === location.hash && ["life", "collection", "collection-ledger", "buyer-orders"].includes(state.route)
+    if (route === location.hash && ["life", "collection", "collection-ledger", "buyer-orders", "investment-records", "preorder-notes", "sale-notes"].includes(state.route)
         && history.state?.scrollTop !== content.scrollTop) {
       history.replaceState({ ...history.state, scrollTop: content.scrollTop }, "");
     }
