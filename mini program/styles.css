@@ -531,7 +531,9 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .category-manager-foot .category-reset { color: var(--soft); }
 .list-meta { display: flex; justify-content: space-between; align-items: center; margin: 11px 0; color: var(--muted); font-size: 12px; font-weight: 700; }
 .collection-cover-status { margin: 0 0 10px; color: var(--muted); font-size: 12px; line-height: 1.5; }
-.view-switch { display: flex; padding: 2px; border: 1px solid #d6d2cc; border-radius: 7px; background: #edeae4; }
+#collectionResultCount { min-width: 0; margin-right: 8px; }
+#collectionResultCount .applied-query { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
+.view-switch { flex: none; display: flex; padding: 2px; border: 1px solid #d6d2cc; border-radius: 7px; background: #edeae4; }
 .view-switch button { height: 30px; padding: 0 12px; border: 0; border-radius: 5px; background: transparent; font-size: 11px; font-weight: 800; color: var(--muted); }
 .view-switch button.active { background: #fff; color: #111; }
 .record-list.grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }

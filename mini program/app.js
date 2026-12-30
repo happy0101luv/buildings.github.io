@@ -92,6 +92,19 @@ let pendingCoverAuditResult;
 const recoveredCollectionCovers = new Map();
 let localProfileData;
 
+function initialCollectionFilters() {
+  return {
+    collectionSearch: "",
+    collectionSearchDraft: "",
+    collectionStatus: "全部",
+    collectionReceiptOnly: false,
+    collectionReceiptMonth: "",
+    collectionChannel: "",
+    openReceiptBatches: [],
+    collectionCategory: "全部分类",
+  };
+}
+
 const state = {
   route: "dashboard",
   investment: MiniInvestmentUI.initialState(),
@@ -108,14 +121,7 @@ const state = {
   dashboardPeriod: "year",
   dashboardTrendMonth: Number(MiniInvestment.today().slice(5, 7)),
   dashboardTrendExpanded: false,
-  collectionSearch: "",
-  collectionSearchDraft: "",
-  collectionStatus: "全部",
-  collectionReceiptOnly: false,
-  collectionReceiptMonth: "",
-  collectionChannel: "",
-  openReceiptBatches: [],
-  collectionCategory: "全部分类",
+  ...initialCollectionFilters(),
   collectionCategories: [],
   categoryManagerOpen: false,
   collectionView: "list",
@@ -760,6 +766,13 @@ function currentRoute() {
 function navigate(route, options = {}) {
   if (!ROUTES.includes(route)) return;
   rememberRouteState();
+  // Explicit full-list links start a new history entry. Ordinary tab changes
+  // and Back still use the previous search, scroll position and selection.
+  const collection = route === "collection" && options.fullList
+    ? { ...initialCollectionFilters(), collectionView: state.collectionView } : undefined;
+  const life = route === "life" && options.fullList
+    ? { lifeYear: "all", lifeMonth: businessMonth(), lifePeriod: "year", lifeCategory: "全部", lifeSearch: "", lifeLimit: 40 } : undefined;
+  if (collection || life) Object.assign(state, collection || life);
   MiniInvestmentUI.closeDialog();
   if (options.investmentContext) Object.assign(state.investment, options.investmentContext);
   if (options.ledger) state.ledger = options.ledger;
@@ -787,7 +800,7 @@ function navigate(route, options = {}) {
   if (location.hash === nextHash && !options.ledger) render();
   else {
     const buyerFromMy = buyerDetailRoutes.has(route) && (state.route === "profile" || buyerDetailRoutes.has(state.route) && history.state?.buyerFromMy);
-    history.pushState({ wanwuParent: location.hash, buyerFromMy, activitySearch: options.activitySearch, receiptTarget: options.receiptTarget, activeTab: history.state?.activeTab, editingId: state.editingId, editingExpenseId: state.editingExpenseId, addReturnRoute: state.addReturnRoute, investment: structuredClone(state.investment), dashboard: dashboardRouteState() }, "", nextHash);
+    history.pushState({ wanwuParent: location.hash, buyerFromMy, collection, life, activitySearch: options.activitySearch, receiptTarget: options.receiptTarget, activeTab: history.state?.activeTab, editingId: state.editingId, editingExpenseId: state.editingExpenseId, addReturnRoute: state.addReturnRoute, investment: structuredClone(state.investment), dashboard: dashboardRouteState() }, "", nextHash);
     render();
   }
 }
@@ -2100,19 +2113,23 @@ function matchedSaleRecord(record, index, orders) {
   return `<div class="receipt-entry sale-matches">${recordCard(record, index, { saleMatches })}${links}</div>`;
 }
 
-function applyCollectionSearch(picker = "") {
+function applyCollectionSearch(query, { preserveDraft = false } = {}) {
+  const pending = preserveDraft && state.collectionSearchDraft.trim() !== state.collectionSearch;
+  let next = query.trim();
   if (state.collectionStatus === "已卖出") {
-    const { month, search, channel, clearMonth, clearChannel } = MiniProgramData.splitSalesQuery(state.collectionSearchDraft, state.collectionReceiptOnly);
-    if ((month || clearMonth) && picker !== "month") state.collectionReceiptMonth = month;
-    if ((channel || clearChannel) && picker !== "channel") state.collectionChannel = channel;
+    const { month, search, channel, clearMonth, clearChannel } = MiniProgramData.splitSalesQuery(next, state.collectionReceiptOnly);
+    if (month || clearMonth) state.collectionReceiptMonth = month;
+    if (channel || clearChannel) state.collectionChannel = channel;
     if (clearMonth || clearChannel) {
-      // A reset command alone behaves like the corresponding picker. A new
-      // keyword supplied alongside it replaces the old query.
+      // A reset alone retains the previous keywords. A new query replaces them.
       const previous = clearMonth ? MiniProgramData.parseReceiptQuery(state.collectionSearch).search : state.collectionSearch;
-      state.collectionSearchDraft = search || previous;
-    } else if (month || channel) state.collectionSearchDraft = search;
+      next = search || previous;
+    } else if (month || channel) next = search;
+    const parsed = MiniProgramData.parseReceiptQuery(next);
+    if (parsed.issue || (!state.collectionReceiptOnly && parsed.month)) state.collectionReceiptMonth = "";
   }
-  state.collectionSearch = state.collectionSearchDraft.trim();
+  state.collectionSearch = next.trim();
+  if (!pending) state.collectionSearchDraft = state.collectionSearch;
 }
 
 function receiptChannelPicker(current) {
@@ -2208,7 +2225,6 @@ function receiptOrderNote(search, pendingLines, orderIds) {
 }
 
 function collectionView() {
-  applyCollectionSearch();
   const soldOnly = state.collectionStatus === "已卖出";
   const receiptOnly = soldOnly && state.collectionReceiptOnly;
   const pendingByRecord = new Map();
@@ -2223,7 +2239,6 @@ function collectionView() {
   // shortcut separately remembers the month to return to on the receipts tab.
   const saleQuery = receiptOnly ? null : receiptQuery;
   const saleMonth = saleQuery?.month || "";
-  if (saleMonth || dateIssue) state.collectionReceiptMonth = "";
   const selectedMonth = receiptOnly ? state.collectionReceiptMonth : "";
   const returnMonth = soldOnly && !receiptOnly ? state.collectionReceiptMonth : "";
   const channel = soldOnly ? state.collectionChannel : "";
@@ -3196,7 +3211,7 @@ function render({ keepScroll = false } = {}) {
   const editId = params.get("edit") || "";
   if (params.get("review") && !history.state?.reviewOpened) {
     if (state.route === "collection" && params.get("review") === "receipts") {
-      Object.assign(state, { collectionStatus: "已卖出", collectionReceiptOnly: true, collectionReceiptMonth: "", collectionChannel: "", collectionSearch: "", collectionSearchDraft: "", collectionCategory: "全部分类", collectionView: "list" });
+      Object.assign(state, initialCollectionFilters(), { collectionStatus: "已卖出", collectionReceiptOnly: true, collectionView: "list" });
     }
     if (state.route === "collection-ledger" && params.get("review") === "history") {
       Object.assign(state.ledger, { filter: "history", year: "all", period: "year", source: "", search: "" });
@@ -3332,7 +3347,8 @@ function bindCommonButtons() {
   input?.addEventListener("compositionend", updateActivity);
   content.querySelectorAll("[data-go]").forEach(button => button.addEventListener("click", () => {
     const activitySearch = button.dataset.go === "buyer-orders" ? content.querySelector("#ledgerSearch, #activitySearch")?.value : "";
-    navigate(button.dataset.go, { activitySearch });
+    const fullList = button.dataset.go === "collection" || button.dataset.go === "life";
+    navigate(button.dataset.go, { activitySearch, fullList });
   }));
   content.querySelector(".notice-btn")?.addEventListener("click", () => {
     const { total, preorders } = WanwuWorkspaceHome.taskSummary(state);
@@ -3423,32 +3439,53 @@ function bindCollectionEvents() {
   });
   const count = content.querySelector("#collectionResultCount");
   const previousCount = count.textContent;
+  const syncPrompt = () => {
+    clearSearch.hidden = !search.value && !state.collectionSearch;
+    const pending = search.value.trim() !== state.collectionSearch;
+    count.textContent = pending ? "点搜索更新结果" : previousCount;
+    if (pending && state.collectionSearch) {
+      const active = document.createElement("span");
+      active.className = "applied-query";
+      active.textContent = "当前搜索：" + state.collectionSearch;
+      active.title = state.collectionSearch;
+      count.append(active);
+    }
+  };
+  syncPrompt();
+  let draftTimer;
   const updateDraft = event => {
+    if (!search.isConnected) return;
     state.collectionSearchDraft = search.value;
-    clearSearch.hidden = !search.value;
-    count.textContent = search.value.trim() === state.collectionSearch ? previousCount : "点搜索更新结果";
-    if (event.isComposing || search.value || !state.collectionSearch) return;
-    // Backspace should clear the applied filter without interrupting Chinese input.
-    refreshCollectionFilters(document.activeElement === search ? "#collectionSearch" : "");
+    syncPrompt();
+    clearTimeout(draftTimer);
+    if (event.isComposing) return;
+    if (!search.value && state.collectionSearch) {
+      // Backspace is an explicit clear, except while composing Chinese text.
+      state.collectionSearch = "";
+      refreshCollectionFilters(document.activeElement === search ? "#collectionSearch" : "");
+      return;
+    }
+    draftTimer = setTimeout(() => {
+      if (search.isConnected) rememberRouteState();
+    }, 160);
   };
   search.addEventListener("input", updateDraft);
   search.addEventListener("compositionend", updateDraft);
   content.querySelector("#collectionSearchForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
+    applyCollectionSearch(search.value);
     search.blur();
     refreshCollectionFilters();
   });
   const setReceiptFilter = (only, leavingSales = false, shortcut = false) => {
-    applyCollectionSearch();
-    // Both sold tabs understand order queries. Drop them only when leaving the sales scope.
-    if (leavingSales && state.collectionSearch
-        && !MiniProgramData.filterCollectionRecords(state.records, { search: state.collectionSearch }).length) {
-      state.collectionSearch = state.collectionSearchDraft = "";
-    }
+    // Interpret only the committed query when switching between sales scopes.
+    let query = state.collectionSearch;
+    if (leavingSales && query && !MiniProgramData.filterCollectionRecords(state.records, { search: query }).length) query = "";
     // Only the amount shortcut carries the month through an all-time profit view.
     if (!only && !shortcut) state.collectionReceiptMonth = "";
     if (leavingSales) state.collectionChannel = "";
     state.collectionReceiptOnly = only;
+    applyCollectionSearch(query, { preserveDraft: true });
   };
   content.querySelectorAll("[data-status]").forEach((button) => button.addEventListener("click", () => {
     const leavingSales = state.collectionStatus === "已卖出" && button.dataset.status !== "已卖出";
@@ -3462,16 +3499,13 @@ function bindCollectionEvents() {
   };
   content.querySelector("#receiptMonth")?.addEventListener("change", event => {
     if (!event.target.isConnected || !state.collectionReceiptOnly) return;
-    // A deliberate picker change wins over a month still present in the draft.
-    applyCollectionSearch("month");
     const parsed = MiniProgramData.parseReceiptQuery(state.collectionSearch);
-    if (parsed.issue) state.collectionSearchDraft = parsed.search;
+    if (parsed.issue) applyCollectionSearch(parsed.search, { preserveDraft: true });
     state.collectionReceiptMonth = event.target.value;
     refreshCollectionFilters("#receiptMonth");
   });
   content.querySelector("#receiptChannel")?.addEventListener("change", event => {
     if (!event.target.isConnected || state.collectionStatus !== "已卖出") return;
-    applyCollectionSearch("channel");
     state.collectionChannel = event.target.value;
     refreshCollectionFilters("#receiptChannel");
   });
@@ -3488,10 +3522,10 @@ function bindCollectionEvents() {
   }));
   content.querySelectorAll("[data-deal-month]").forEach(button => button.addEventListener("click", () => {
     const month = button.dataset.dealMonth;
-    const { search } = MiniProgramData.parseReceiptQuery(state.collectionSearchDraft);
+    const { search } = MiniProgramData.parseReceiptQuery(state.collectionSearch);
     state.collectionReceiptMonth = state.collectionReceiptOnly ? month : "";
     const token = month.length === 2 || month.length === 5 ? receiptMonthLabel(month) : month;
-    state.collectionSearchDraft = state.collectionReceiptOnly ? search : (token + " " + search).trim();
+    applyCollectionSearch(state.collectionReceiptOnly ? search : (token + " " + search), { preserveDraft: true });
     refreshCollectionFilters();
   }));
   content.querySelector("#relaxReceiptFilters")?.addEventListener("click", () => {
@@ -5409,10 +5443,7 @@ function bindProfileEvents() {
     const categories = DEFAULT_COLLECTION_CATEGORIES.map((name) => ({ name, hidden: false }));
     try {
       await persistAllData([], [], "清空收藏与生活记账", categories, state.savings);
-      state.collectionStatus = "全部";
-      state.collectionReceiptOnly = false;
-      state.collectionReceiptMonth = state.collectionChannel = "";
-      state.collectionCategory = "全部分类";
+      Object.assign(state, initialCollectionFilters());
       state.failedCovers.clear();
       state.coverRetries.clear();
       state.selectedYear = businessYear();

@@ -574,6 +574,131 @@ test("collection controls hold their screen position through category, status, v
   await expect(last).toBeInViewport({ ratio: 0.95 });
 });
 
+test("collection search drafts survive view changes and navigation without changing results", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-03-01";
+    await persistAllData(["甲", "乙"].map((name, i) => MiniInvestment.prepareRecord({
+      id: "model-" + i, name, date, category: "高达模型", price: 30, paid: 30, status: "已入库"
+    }, null, date)), [], "搜索草稿");
+    navigate("collection");
+  });
+  const search = page.locator("#collectionSearch");
+  const count = page.locator("#collectionResultCount");
+  const rows = page.locator(".record-list [data-record-id]");
+  await search.fill("甲");
+  await page.locator("[data-list-view=grid]").click();
+  await expect(count).toHaveText("点搜索更新结果");
+  await expect(rows).toHaveCount(2);
+  await page.locator("#collectionSearchButton").click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.first()).toContainText("甲");
+  await search.fill("乙");
+  await page.locator("#manageCategories").click();
+  await page.locator("#finishCategoryManager").click();
+  await page.locator('[data-category="高达模型"]').click();
+  await page.locator('[data-status="已入库"]').click();
+  await expect(rows.first()).toContainText("甲");
+  await rows.first().click();
+  await expect(page.locator(".inv-detail")).toBeVisible();
+  await page.locator("#headerBack").click();
+  await expect(search).toHaveValue("乙");
+  await expect(rows.first()).toContainText("甲");
+  await page.reload();
+  await expect(search).toHaveValue("乙");
+  await expect(count).toContainText("点搜索更新结果");
+  await expect(count.locator(".applied-query")).toHaveText("当前搜索：甲");
+  await expect(rows.first()).toContainText("甲");
+  await search.press("Enter");
+  await expect(rows.first()).toContainText("乙");
+  await expect(count).toHaveText("当前显示 1 件");
+  await search.fill("");
+  await expect(rows).toHaveCount(2);
+  await expect(search).toBeFocused();
+});
+
+test("month activity opens the full collection without changing previous archive history", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }));
+  await page.locator("#wanwuEntry").click();
+  await page.waitForFunction(() => Boolean(window.wanwuReady));
+  await page.evaluate(() => window.wanwuReady);
+  await page.evaluate(async () => {
+    const date = MiniInvestment.today();
+    await persistAllData(["甲", "乙"].map((name, i) => MiniInvestment.prepareRecord({
+      id: "model-" + i, name, date, category: i ? "其他" : "机娘", price: 30, paid: 30, status: "已入库"
+    }, null, date)), [], "本月新增");
+    navigate("collection");
+  });
+  const search = page.locator("#collectionSearch");
+  await page.locator("[data-list-view=grid]").click();
+  await page.locator('[data-status="待补款"]').click();
+  await page.locator('[data-category="机娘"]').click();
+  await search.fill("甲");
+  await search.press("Enter");
+  await search.fill("草稿");
+  await page.evaluate(() => workspaceHomeLink.click());
+  await page.locator("[data-activity=collection]").click();
+  await page.locator("#activitySearch").fill("乙");
+  await expect(page.locator(".activity-summary")).toContainText("匹配 1 件");
+  await page.locator("[data-go=collection]").click();
+  await expect(search).toHaveValue("");
+  await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 2 件");
+  await expect(page.locator(".showcase-item")).toHaveCount(2);
+  await expect(page.locator("[data-status].active")).toHaveText("全部");
+  await expect(page.locator("[data-category].active")).toHaveText("全部分类");
+  await page.goBack();
+  await expect(page.locator("#activitySearch")).toHaveValue("乙");
+  await page.goBack();
+  await expect(page.locator("[data-activity=collection]")).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("[data-status].active")).toHaveText("待补款");
+  await expect(page.locator("[data-category].active")).toHaveText("机娘");
+  await expect(search).toHaveValue("草稿");
+  assert.equal(await page.evaluate(() => state.collectionSearch), "甲");
+  await page.goForward();
+  await page.goForward();
+  await page.goForward();
+  await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 2 件");
+});
+
+test("all life bills from month activity clear stale year, category and text without altering Back", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }));
+  await page.locator("#wanwuEntry").click();
+  await page.waitForFunction(() => Boolean(window.wanwuReady));
+  await page.evaluate(() => window.wanwuReady);
+  const lastYear = await page.evaluate(async () => {
+    const date = MiniInvestment.today();
+    const year = String(Number(date.slice(0, 4)) - 1);
+    await persistAllData([], [
+      { id: "rent", name: "房租", date: year + "-12-02", amount: 800, category: "住" },
+      { id: "food", name: "午饭", date, amount: 19, category: "食" },
+      { id: "metro", name: "地铁", date, amount: 5, category: "行" }
+    ], "全部账单");
+    navigate("life");
+    return year;
+  });
+  const year = page.locator("#lifeYearSelect");
+  const search = page.locator("#lifeSearch");
+  await year.selectOption(lastYear);
+  await page.locator('[data-life-category="住"]').click();
+  await search.fill("房租");
+  await expect(page.locator("#lifeExpenseResults")).toContainText("匹配 1 笔");
+  await page.locator("#workspaceHome").click();
+  await page.locator("[data-activity=life]").click();
+  await expect(page.locator(".activity-summary")).toContainText("共 2 笔");
+  await page.locator("[data-go=life]").click();
+  await expect(year).toHaveValue("all");
+  await expect(search).toHaveValue("");
+  await expect(page.locator("[data-life-category].active")).toHaveText("全部");
+  await expect(page.locator(".expense-card")).toHaveCount(3);
+  await page.goBack();
+  await page.goBack();
+  await page.goBack();
+  await expect(year).toHaveValue(lastYear);
+  await expect(search).toHaveValue("房租");
+  await expect(page.locator("[data-life-category].active")).toHaveText("住");
+});
+
 test("month activity keeps the latest settled position and loaded pages on reload", async t => {
   const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
   await page.evaluate(async () => {
@@ -2495,6 +2620,10 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await search.fill("乙");
   await expect(page.locator("#collectionResultCount")).toContainText("点搜索更新结果");
   await page.locator("[data-list-view=list]").click();
+  await expect(total).toHaveText("¥194");
+  await expect(search).toHaveValue("乙");
+  await expect(page.locator("#collectionResultCount")).toContainText("点搜索更新结果");
+  await search.press("Enter");
   await expect(total).toHaveText("¥315");
   await search.fill("");
   await expect(total).toHaveText("¥509");
