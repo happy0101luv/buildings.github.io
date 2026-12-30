@@ -2,9 +2,9 @@ import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
 import '../mini%20program/data-utils.js?v=1.4.4';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.8';
+import '../mini%20program/buyer-backup.js?v=1.4.9';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.8';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.9';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -44,6 +44,8 @@ async function readCurrent() {
   await ready();
   return store.getState();
 }
+
+export const planReturns = (order, before) => data.planReturns(order, before);
 
 export async function collectionSources(orderId) {
   const { snapshot } = await readCurrent();
@@ -114,7 +116,8 @@ export async function getPeriodOrders(period) {
   for (const [id, entries] of bookings) {
     const parts = entries.filter(item => item.date.startsWith(period));
     if (!parts.length) continue;
-    rows.push({ id, name: byId.get(id).name, parts, total: parts.reduce((n, item) => n + item.cents, 0) });
+    const { name, buyer, units } = byId.get(id);
+    rows.push({ id, name, buyer, units, parts, total: parts.reduce((n, item) => n + item.cents, 0) });
   }
   return rows.sort((a, b) => b.parts.at(-1).date.localeCompare(a.parts.at(-1).date));
 }

@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.8';
-import * as legacyRecords from './records.js?v=1.4.8';
+} from './records.js?v=1.4.9';
+import * as legacyRecords from './records.js?v=1.4.9';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.8') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.9') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -543,16 +543,48 @@ const adjustmentValues = row => [...row.querySelectorAll('select,input')].map(in
 const editorDraftControls = () => [...editorForm.elements].filter(control => (control.name || control.id)
   && control.matches('input:not([type=file]), select, textarea') && !control.closest('.buyer-control, .after-sale-entry'));
 
+function listOrderDrafts() {
+  try {
+    const drafts = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const key = sessionStorage.key(i);
+      if (key !== orderDraftKey && !key.startsWith(orderDraftKey + ':')) continue;
+      const draft = JSON.parse(sessionStorage.getItem(key));
+      if (draft?.id && draft.fields) drafts.push({ ...draft, key });
+    }
+    return drafts.sort((a, b) => (b.time || 0) - (a.time || 0));
+  } catch { return []; }
+}
+
+function showDraftLinks() {
+  if (!sharedBuyer) return;
+  const root = byId('orderDrafts'), drafts = listOrderDrafts();
+  root.hidden = !drafts.length;
+  root.querySelector('summary').textContent = '未保存草稿 · ' + drafts.length;
+  root.querySelector('div').replaceChildren(...drafts.map(draft => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button button-light';
+    button.textContent = (draft.fields.name || '未命名商品') + ' · #' + (draft.fields.originItem || draft.id).slice(-6) + ' ›';
+    button.onclick = () => resumeOrderDraft(draft);
+    return button;
+  }));
+}
+
 function rememberOrderDraft() {
   if (!sharedBuyer || !editor.open || !dirty) return;
   try {
     const fields = Object.fromEntries(editorDraftControls().map(control => [control.name || control.id,
       control.type === 'checkbox' ? control.checked : control.value]));
     const adjustments = [...byId('afterSaleEntries').children].map(row => [row.dataset.adjustmentId, ...adjustmentValues(row)]);
-    sessionStorage.setItem(orderDraftKey, JSON.stringify({ id: editing.id, revision: editing.revision, isNew: editor.dataset.newOrder === 'true',
+    const key = orderDraftKey + ':' + editing.id;
+    sessionStorage.setItem(key, JSON.stringify({ href: location.href, time: Date.now(), sourceStore: editor.dataset.sourceStore, id: editing.id, revision: editing.revision, isNew: editor.dataset.newOrder === 'true',
       activeStage, dealAccessible, recalculateLegacyPayout, recalculateLegacyFreight, postageFromShare, platformFeeInputMode,
       fields, adjustments, scroll: byId('editorBody').scrollTop, photoKey: editor.dataset.photoDraftKey,
       hasPhotoDraft: editor.dataset.photoDraft === 'true' }));
+    if (editor.dataset.draftStorage === orderDraftKey) sessionStorage.removeItem(orderDraftKey);
+    editor.dataset.draftStorage = key;
+    if (history.state?.buyerDraft !== editing.id) history.replaceState({ ...history.state, buyerDraft: editing.id }, '');
     return true;
   } catch {
     byId('editorMessage').textContent = '草稿未能写入本机，刷新前请先保存订单。';
@@ -563,13 +595,16 @@ function rememberOrderDraft() {
 let draftWrite = Promise.resolve();
 function forgetOrderDraft(id) {
   if (!sharedBuyer) return;
-  try { sessionStorage.removeItem(orderDraftKey); } catch {}
+  try {
+    if (editor.dataset.draftStorage) sessionStorage.removeItem(editor.dataset.draftStorage);
+    history.replaceState({ ...history.state, buyerDraft: null }, '');
+    showDraftLinks();
+  } catch {}
   if (id) void draftWrite.then(() => records.saveDraftPhotos(id, null)).catch(() => {});
 }
 
-async function resumeOrderDraft() {
+async function resumeOrderDraft(draft) {
   try {
-    const draft = JSON.parse(sessionStorage.getItem(orderDraftKey));
     if (!draft || !sharedBuyer || editor.open) return;
     const found = draft.isNew ? null : await getRecordDetail(draft.id);
     if (!draft.isNew && (!found || found.revision !== draft.revision)) {
@@ -578,9 +613,10 @@ async function resumeOrderDraft() {
     }
     const storedPhotos = draft.hasPhotoDraft && draft.photoKey ? await records.readDraftPhotos(draft.photoKey).catch(() => null) : null;
     if (editor.open) return;
-    openEditor(found, 'productSection');
+    openEditor(found, 'productSection', '', draft);
+    editor.dataset.draftStorage = draft.key;
+    editor.dataset.sourceStore = draft.sourceStore || '';
     editing.id = draft.id;
-    if (draft.fields.originItem != null) void showSources({ ...editing, collectionId: draft.fields.originItem, collectionUnits: draft.fields.collectionUnits, returnedUnits: draft.fields.returnedUnits }, editorGeneration);
     if (draft.photoKey) editor.dataset.photoDraftKey = draft.photoKey;
     activeStage = draft.activeStage;
     dealAccessible = draft.dealAccessible;
@@ -605,9 +641,41 @@ async function resumeOrderDraft() {
     }
     dirty = true;
     renderDraft();
+    for (const input of byId('stockReturnDates').querySelectorAll('input')) {
+      if (draft.fields[input.name]) {
+        input.value = draft.fields[input.name];
+        input.dataset.edited = '1';
+      }
+    }
+    renderDraft();
     byId('editorBody').scrollTop = draft.scroll;
     byId('editorMessage').textContent = draft.hasPhotoDraft && !storedPhotos ? '已恢复草稿，未保存的小票请重新添加。' : '已恢复未保存的草稿';
   } catch {}
+}
+
+function applyReturnDates(draft, validate) {
+  const container = byId('stockReturnDates');
+  const plan = records.planReturns(draft, editing.collectionId === draft.collectionId ? editing : null);
+  while (container.childElementCount > plan.length) container.lastElementChild.remove();
+  plan.forEach((row, i) => {
+    let label = container.children[i];
+    if (!label) {
+      label = document.createElement('label');
+      label.className = 'batch-quantity';
+      label.innerHTML = '<span></span><input type="date" name="returnDate' + i + '">';
+      container.append(label);
+    }
+    label.firstElementChild.textContent = (plan.length > 1 ? '第 ' + (i + 1) + ' 次' : '') + '收回 ' + row.units + ' 件的日期';
+    const input = label.lastElementChild;
+    input.max = localDate();
+    input.min = draft.dealDate || '';
+    if (!input.dataset.edited && input.value !== row.date) input.value = row.date;
+    row.date = input.value;
+    if (validate && (!row.date || !input.validity.valid)) {
+      failField(input.name, '请核对实物收回日期，不能早于成交或晚于今天。');
+    }
+  });
+  if (plan.length) draft.stockReturns = plan;
 }
 
 function draftRecord(validate = false) {
@@ -650,17 +718,22 @@ function draftRecord(validate = false) {
   value.collectionId = byId('originItem').value || undefined;
   const source = sourceChoices.find(row => row.id === value.collectionId);
   if (source) {
-    const units = Number(field('collectionUnits').value || source.quantity);
+    const units = Number(field('collectionUnits').value);
+    const unchanged = value.collectionId === editing.collectionId && units === (editing.collectionUnits ?? source.totalUnits)
+      && editing.cost === value.cost;
     const returned = Number(field('returnedUnits').value || 0);
     if (validate && (!Number.isInteger(units) || units < 1 || units > source.quantity)) failField('collectionUnits', '请核对本单成交件数。');
-    if (validate && units < source.quantity && (value.cost == null || value.cost > source.cost || source.cost > 0 && value.cost === source.cost))
+    if (validate && !unchanged && units < source.quantity && (value.cost == null || value.cost > source.cost || source.cost > 0 && value.cost === source.cost))
       failField('cost', '只卖出部分藏品，请填写这部分的实际购入成本。');
     if (validate && (!Number.isInteger(returned) || returned < 0 || returned > units)) failField('returnedUnits', '收回件数不能超过本单成交件数。');
-    if (validate && units === source.quantity && value.cost !== source.cost)
+    if (validate && !unchanged && units === source.quantity && value.cost !== source.cost)
       failField('cost', '本单包含全部可售余量，购入成本应为 ' + formatMoney(source.cost) + '。');
-    value.collectionUnits = source.totalUnits > 1 ? units : undefined;
+    value.collectionUnits = units;
     value.returnedUnits = value.sold && returned || undefined;
   }
+  if (validate && value.collectionId && !source && (value.sold || value.collectionId !== editing.collectionId))
+    failField('originItem', '原藏品已变化或正在读取，请核对后重新选择。');
+  delete value.stockReturns;
   const draft = normalizeRecord(value);
   if (!draft.sellerPostage) delete draft.sellerPostageDate;
   const verified = amountFromInput(field('verifiedPayout').value);
@@ -696,6 +769,7 @@ function draftRecord(validate = false) {
   if (validate && draft.returnedUnits && !adjustments.some(entry => entry.cents < 0))
     failField('returnedUnits', '请先登记退款，或清空实物收回件数。');
   if (adjustments.length) draft.adjustments = adjustments;
+  if (records.planReturns) applyReturnDates(draft, validate);
   return draft;
 }
 
@@ -729,6 +803,7 @@ function applyFreightDraft(value) {
 function failField(name, message) {
   const control = field(name);
   const stage = control?.closest('[data-trade-stage]');
+  if (control?.closest('details')) control.closest('details').open = true;
   if (stage) {
     if (stage.id === 'dealSection') dealAccessible = true;
     activeStage = stage.id;
@@ -1062,9 +1137,14 @@ function renderOrderDetail(record, section) {
   const copyAddress = hasAddress ? '<button class="text-button detail-copy" type="button" data-copy-address>复制寄件信息</button><p class="form-message" id="detailAddressMessage" role="status"></p>' : '';
   const reviewLink = workspace ? new URL(workspace.url('wanwu')) : null;
   if (reviewLink) reviewLink.hash = `/buyer-order-detail?id=${encodeURIComponent(record.id)}`;
+  const source = record.collectionId && sharedBuyer ? new URL(workspace.url('wanwu')) : null;
+  if (source) source.hash = '/record-detail?' + new URLSearchParams({ kind: 'collection', id: record.collectionId, from: 'buyer' });
+  const origin = source ? '<a class="detail-source" data-original-item href="' + escapeHtml(source.href) + '"><span>原藏品 #' +
+    escapeHtml(record.collectionId.slice(-6)) + (record.collectionUnits ? ' · 本单 ' + record.collectionUnits + ' 件' : ' · 原批次') +
+    (record.returnedUnits ? ' · 收回 ' + record.returnedUnits + ' 件' : '') + '</span><b>查看原付款 ›</b></a>' : '';
   orderDetailBody.innerHTML = `
     <div class="profit-line detail-profit"><div><span class="badge ${status}">${statusLabels[status]}</span><p>${actual ? '实际净收益' : '预计净收益'}</p></div><strong class="${moneyClass(profit)}">${formatMoney(profit, true)}</strong></div>
-    ${detailSection('productSection', '商品与购入', [['购入店铺', record.store], ['购入日期', record.purchaseDate], ['购入费用', formatMoney(record.cost)]], receipts || (record.cost == null && !record.store && !record.purchaseDate ? '<p class="field-hint">待补购入资料</p>' : ''))}
+    ${detailSection('productSection', '商品与购入', [['购入店铺', record.store], ['购入日期', record.purchaseDate], ['购入费用', formatMoney(record.cost)]], origin + receipts || (record.cost == null && !record.store && !record.purchaseDate ? '<p class="field-hint">待补购入资料</p>' : ''))}
     ${detailSection('dealSection', '买家与成交', dealItems)}
     ${record.sold || record.mailMode ? detailSection('shippingSection', '收货地址与发货', [
       ['邮寄方式', mailModes[record.mailMode]],
@@ -1099,7 +1179,7 @@ let sourceChoices = [];
 function showSourceUnits(id, order = {}) {
   const item = sourceChoices.find(row => row.id === id);
   byId('collectionUnitsField').hidden = !(item?.quantity > 1);
-  field('collectionUnits').value = order.collectionUnits || item?.quantity || '';
+  field('collectionUnits').value = order.collectionUnits ?? item?.quantity ?? '';
   field('returnedUnits').value = order.returnedUnits || '';
   field('collectionUnits').max = item?.quantity ?? '';
   byId('sourceHint').textContent = item?.totalUnits > 1
@@ -1109,11 +1189,13 @@ function showSourceUnits(id, order = {}) {
     : '沿用原付款，避免重复购入。退货时先登记售后退款，收到实物后再填写收回件数。';
 }
 function applySource(id) {
+  byId('stockReturnDates').replaceChildren();
   showSourceUnits(id);
   const item = sourceChoices.find(row => row.id === id);
   if (!item) return;
   for (const [key, value] of Object.entries({ name: item.name, purchaseDate: item.date, cost: (item.cost / 100).toFixed(2), store: item.store })) {
-    if (key === 'store' && !value) continue;
+    if (key === 'store' && field(key).value && field(key).value !== editor.dataset.sourceStore) continue;
+    if (key === 'store') editor.dataset.sourceStore = value || '';
     field(key).value = value || '';
   }
   dirty = true;
@@ -1151,6 +1233,7 @@ async function showSources(order, generation, requested = '') {
     select.value = chosen;
     byId('collectionChoice').hidden = !items.length && !chosen;
     if (requested && !dirty) applySource(requested);
+    else if (editor.open) renderDraft();
   } catch {
     if (generation === editorGeneration && chosen) byId('editorMessage').textContent = '关联藏品暂时无法读取，请重新打开。';
   }
@@ -1162,7 +1245,7 @@ byId('originItem').addEventListener('change', event => {
   renderDraft();
 });
 
-function openEditor(record, section, requested = "") {
+function openEditor(record, section, requested = "", draft = null) {
   if (legacyBuyer) return;
   detailGeneration += 1;
   editing = record ?? normalizeRecord({ id: crypto.randomUUID() });
@@ -1181,7 +1264,14 @@ function openEditor(record, section, requested = "") {
   addingPhotos = false;
   byId('saveRecord').disabled = false;
   editorForm.reset();
-  void showSources(editing, editorGeneration, requested);
+  editor.dataset.sourceStore = editing.collectionId ? editing.store || '' : '';
+  byId('stockReturnDates').replaceChildren();
+  field('collectionUnits').value = editing.collectionUnits ?? '';
+  field('returnedUnits').value = editing.returnedUnits ?? '';
+  delete editor.dataset.draftStorage;
+  const fields = draft?.fields;
+  void showSources(fields ? { ...editing, id: draft.id, collectionId: fields.originItem,
+    collectionUnits: fields.collectionUnits, returnedUnits: fields.returnedUnits } : editing, editorGeneration, requested);
   editorForm.querySelectorAll('[aria-invalid="true"]').forEach((control) => control.removeAttribute('aria-invalid'));
   byId('editorKicker').textContent = record ? '编辑商品' : '买手 Buyer';
   byId('editorTitle').textContent = record?.name || '新增商品';
@@ -1359,8 +1449,45 @@ byId('profitPeriod').addEventListener('change', event => {
   renderList();
 });
 const periodBoard = byId('periodBoard');
+const returnKey = 'buyer-origin-return';
+orderDetailBody.addEventListener('click', event => {
+  if (!event.target.closest('[data-original-item]') || event.metaKey || event.ctrlKey || event.shiftKey) return;
+  const list = byId('periodRows');
+  saveWorkspaceList();
+  const target = {
+    id: openedDetail.record.id, period: periodBoard.open ? selectedPeriod : '',
+    shown: list.children.length, scroll: list.parentElement.scrollTop, detail: orderDetailBody.scrollTop,
+    page: window.scrollY, limit: pageLimit,
+  };
+  // WebKit can restore the URL without its history state on cross-document back.
+  try { sessionStorage.setItem(returnKey, JSON.stringify({ href: location.href, target })); } catch {}
+  history.replaceState({ ...history.state, buyerReturn: target }, '');
+});
+
+function consumeBuyerReturn() {
+  let target = history.state?.buyerReturn;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(returnKey));
+    sessionStorage.removeItem(returnKey);
+    const back = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' || performance.navigation?.type === 2;
+    if (!target && back && saved?.href === location.href) target = saved.target;
+  } catch {}
+  if (target) history.replaceState({ ...history.state, buyerReturn: null }, '');
+  return target;
+}
+window.addEventListener('pageshow', event => { if (event.persisted) consumeBuyerReturn(); });
+
+async function restoreBuyerReturn(target) {
+  if (editor.open || orderDetail.open) return;
+  window.scrollTo(0, target.page);
+  if (target.period && byId('profitPeriod').value === target.period) {
+    await showPeriodOrders(target.shown);
+    byId('periodRows').parentElement.scrollTop = target.scroll;
+  }
+  if (await openStoredRecord(target.id)) orderDetailBody.scrollTop = target.detail;
+}
 let periodRead = 0;
-async function showPeriodOrders() {
+async function showPeriodOrders(restoreCount = 0) {
   const key = byId('profitPeriod').value;
   if (!key || !sharedBuyer) return periodBoard.close();
   const request = ++periodRead;
@@ -1381,6 +1508,7 @@ async function showPeriodOrders() {
       list.insertAdjacentHTML('beforeend', batch.map(row => `<li>
         <button class="profit-order" type="button" data-period-record="${escapeHtml(row.id)}">
           <span class="profit-order-name"><strong>${escapeHtml(row.name)}</strong>
+          <small class="profit-order-meta">${escapeHtml(row.buyer || '未填买家')} · ${row.units} 件 · #${escapeHtml(row.id.slice(-6))}</small>
           ${row.parts.map(part => `<small>${escapeHtml(part.date)} · ${part.kind} ${formatMoney(part.cents, true)}</small>`).join('')}</span>
           <span class="profit-order-amount"><strong class="${moneyClass(row.total)}">${formatMoney(row.total, true)}</strong></span>
           <span aria-hidden="true">›</span>
@@ -1390,10 +1518,11 @@ async function showPeriodOrders() {
     };
     more.onclick = append;
     append();
+    while (shown < orders.length && shown < restoreCount) append();
     list.parentElement.scrollTop = 0;
   } catch (error) { if (request === periodRead) summary.textContent = error.message; }
 }
-byId('periodOrders').addEventListener('click', showPeriodOrders);
+byId('periodOrders').addEventListener('click', () => showPeriodOrders());
 byId('periodRows').addEventListener('click', async event => {
   const row = event.target.closest('[data-period-record]');
   if (!row) return;
@@ -1468,6 +1597,7 @@ list.addEventListener('click', async (event) => {
 
 editorForm.addEventListener('input', (event) => {
   if (event.target.closest('.buyer-control')) return;
+  if (event.target.closest('#stockReturnDates')) event.target.dataset.edited = '1';
   if (event.target.id === 'shippingPaste') {
     byId('shippingParseMessage').textContent = '';
     return;
@@ -2359,20 +2489,33 @@ newButton.disabled = false;
 byId('toggleOrderSelection').disabled = false;
 renderList();
 if (backupHandoff) openLocalBackup();
-void refreshRecords();
+const buyerReturn = sharedBuyer && consumeBuyerReturn();
+if (buyerReturn) {
+  pageLimit = buyerReturn.limit;
+  if (buyerReturn.period) selectedPeriod = buyerReturn.period;
+}
+const firstRefresh = refreshRecords();
 requestAnimationFrame(() => { setTimeout(mountBuyerControls, 0); });
 if (sharedBuyer) {
   window.addEventListener('pagehide', rememberOrderDraft);
   void (async () => {
-    await resumeOrderDraft();
-    if (editor.open) return;
+    showDraftLinks();
+    if (buyerReturn) { await firstRefresh; return restoreBuyerReturn(buyerReturn); }
     const item = workspaceParams.get('item');
     const edit = workspaceParams.get('edit');
     const create = workspaceParams.get('new') === '1';
-    if (!item && !edit && !create) return;
+    const explicit = item || edit || create;
+    const reload = performance.getEntriesByType('navigation')[0]?.type === 'reload' || performance.navigation?.type === 1;
+    const draft = listOrderDrafts().find(d => edit ? d.id === edit && !d.isNew
+      : item ? d.isNew && d.fields.originItem === item
+      : create ? d.isNew && !d.fields.originItem
+      : !workspaceParams.has('todo') && (history.state?.buyerDraft === d.id || d.key === orderDraftKey || reload && !history.state?.buyerDraft && d.href === location.href));
+    if (!explicit) return resumeOrderDraft(draft);
     const url = new URL(location.href);
     for (const key of ['item', 'edit', 'new']) url.searchParams.delete(key);
     history.replaceState(history.state, '', url);
+    await resumeOrderDraft(draft);
+    if (editor.open) return;
     if (edit) {
       const order = await getRecordDetail(edit);
       if (order && !editor.open) openEditor(order);

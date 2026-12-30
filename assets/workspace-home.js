@@ -58,7 +58,7 @@
     }
     const items = [
       [counts.ship, "单待发货", "buyer:ship", "买手 · 待发货"],
-      [receipts.count, "件收藏待回款", "collection?review=receipts", "收藏待回款"],
+      [receipts.count, "笔收藏待回款", "collection?review=receipts", "收藏待回款"],
       [preorders, "项预定待办", "preorder-notes", "预定待办"],
       [counts.review, "单买手交易待核对", "buyer:review", "买手 · 待核对"],
       [counts.payout, "单待到账", "buyer:payout", "买手 · 待到账"],

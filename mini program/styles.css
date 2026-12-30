@@ -1138,3 +1138,10 @@ html[data-workspace-view="web"] .page:has(>.inv-recent-empty)>.dashboard-cash{gr
   }
   .workspace-dialog-body:has(.payment-choices) { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 }
+
+.month-activity .search-box { margin: 0 0 10px; }
+.activity-summary { font-size: 13px; font-weight: 600; color: var(--muted); line-height: 1.6; margin: 8px 0 12px; }
+.payment-choice[hidden] { display: none; }
+.payment-filter { position: sticky; top: 0; z-index: 1; padding: 6px 0; background: var(--dialog-field, #fffefa); }
+.payment-filter input { width: 100%; min-height: 42px; border: 1px solid #d9d4ca; padding: 8px 10px; font: inherit; font-size: 16px; color: inherit; background: #fff; border-radius: 9px; }
+.payment-filter small:not(:empty) { display: block; font-size: 12px; margin-top: 4px; }

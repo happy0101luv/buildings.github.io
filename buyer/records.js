@@ -242,7 +242,10 @@ export function normalizeRecord(value) {
   }
   if (value.collectionId) record.collectionId = String(value.collectionId);
   if (record.collectionId && value.collectionUnits != null) record.collectionUnits = value.collectionUnits;
-  if (record.collectionId && record.sold && value.returnedUnits != null) record.returnedUnits = value.returnedUnits;
+  if (record.collectionId && record.sold && value.returnedUnits != null) {
+    record.returnedUnits = value.returnedUnits;
+    if (value.stockReturns) record.stockReturns = value.stockReturns.map(({ date, units }) => ({ date, units }));
+  }
   if (value.receiptReviewed) record.receiptReviewed = true;
   if (value.receiptPending) record.receiptPending = true;
   if (record.channel === 'both' && record.wechatState !== 'received') {
@@ -499,7 +502,7 @@ function projectCard(raw, accounting) {
   const searchable = [name, buyer, store, record.tracking, ...record.history.map((entry) => entry.buyer)].join(' ').toLocaleLowerCase();
   const profit = !record.sold ? null : accounting ? (actual ? accounting.profit : accounting.estimatedProfit)
     : actual ? actualProfit(record) : estimatedProfit(record);
-  return { id, name, buyer, store, channel, mailMode, wechatState, afterSale: record.afterSale, cost, price, status, stage, actual, profit, searchable,
+  return { id, name, buyer, store, channel, mailMode, wechatState, units: record.collectionUnits ?? 1, afterSale: record.afterSale, cost, price, status, stage, actual, profit, searchable,
     reviewReason: [accounting?.needsOverlap && '疑似重复收付', accounting?.needsReceipt && '实收待核对',
       record.cost > 0 && !record.purchaseDate && !record.collectionId && '购入日期待补'].filter(Boolean).join(' · '),
     breakdown: profitBreakdown(record, actual), financeVersion: cardFinanceVersion, rank: statusOrder.indexOf(status), sortTime: -updatedAt };
@@ -572,7 +575,7 @@ export function indexOrderCards(records, revision, accounting) {
       const adjustmentRows = record.adjustments ?? [];
       const entries = [
         [facts.settledDate, facts.profit - (facts.restoredCost || 0) - adjustmentRows.reduce((sum, row) => sum + row.cents, 0)],
-        ...(facts.restoredCost ? [[facts.restoredDate, facts.restoredCost, '收回库存成本']] : []),
+        ...(facts.restorations || []).map(row => [row.date, row.cents, '收回库存成本']),
         ...adjustmentRows.map(row => [row.date < facts.settledDate ? facts.settledDate : row.date, row.cents]),
       ];
       bookings.set(record.id, entries.map(([date, cents, kind], i) => ({

@@ -61,6 +61,13 @@
       if (order.returnedUnits && (!order.adjustments?.some(row => row.cents < 0)
           || order.returnedUnits > (order.collectionUnits ?? Infinity))) throw Error("请先登记退款，并核对已收回件数");
     }
+    if (order.returnedUnits && raw.stockReturns != null) {
+      if (!Array.isArray(raw.stockReturns) || raw.stockReturns.length > 100 ||
+          raw.stockReturns.some(row => !date(row?.date) || !Number.isSafeInteger(row.units) || row.units < 1)
+          || raw.stockReturns.reduce((n, row) => n + row.units, 0) !== order.returnedUnits)
+        throw Error("请核对每次收回日期和件数");
+      order.stockReturns = raw.stockReturns.map(({ date, units }) => ({ date, units }));
+    }
     if (native && Array.isArray(raw.checkedMatches)) order.checkedMatches = raw.checkedMatches.filter(v => typeof v === "string" && v.length <= 1200);
     if (native && Array.isArray(raw.pendingParts)) order.pendingParts = [...new Set(raw.pendingParts.filter(part => ["purchase", "freight", "sale"].includes(part)))];
     if (native && raw.receiptReviewed === true) order.receiptReviewed = true;
@@ -68,6 +75,31 @@
     if (native && raw.overlapReviewed === true) order.overlapReviewed = true;
     if (native && Array.isArray(raw.matchedRows)) order.matchedRows = [...new Set(raw.matchedRows.filter(id => typeof id === "string" && id.length <= 500))];
     return order;
+  }
+
+  // Older backups only know the cumulative quantity. Keep their original booking date.
+  function returnHistory(order) {
+    if (!order?.returnedUnits) return [];
+    if (order.stockReturns?.length) return order.stockReturns;
+    const last = (order.adjustments || []).filter(row => row.cents < 0).map(row => row.date).sort().at(-1);
+    return last ? [{ date: last, units: order.returnedUnits }] : [];
+  }
+
+  function planReturns(order, before) {
+    if (!order.returnedUnits) return [];
+    let remaining = order.returnedUnits;
+    const entries = [];
+    for (const row of returnHistory(before)) {
+      if (!remaining) break;
+      const units = Math.min(row.units, remaining);
+      entries.push({ date: row.date, units });
+      remaining -= units;
+    }
+    if (remaining) {
+      const last = (order.adjustments || []).filter(row => row.cents < 0).map(row => row.date).sort().at(-1);
+      entries.push({ date: last || "", units: remaining });
+    }
+    return entries;
   }
 
   function summary(order) {
@@ -79,8 +111,16 @@
     const settledDate = [receiptDate, order.confirmedDate, order.purchaseDate, (order.sellerPostage || 0) > 0 ? freightDate : ""].filter(Boolean).sort().at(-1) || "";
     const freight = order.sellerPostage ?? (order.shippingBasis === "by-method" && order.mailMode === "collect" ? 0 : null);
     const restoredCost = returnedCost(order);
-    const restoredDate = restoredCost ? (order.adjustments ?? []).filter(row => row.cents < 0)
-      .reduce((latest, row) => row.date > latest ? row.date : latest, settledDate) : "";
+    // Round cumulative amounts so the final unit always releases the last cent.
+    let back = 0, credited = 0;
+    const restorations = returnHistory(order).slice().sort((a,b) => a.date.localeCompare(b.date)).map(row => {
+      back += row.units;
+      const cost = returnedCost({ ...order, returnedUnits: back });
+      const cents = cost - credited;
+      credited = cost;
+      return { date: row.date < settledDate ? settledDate : row.date, cents };
+    });
+    const restoredDate = restorations.at(-1)?.date || "";
     const expense = order.cost == null || freight == null ? null : order.cost + freight - restoredCost;
     const estimatedFreight = freight ?? order.expectedPostage ?? (order.mailMode === "collect" ? 0 : null);
     const expectedIncome = wechat && paid && order.wechatAmount != null ? order.wechatAmount
@@ -95,7 +135,7 @@
     const netReceipt = receipt == null ? null : receipt + adjustments.reduce((sum, entry) => sum + entry.cents, 0);
     const status = needsOverlap || needsReceipt || order.afterSale ? "待核对" : posted ? "已结算" : !order.sold ? (order.history.length ? "已取消" : "待卖出")
       : !order.shippedDate ? "待发货" : !order.confirmedDate ? "待确认" : receipt == null || !receiptDate ? "待到账" : "待核对";
-    return { expense, restoredCost, restoredDate, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, posted, status, profit: posted ? netReceipt - expense : null };
+    return { expense, restoredCost, restoredDate, restorations, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, posted, status, profit: posted ? netReceipt - expense : null };
   }
 
   function taskCounts(orders) {
@@ -129,6 +169,7 @@
     }
     return { ...fields, 订单状态: facts.status, 买手支出: facts.expense == null ? null : facts.expense / 100,
       净到账: facts.needsReceipt || facts.netReceipt == null ? null : facts.netReceipt / 100, 结算日: facts.posted ? facts.settledDate : null,
+      实物收回: returnHistory(order).map(row => row.date + " · " + row.units + " 件").join("\n"),
       售后流水: (order.adjustments ?? []).map(({ date, cents }) => `${date} ${cents < 0 ? "退款" : "补收"} ¥${(Math.abs(cents) / 100).toFixed(2)}`).join("\n"),
       盈亏: facts.profit == null ? null : facts.profit / 100, 小票数量: order.photos.length,
       小票资料: order.photos.map(photo => ({ assetId: photo.assetId, label: photo.name })), 关联原账单: order.matchedRows ?? [] };
@@ -501,14 +542,24 @@
   }
 
   function liveOrder(raw, photos, before, snapshot) {
+    if (raw.sold && raw.collectionId && raw.returnedUnits && (!raw.stockReturns ||
+        (before && before.returnedUnits !== raw.returnedUnits && scope.MiniOperation.equal(before.stockReturns, raw.stockReturns)))) {
+      raw = { ...raw, stockReturns: planReturns(raw, before) };
+    }
     const order = normalize(raw, photos, false);
+    const item = order.collectionId && snapshot.records.find(row => String(row.id) === order.collectionId);
+    if (item && order.collectionUnits == null) {
+      if (before?.collectionId === order.collectionId) order.collectionUnits = before.collectionUnits ?? Number(item.quantity ?? 1);
+      else if (Number(item.quantity ?? 1) === 1) order.collectionUnits = 1;
+      else throw Error("请填写本单成交件数");
+    }
     if (!idPattern.test(order.id) || !order.name || photos.length > 5) throw Error("请填写有效的买手订单");
     if (before && scope.MiniOperation.equal(signature(before), signature(order)) && !(raw.receiptReviewed && !before.receiptReviewed)) return before;
     const payoutChanged = order.payoutDate && (!before || before.payoutDate !== order.payoutDate || before.payoutAmount !== order.payoutAmount);
     if (raw.receiptReviewed === true || !raw.receiptPending && !payoutChanged && before?.receiptReviewed) order.receiptReviewed = true;
     if (order.receiptReviewed) delete order.receiptPending;
-    if (order.collectionId && (order.collectionId !== before?.collectionId || order.cost !== before?.cost || order.collectionUnits !== before?.collectionUnits || order.returnedUnits !== before?.returnedUnits)) {
-      const item = snapshot.records.find(row => String(row.id) === order.collectionId);
+    if (order.collectionId && (order.collectionId !== before?.collectionId || order.cost !== before?.cost || order.collectionUnits !== before?.collectionUnits || order.returnedUnits !== before?.returnedUnits
+        || order.sold && !before?.sold || order.sold && item?.status === "已卖出" && !before?.matchedRows?.length)) {
       if (!item || item.archived || item.status !== "已入库" || invalidItem(order, item))
         throw Error("藏品资料已变化，请重新选择原藏品并核对成本");
       // Re-read the other orders on every save/retry, not only when the form opened.
@@ -647,7 +698,7 @@
         ...(earlyWechat && !matched.has("sale") && !pending(order, "sale") ? [{ date: order.wechatDate, revenue: earlyWechat, kind: "微信收款" }] : []),
         ...(!skipReceipt && receiptDate && receipt != null ? [{ date: receiptDate, revenue: receipt - earlyWechat, kind: "到账" }] : []),
         ...(posted ? [{ date: settledDate, profit: matched.has("sale") ? -freight : receipt - facts.expense - facts.restoredCost, kind: "确认盈亏" }] : []),
-        ...(posted && facts.restoredCost && !matched.has("sale") ? [{ date: facts.restoredDate, profit: facts.restoredCost, kind: "收回库存成本" }] : []),
+        ...(posted && facts.restoredCost && !matched.has("sale") ? facts.restorations.map(({ date, cents }) => ({ date, profit: cents, kind: "收回库存成本" })) : []),
         ...(order.adjustments ?? []).flatMap(({ date, cents }) => [
           { date, revenue: cents > 0 ? cents : 0, buyerRefund: cents < 0 ? -cents : 0 },
           ...(posted ? [{ date: date < settledDate ? settledDate : date, profit: cents }] : []),
@@ -666,5 +717,5 @@
   }
 
   scope.MiniBuyerBackup = { isBuyer, hasOrders, isReceipt, validPhoto, receiptAsset, read, preview, apply, totals, summary, ledgerRows, paymentRows, channels, modes,
-    logFields, taskCounts, collectionOwners, batchStock, orderCapacity, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
+    logFields, planReturns, returnHistory, taskCounts, collectionOwners, batchStock, orderCapacity, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
 })(globalThis);

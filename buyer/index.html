@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.4.8">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.8">
-  <link rel="modulepreload" href="./records.js?v=1.4.8">
-  <link rel="modulepreload" href="./app.js?v=1.4.8">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.8"></script>
-  <script defer src="./start.js?v=1.4.8"></script>
+  <link rel="stylesheet" href="./styles.css?v=1.4.9">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.9">
+  <link rel="modulepreload" href="./records.js?v=1.4.9">
+  <link rel="modulepreload" href="./app.js?v=1.4.9">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.9"></script>
+  <script defer src="./start.js?v=1.4.9"></script>
 </head>
 <body>
   <header class="site-header">
@@ -70,6 +70,7 @@
           <button class="button button-primary" type="button" id="openProfitBoard">生成收益看板</button>
         </div>
       </div>
+      <details id="orderDrafts" hidden><summary></summary><div></div></details>
       <div id="recordList" class="record-list" aria-busy="true">
         <div class="empty-state" id="buyerStartup">
           <p role="status">买手页面尚未就绪</p>
@@ -243,7 +244,8 @@
           <section id="afterSalePayments" class="after-sale-payments" hidden aria-label="实际售后款项">
             <p class="field-hint">退款和补收按实际发生日期记账。</p>
             <div id="afterSaleEntries"></div>
-            <label id="returnedUnitsField" class="batch-quantity" hidden>退款后实际收回件数<input name="returnedUnits" type="number" min="0" step="1" inputmode="numeric" placeholder="未收回填 0"><small>只退款不恢复库存。收回实物后，按本单件数比例转回对应成本。</small></label>
+            <label id="returnedUnitsField" class="batch-quantity" hidden>退款后实际收回件数<input name="returnedUnits" type="number" min="0" step="1" inputmode="numeric" placeholder="未收回填 0"><small>填写累计件数。仅退款不恢复库存，增加件数后请核对本次收回日期。</small></label>
+            <div id="stockReturnDates"></div>
             <button class="button button-light" type="button" id="addAfterSaleEntry">添加退款或补收</button>
           </section>
         </details>

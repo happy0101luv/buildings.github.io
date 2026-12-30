@@ -81,7 +81,7 @@
     cancelButton.addEventListener("click", () => dialog.close());
     dialog.querySelector("form").addEventListener("submit", (event) => {
       event.preventDefault();
-      dialog.close("confirmed");
+      if (!choiceList) dialog.close("confirmed");
     });
     return new Promise((resolve) => {
       dialog.addEventListener("close", () => {

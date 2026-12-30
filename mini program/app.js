@@ -247,13 +247,22 @@ function checkSaleSource(snapshot, before) {
   const prior = new Map(before.records.map(row => [String(row.id), row]));
   for (const row of snapshot.records) {
     const id = String(row.id);
-    if (!owners.get(id)?.some(order => order.sold)) continue;
+    const linked = owners.get(id);
+    if (!linked?.length) continue;
     const prev = prior.get(id);
     if (!prev || MiniOperation.equal(prev, row)) continue;
+    if (quantity(row) !== quantity(prev)) {
+      const stock = MiniBuyerBackup.batchStock(row, linked);
+      if (linked.some(order => order.collectionUnits == null || order.collectionUnits > stock.count)
+          || stock.available < 0 || stock.availableCost < 0
+          || (stock.paid > 0 && (stock.available === 0) !== (stock.availableCost === 0))) {
+        throw Error("数量变更会影响买手销量或成本，请先核对关联订单的件数和成本");
+      }
+    }
     const receipts = new Set(collectionLedger.saleRows(prev).filter(item => item.type === "sale").map(item => item.id));
     if (row.status === "已卖出" && prev.status !== "已卖出"
         || collectionLedger.saleRows(row).some(item => item.type === "sale" && !receipts.has(item.id))) {
-      throw Error("买手已登记出售，请从原订单更正或补收");
+      throw Error("买手已占用这批藏品，请在关联订单登记成交或先解除关联");
     }
   }
 }
@@ -282,6 +291,42 @@ async function comparePayments(rows, sources) {
   choices.innerHTML = rows.map((row, index) => `<div class="payment-choice">
     ${paymentPreview(row, sources.get(row.id))}
     <label><input type="radio" name="candidate" value="${index}">选择第 ${index + 1} 笔</label></div>`).join("");
+  if (rows.length >= 5) {
+    const filter = document.createElement("div");
+    filter.className = "payment-filter";
+    filter.innerHTML = '<input type="search" aria-label="筛选原付款" placeholder="搜系列、店铺或编号尾号"><small role="status"></small>';
+    const search = filter.querySelector("input"), count = filter.querySelector("small");
+    const items = [...choices.children];
+    const keys = rows.map(row => {
+      const { description, id } = paymentIdentity(row, sources.get(row.id));
+      return [description, id, row.id].join(" ").toLowerCase();
+    });
+    search.addEventListener("input", () => {
+      const needle = search.value.trim().toLowerCase();
+      let found = 0;
+      items.forEach((item, i) => {
+        item.hidden = !keys[i].includes(needle);
+        if (!item.hidden) found++;
+        else {
+          const radio = item.querySelector("input:checked");
+          if (radio) {
+            radio.checked = false;
+            radio.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+        }
+      });
+      count.textContent = found ? found + " / " + rows.length + " 笔" : "无匹配，请换个关键词";
+      filter.parentElement.scrollIntoView({ block: "nearest" });
+    });
+    choices.prepend(filter);
+  }
+  choices.addEventListener("change", () => {
+    const selected = choices.querySelector("input:checked");
+    const row = selected && rows[Number(selected.value)];
+    const suffix = row ? paymentIdentity(row, sources.get(row.id)).id.slice(-6) : "";
+    choices.closest("dialog").querySelector("[data-workspace-alternate]").textContent =
+      suffix ? "关联原付款 · #" + suffix : "关联所选付款";
+  });
   const result = await WorkspaceDialog.choose({
     title: "选择要关联的原付款", detail: `${rows.length} 笔同名、同日、同额的付款`,
     message: "关联后仅作凭证。若是另一笔购买，可选择独立记账。",
@@ -755,7 +800,14 @@ function restoreRouteState() {
   if (history.state?.scrollTop != null) content.scrollTo({ top: history.state.scrollTop, behavior: "instant" });
 }
 
+function fromBuyerDetail() {
+  return state.route === "record-detail" && !history.state?.wanwuParent && history.length > 1
+    && new URLSearchParams(location.hash.split("?")[1]).get("from") === "buyer"
+    && document.referrer && new URL(document.referrer).origin === location.origin;
+}
+
 function goBack() {
+  if (fromBuyerDetail()) return history.back();
   if (state.route === "import-conflicts") MiniImportUI.goToResult();
   else if (state.route === "import-result") navigate("profile");
   else if (history.state?.wanwuParent) { rememberRouteState(); history.back(); }
@@ -928,13 +980,12 @@ function buyerOrdersView() {
     ${rows.length ? `<div class="expense-list">${rows.join("")}</div>` : '<div class="empty-state"><p>暂无买手订单</p></div>'}</section>`;
 }
 
-function manualActivityCard() {
+function manualActivityCard(visible) {
   const payments = collectionLedger.paymentAssociations([
     ...state.records.flatMap(record => collectionLedger.paymentRows(record).map(row => ({ ...row, recordId: record.id }))),
     ...MiniBuyerBackup.paymentRows(state.buyerOrders),
   ]);
   const matched = new Map();
-  const visible = new Map(allLifeExpenses().filter(row => row.sourceType === "life").map(row => [String(row.id), row]));
   for (const order of state.buyerOrders) {
     for (const id of order.matchedRows || []) matched.set(id, order.id);
   }
@@ -951,20 +1002,44 @@ function manualActivityCard() {
 
 function activityView(month) {
   const { rows, count } = WanwuWorkspaceHome.monthActivity(state, month)[state.route];
-  const [title, unit, date, card, more] = {
-    life: ["生活记账", "笔", row => row.date, state.route === "life" ? manualActivityCard() : null, "查看全部生活账单"],
-    collection: ["新增收藏", "件", MiniInvestment.purchaseDateOf, (row, i) => recordCard(row, i, { showPurchase: true }), "查看收藏库"],
-    "buyer-orders": ["买手成交", "单", order => order.dealDate, order => buyerOrderCard(order, true), "查看全部买手订单"],
+  const life = state.route === "life";
+  const visible = life && new Map(allLifeExpenses().filter(row => row.sourceType === "life").map(row => [String(row.id), row]));
+  const [title, unit, date, card, more, placeholder] = {
+    life: ["生活记账", "笔", row => row.date, life && manualActivityCard(visible), "查看全部生活账单", "搜名称、分类、备注"],
+    collection: ["新增收藏", "件", MiniInvestment.purchaseDateOf, (row, i) => recordCard(row, i, { showPurchase: true }), "查看收藏库", "搜藏品、系列、店铺"],
+    "buyer-orders": ["买手成交", "单", order => order.dealDate, order => buyerOrderCard(order, true), "查看全部买手订单", "搜商品、买家、订单尾号"],
   }[state.route];
   rows.sort((a, b) => date(b).localeCompare(date(a)));
+  const search = history.state?.activitySearch || "";
+  const needle = search.trim().toLowerCase();
+  const filtered = needle ? rows.filter(row => [row.name, row.category, row.note, row.series, row.preorderShop, row.store,
+    row.buyer, row.id, date(row)].join(" ").toLowerCase().includes(needle)) : rows;
   const limit = Math.max(40, Number(history.state?.activityLimit) || 40);
-  return `<section class="page month-activity"><div class="archive-intro">
+  const collection = state.route === "collection";
+  const matches = collection ? filtered.reduce((n, row) => n + quantity(row), 0) : filtered.length;
+  let subtotal;
+  if (life) {
+    const booked = filtered.map(row => visible.get(String(row.id))).filter(row => row?.type === "manual");
+    subtotal = "支出 " + ledgerMoney(collectionLedger.totals(booked).lifeExpense)
+      + (filtered.length !== booked.length ? " · 不含凭证及待核对款" : "");
+  } else if (collection) {
+    subtotal = "实付净额 " + ledgerMoney(collectionLedger.totals(filtered.flatMap(row => collectionLedger.paymentRows(row))).paidNet);
+  } else {
+    const priced = filtered.filter(row => row.price != null);
+    subtotal = "成交价合计 " + ledgerMoney(priced.reduce((n, row) => n + row.price, 0))
+      + (priced.length < matches ? " · " + (matches - priced.length) + " 单未填价" : "");
+  }
+  return `<section class="page month-activity" data-month="${month}"><div class="archive-intro">
     <h2>${month.replace("-", " 年 ")} 月${title} <small>${count} ${unit}</small></h2>
-    ${state.route === "life" ? '<p>手工记录 · 含已关联凭证</p>' : ""}
+    ${life ? '<p>手工记录 · 含已关联凭证</p>' : ""}
     </div>
     <button type="button" class="finance-link" data-go="${state.route}">${more}<span>›</span></button>
-    ${rows.length ? `<div class="${state.route === "collection" ? "record-list" : "expense-list"}">${rows.slice(0, limit).map(card).join("")}</div>${moreRows("activity", rows.length, limit)}`
-      : '<div class="empty-state"><p>这个月暂无记录</p></div>'}
+    <label class="search-box"><i data-lucide="search"></i><input id="activitySearch" type="search" aria-label="搜索本月动态" value="${escapeHtml(search)}" placeholder="${placeholder}"></label>
+    <div id="activityResults">
+      <p class="activity-summary" role="status">${needle ? "匹配" : "共"} ${matches} ${unit} · ${subtotal}</p>
+      ${filtered.length ? `<div class="${collection ? "record-list" : "expense-list"}">${filtered.slice(0, limit).map(card).join("")}</div>${moreRows("activity", filtered.length, limit)}`
+        : `<div class="empty-state"><p>${needle ? "本月没有匹配的记录" : "这个月暂无记录"}</p></div>`}
+    </div>
   </section>`;
 }
 
@@ -2210,7 +2285,8 @@ function addView() {
   const status = source.status || "已入库";
   const confirmedPreorderSale = MiniInvestment.latestPreorderSale(source)?.status === "confirmed";
   const lockStatus = Boolean(source.preorderCancellation || MiniInvestment.pendingPreorderSale(source) || confirmedPreorderSale);
-  const delaySale = status !== "已卖出" && (buyerSale(source) || source.archived
+  const relatedOrders = existing ? linkedBuyers(existing) : [];
+  const delaySale = status !== "已卖出" && (relatedOrders.length || source.archived
     || MiniInvestment.isPreorder(source) && !source.arrivalCompletedDate && !source.arrivalCompletedAt);
   const pricePending = Boolean(source.pricePending);
   const priceValue = pricePending ? "" : (source.price ?? source.totalPrice ?? "");
@@ -2226,7 +2302,8 @@ function addView() {
     </section>
     <section class="form-section">
       <p class="eyebrow">PURCHASE STATUS</p><h2 class="form-title">购买状态</h2>
-      ${buyerSale(source) ? '<p class="inv-footnote">买手已售出。请在关联订单更正、补收或登记售后。</p>' : ""}
+      ${buyerSale(source) ? '<p class="inv-footnote">买手已售出。请在关联订单更正、补收或登记售后。</p>'
+        : relatedOrders.length ? '<p class="inv-footnote">买手已留单。请在关联订单登记成交，避免重复出售。</p>' : ""}
       <label class="field"><span>收藏状态</span><input type="hidden" name="status" value="${escapeHtml(status)}" /><div class="status-segment"><button type="button" data-form-status="已入库" ${lockStatus ? "disabled" : ""} class="${status === "已入库" ? "active" : ""}">已入库</button><button type="button" data-form-status="预定中" ${lockStatus ? "disabled" : ""} class="${status === "预定中" ? "active" : ""}">预定中</button><button type="button" data-form-status="已卖出" ${lockStatus || delaySale ? "disabled" : ""} class="${status === "已卖出" ? "active" : ""}">已卖出</button></div></label>
       <div class="form-two"><label class="field"><span>数量</span><input name="quantity" type="number" min="1" max="${Math.max(quantity(source), MiniInvestment.MAX_QUANTITY)}" step="1" value="${quantity(source)}" /></label><div class="field"><div class="field-heading"><span id="collectionPriceLabel">总价（人民币）</span><button class="inline-toggle" id="togglePricePending" type="button">设为待定</button></div><input aria-labelledby="collectionPriceLabel" name="price" type="number" min="0" step="0.01" value="${escapeHtml(priceValue)}" placeholder="0" /><input name="pricePending" type="hidden" value="${pricePending}" /></div></div>
       <label class="field"><span>购买 / 预定日期 <small>记不清可留空</small></span><input name="date" type="hidden" value="${escapeHtml(source.purchaseDateUnknown ? "" : source.purchaseDate || source.date || todayValue())}" /><div class="ant-date-picker-host" data-antd-date-picker data-input-name="date" data-placeholder="选择日期" data-allow-clear="true"></div></label>
@@ -2498,6 +2575,7 @@ function render() {
   shell.classList.toggle("form-mode", formMode);
   shell.classList.toggle("wall-mode", wallMode);
   shell.classList.toggle("secondary-mode", secondaryMode);
+  headerBack.textContent = fromBuyerDetail() ? "返回买手" : "上一级";
   headerBack.hidden = !formMode && !wallMode && !secondaryMode;
   formSaveBar.hidden = !formMode;
   if (formMode) {
@@ -2560,26 +2638,42 @@ function render() {
   if (pendingWorkspaceRefresh && !workspaceRefreshBlocked()) void refreshWorkspaceData().catch(() => {});
 }
 
-function bindRecordCards() {
-  content.querySelectorAll("[data-record-id]").forEach((card) => {
+function bindRecordCards(root = content) {
+  root.querySelectorAll("[data-record-id]").forEach((card) => {
     const open = () => navigate("record-detail", { id: card.dataset.recordId, kind: "collection" });
     card.addEventListener("click", open);
     card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") open(); });
   });
 }
 
-function bindCommonButtons() {
-  content.querySelector("[data-load-rows=activity]")?.addEventListener("click", () => {
+function bindActivityRows(root) {
+  root.querySelector("[data-load-rows=activity]")?.addEventListener("click", () => {
     const top = content.scrollTop;
     history.replaceState({ ...history.state, activityLimit: (history.state?.activityLimit || 40) + 40 }, "", location.href);
     render();
     content.scrollTop = top;
   });
-  content.querySelectorAll("[data-voucher-target]").forEach(button => button.addEventListener("click", () => {
+  root.querySelectorAll("[data-voucher-target]").forEach(button => button.addEventListener("click", () => {
     const { voucherTarget, original: id, ref: focus } = button.dataset;
     if (voucherTarget === "buyer") navigate("buyer-order-detail", { id });
     else navigate("record-detail", { id, kind: "collection", focus });
   }));
+}
+
+function bindCommonButtons() {
+  bindActivityRows(content);
+  const input = content.querySelector("#activitySearch");
+  input?.addEventListener("input", () => {
+    history.replaceState({ ...history.state, activityLimit: 40, activitySearch: input.value }, "");
+    const template = document.createElement("template");
+    template.innerHTML = activityView(input.closest("[data-month]").dataset.month);
+    const result = template.content.querySelector("#activityResults");
+    content.querySelector("#activityResults").replaceWith(result);
+    bindActivityRows(result);
+    bindRecordCards(result);
+    bindExpenseCards(result);
+    window.lucide?.createIcons?.({ root: result });
+  });
   content.querySelectorAll("[data-go]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.go)));
   content.querySelector(".notice-btn")?.addEventListener("click", () => {
     const { total, preorders } = WanwuWorkspaceHome.taskSummary(state);
@@ -3483,7 +3577,7 @@ function bindAddEvents() {
     const existing = state.records.find((record) => String(record.id) === String(state.editingId));
     if (state.editingId && !existing) return showToast("找不到要修改的藏品，请返回列表重试");
     const status = String(data.get("status") || "已入库");
-    if (existing && buyerSale(existing) && existing.status !== "已卖出" && status === "已卖出") return showToast("请在关联买手订单登记售后或补收");
+    if (existing && linkedBuyers(existing).length && existing.status !== "已卖出" && status === "已卖出") return showToast("买手已占用这批藏品，请到关联订单登记成交或先解除关联");
     if (existing?.archived && existing.status !== "已卖出" && status === "已卖出") return showToast("请先恢复藏品，再登记售出");
     const isPreorder = status === "预定中";
     const hasPreorder = isPreorder || MiniInvestment.isPreorder(existing);

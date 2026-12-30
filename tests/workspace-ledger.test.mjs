@@ -199,3 +199,37 @@ test("a refund releases no units until physical return and the returned cost is 
   assert.equal(totals(final).payment, 32000);
   assert.throws(() => B.withOrder(final, { ...back, returnedUnits: undefined }), /已关联/);
 });
+
+test("single-unit reservations stay pinned and cannot convert to a sale after a collection sale", () => {
+  const state = snapshot([], [item]);
+  const reserved = create(state, { collectionId: item.id });
+  assert.equal(reserved.collectionUnits, 1);
+  const sold = L.syncSale(I.updateSale(item, { status: "sold", soldDate: "2026-03-01", soldPrice: 415 }), item);
+  const conflict = snapshot([], [sold], [reserved]);
+  assert.throws(() => B.liveOrder({ ...reserved, ...sale }, [], reserved, conflict), /已变化/);
+  assert.throws(() => create(snapshot([], [{ ...item, quantity: 3 }]), { collectionId: item.id }), /件数/);
+  const stock = B.batchStock({ ...item, quantity: 3 }, [{ ...reserved, sold: true }]);
+  assert.deepEqual([stock.sold, stock.available], [1, 2]);
+});
+
+test("later refunds do not redate returns, including earlier backups and split cent rounding", () => {
+  const start = snapshot([], [{ ...item, quantity: 3 }]);
+  const refund = (date, cents) => ({ id: crypto.randomUUID(), date, cents });
+  const first = create(start, { ...sale, collectionId: item.id, collectionUnits: 3, returnedUnits: 1,
+    adjustments: [refund("2026-04-02", -12000)] });
+  const { stockReturns, ...legacy } = first;
+  assert.deepEqual(stockReturns, [{ date: "2026-04-02", units: 1 }]);
+  for (const before of [first, legacy]) {
+    const extra = B.liveOrder({ ...before, adjustments: [...before.adjustments, refund("2026-05-01", -1000)] },
+      [], before, B.withOrder(start, before));
+    const state = B.withOrder(start, extra);
+    assert.equal(totals(state, "2026-04").profit, -1333);
+    assert.equal(totals(state, "2026-05").profit, -1000);
+    const later = B.liveOrder({ ...extra, returnedUnits: 2, adjustments: [...extra.adjustments, refund("2026-06-02", -10000)] }, [], extra, state);
+    assert.deepEqual(B.summary(later).restorations, [{ date: "2026-04-02", cents: 10667 }, { date: "2026-06-02", cents: 10666 }]);
+    const last = B.liveOrder({ ...later, returnedUnits: 3, adjustments: [...later.adjustments, refund("2026-07-02", -10000)] },
+      [], later, B.withOrder(start, later));
+    assert.equal(B.summary(last).restorations.reduce((n, row) => n + row.cents, 0), 32000);
+    assert.throws(() => B.liveOrder({ ...extra, stockReturns: [{ date: "2026-04-02", units: 3 }] }, [], extra, state), /件数/);
+  }
+});

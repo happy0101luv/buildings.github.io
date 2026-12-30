@@ -426,6 +426,7 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 .batch-quantity input { min-width: 0; width: 100%; padding: 8px 10px; min-height: 42px; font: inherit; font-size: 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
 .batch-quantity small, #sourceHint { grid-column: 1 / -1; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .batch-quantity input[aria-invalid=true] { border-color: var(--red); }
+.batch-quantity input:focus-visible { outline-offset: -2px; }
 .source-choice select{display:block;width:100%;max-width:100%;margin-top:6px;height:40px;border:1px solid var(--line);background:#fffefa;color:inherit;border-radius:8px;padding:0 8px;font:inherit}
 #verifyPayout{display:flex;gap:10px;align-items:end;margin-top:10px;flex-wrap:wrap}
 #verifyPayout .field{flex:1;min-width:150px}
@@ -450,3 +451,13 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
   #filters button { padding-inline: 2px; min-height: 36px; font-size: clamp(12px, 3.3vw, 14px); }
   #filters [data-filter="all"] { grid-row: span 2; }
 }
+
+#orderDrafts { margin: 10px 0; color: var(--muted); font-size: 14px; }
+#orderDrafts summary { padding: 10px 0; cursor: pointer; }
+#orderDrafts > div { display: grid; gap: 6px; }
+#orderDrafts button { white-space: normal; overflow-wrap: anywhere; }
+.detail-source { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:12px 0 0; margin-top:10px; border-top:1px solid #e9e5df; color:var(--muted); text-decoration:none; font-size:13px; }
+.detail-source b { flex:none; color:var(--red-dark); }
+.profit-order-name .profit-order-meta { color: #514b43; font-weight: 600; }
+#stockReturnDates:not(:empty) { display:grid; gap:6px; margin-top:8px; }
+#stockReturnDates label { grid-template-columns: 1fr minmax(150px, 48%); }

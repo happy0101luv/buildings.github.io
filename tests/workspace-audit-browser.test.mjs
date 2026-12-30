@@ -731,7 +731,7 @@ test("a partial collection sale reaches all pending entry points without booking
   await expect(page.locator('[data-receipt-filter="pending"]')).toHaveAttribute("aria-pressed", "true");
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 20000);
   await page.locator("#workspaceHome").click();
-  await expect(page.locator(".home-tasks")).toContainText("1 件收藏待回款");
+  await expect(page.locator(".home-tasks")).toContainText("1 笔收藏待回款");
   await expect(page.locator(".home-tasks")).not.toContainText("¥");
   await page.locator(".home-tasks a").click();
   await expect(page.locator('[data-receipt-filter="pending"]')).toHaveAttribute("aria-pressed", "true");
@@ -757,6 +757,10 @@ test("month activity preserves page size, scroll and entry after editing a later
   });
   await page.locator("[data-activity=life]").click();
   await expect(page.locator(".month-activity .expense-card")).toHaveCount(40);
+  await page.locator("#activitySearch").fill("早餐 80");
+  await expect(page.locator(".activity-summary")).toContainText("匹配 1 笔 · 支出 ¥12");
+  await expect(page.locator(".month-activity .expense-card")).toHaveCount(1);
+  await page.locator("#activitySearch").fill("");
   await page.locator("[data-load-rows=activity]").click();
   await expect(page.locator(".month-activity .expense-card")).toHaveCount(80);
   const last = page.locator(".expense-card").nth(79);
@@ -898,4 +902,101 @@ test("payment chooser cancels cleanly, links the second of two identical payment
     if (!independent) assert.match(result[0], /^collection:model-1:payment:/);
     assert.deepEqual(result.slice(1), [independent ? 96000 : 64000, 0]);
   }
+});
+
+test("a new handoff never steals a different item's draft and a blank sale count cannot consume stock", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const records = ["甲", "乙"].map((name, i) => MiniInvestment.prepareRecord({
+      id: "toy-" + i, name, series: "系列", quantity: 3, price: 600, paid: 600, preorderShop: i ? "" : "北店",
+      status: "已入库", category: "其他", date: todayValue(),
+    }));
+    await persistAllData(records, [], "准备草稿");
+    navigate("record-detail", { id: "toy-0", kind: "collection" });
+  });
+  await page.locator("[data-buyer-handoff]").click();
+  await expect(page.locator("#editor [name=store]")).toHaveValue("北店");
+  await page.locator("#originItem").selectOption("toy-1");
+  await expect(page.locator("#editor [name=store]")).toHaveValue("");
+  await page.locator("#originItem").selectOption("toy-0");
+  await page.locator("[name=collectionUnits]").fill("");
+  await page.locator("#saveRecord").click();
+  await expect(page.locator("#editorMessage")).toContainText("件数");
+  await page.goBack();
+  await page.waitForSelector(".inv-detail");
+  await page.evaluate(() => navigate("record-detail", { id: "toy-1", kind: "collection" }));
+  await page.locator("[data-buyer-handoff]").click();
+  await expect(page.locator("#editor [name=name]")).toHaveValue("乙");
+  await expect(page.locator("#originItem")).toHaveValue("toy-1");
+  await page.locator("#saveRecord").click();
+  await expect(page.locator("#editor")).toBeHidden();
+  await page.locator("#orderDrafts summary").click();
+  await page.locator("#orderDrafts button").click();
+  await expect(page.locator("#originItem")).toHaveValue("toy-0");
+  await expect(page.locator("[name=collectionUnits]")).toHaveValue("");
+});
+
+test("payment search preserves the original id and never submits a now hidden match", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(async () => {
+    const rows = Array.from({ length: 12 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "p-" + (1000 + i), name: "同款", series: "系列" + i, preorderShop: "店铺" + i,
+      category: "其他", quantity: 1, status: "已入库", price: 320, paid: 320, date: todayValue(),
+    }));
+    await persistAllData(rows, [], "筛选付款");
+    navigate("life-add");
+  });
+  const form = page.locator("#lifeExpenseForm");
+  await form.locator("[name=name]").fill("同款");
+  await form.locator("[data-life-pick=收藏]").click();
+  await form.locator("[name=amount]").fill("320");
+  await page.locator("#formSaveButton").click();
+  const input = page.locator(".payment-filter input"), attach = page.locator("[data-workspace-alternate]");
+  await input.fill("店铺11");
+  await page.locator(".payment-choice:visible input").check();
+  await expect(attach).toContainText("#p-1011");
+  await input.fill("系列9");
+  await expect(attach).toBeDisabled();
+  await input.press("Enter");
+  await expect(attach).toBeVisible();
+  await input.fill("1007");
+  await page.locator(".payment-choice:visible input").check();
+  await attach.click();
+  await page.waitForFunction(() => !operationSaving && state.lifeRecords.length === 1);
+  assert.match(await page.evaluate(() => state.lifeRecords[0].collectionPaymentRef), /^collection:p-1007:payment:/);
+});
+
+test("period rows distinguish identical orders, link to their own source and return to the same period", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const rows = [0, 1].map(i => MiniInvestment.prepareRecord({ id: "source" + i, name: "同名收藏", series: "系列" + i,
+      category: "其他", quantity: 1, price: 320, paid: 320, status: "已入库", date: "2026-01-01" }));
+    await persistAllData(rows, [], "原藏品");
+  });
+  await page.goto(origin + "/buyer/?workspace=1&view=mini");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (const i of [0, 1]) await saveRecord(normalizeRecord({ id: crypto.randomUUID(), name: "同名收藏",
+      collectionId: "source" + i, purchaseDate: "2026-01-01", cost: 32000, sold: true, channel: "xianyu",
+      buyer: "客户" + i, price: 42000, dealDate: "2026-02-01", shippedDate: "2026-02-02",
+      confirmedDate: "2026-02-03", payoutDate: "2026-02-04", payoutAmount: 41500,
+      sellerPostage: 0, mailMode: "collect", shippingBasis: "by-method" }));
+  });
+  await page.reload();
+  await page.locator("#profitPeriod").selectOption("2026-02");
+  await page.locator("#periodOrders").click();
+  const row = page.locator("[data-period-record]").filter({ hasText: "客户1" });
+  await expect(row).toContainText("1 件 · #");
+  await row.click();
+  await page.locator("[data-original-item]").click();
+  await expect(page.locator(".inv-detail")).toContainText("系列1");
+  await page.locator("#headerBack").click();
+  await expect(page.locator("#orderDetail")).toBeVisible();
+  await expect(page.locator("#orderDetail")).toContainText("客户1");
+  await page.locator("[data-close=orderDetail]").click();
+  await expect(page.locator("#periodBoard")).toBeVisible();
+  await expect(page.locator("#profitPeriod")).toHaveValue("2026-02");
 });
