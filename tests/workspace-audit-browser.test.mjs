@@ -1598,6 +1598,155 @@ test("explicit order suffix ignores matching product text and backfilled adjustm
   await expect(page.locator(".profit-period-part").first()).toContainText("04-02");
 });
 
+test("browser Back, Forward, Escape and close share one history entry per buyer layer", async t => {
+  const context = await contextFor(t, {serviceWorkers:"block"});
+  const page = await open(context);
+  await page.locator("#buyerEntry").click();
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
+  await seedOrder(page);
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  const board = page.locator("#profitBoard");
+  const detail = page.locator("#orderDetail");
+  await page.locator("#openProfitBoard").click();
+  await page.locator("[data-profit-record]").click();
+  await expect(detail).toBeVisible();
+  const length = await page.evaluate(() => history.length);
+  await page.goBack();
+  await expect(detail).toBeHidden();
+  await expect(board).toBeVisible();
+  assert.ok(await board.evaluate(d => document.activeElement !== d || getComputedStyle(d).outlineStyle === "none"));
+  await page.goBack();
+  await expect(board).toBeHidden();
+  await expect(page.locator("[data-select-order]:checked")).toHaveCount(1);
+  await page.goForward();
+  await expect(board).toBeVisible();
+  await page.goForward();
+  await expect(detail).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(detail).toBeHidden();
+  await page.locator("[data-close=profitBoard]").click();
+  await expect(board).toBeHidden();
+  await page.locator("#openProfitBoard").click();
+  await page.locator("[data-profit-record]").click();
+  await expect(detail).toBeVisible();
+  assert.equal(await page.evaluate(() => history.length), length);
+  await page.locator("[data-close=orderDetail]").click();
+  await page.locator("[data-close=profitBoard]").click();
+  await expect(board).toBeHidden();
+  await page.goBack();
+  await expect(page.locator("#buyerEntry")).toBeVisible();
+});
+
+test("period-only selected rows keep the original totals and expose archived entries separately", async t => {
+  const context = await contextFor(t, {serviceWorkers:"block", viewport:{width:320,height:690}});
+  const page = await open(context, "buyer");
+  const ids = await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const ids = Array.from({length:3}, () => crypto.randomUUID());
+    for (const [i,id] of ids.entries()) {
+      await saveRecord(normalizeRecord({id, name:"同款", buyer:"同买家", archived:i===2,
+        purchaseDate:"2026-01-01", cost:32000, sold:true, price:42000, channel:"xianyu",
+        dealDate:"2026-02-01", shippedDate:"2026-02-02", confirmedDate:"2026-02-03",
+        payoutDate:"2026-02-04", payoutAmount:41500, sellerPostage:0, mailMode:"collect", shippingBasis:"by-method",
+        adjustments:i===0 ? [{id:crypto.randomUUID(),date:"2026-04-05",cents:-2500}] : [] }));
+    }
+    return ids;
+  });
+  await page.reload();
+  await page.locator("#profitPeriod").selectOption("2026-02");
+  await page.locator("#periodOrders").click();
+  await expect(page.locator("#periodSummary")).toContainText("3 单 · 本期净收益 +¥285.00");
+  await expect(page.locator("#periodSummary")).toContainText("含已归档 1 单");
+  const archived = page.locator("[data-period-record]:has(.period-archived)");
+  await expect(archived).toHaveAttribute("data-period-record",ids[2]);
+  await archived.click();
+  await expect(page.locator("#orderDetail .dialog-kicker")).toContainText(ids[2].slice(-6));
+  await page.goBack();
+  await expect(page.locator("#orderDetail")).toBeHidden();
+  await expect(page.locator("#periodBoard")).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("#periodBoard")).toBeHidden();
+  await page.locator("#profitPeriod").selectOption("2026-04");
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#openProfitBoard").click();
+  const rows = page.locator("[data-profit-record]");
+  await expect(rows).toHaveCount(2);
+  await page.locator("#onlyPostedOrders").click();
+  await expect(rows).toHaveAttribute("data-profit-record",ids[0]);
+  await expect(page.locator("#selectedPeriodProfit")).toHaveText("−¥25.00");
+  await expect(page.locator("#selectedProfitTotal")).toHaveText("+¥165.00");
+  await expect(page.locator("#profitBoardSummary")).toContainText("已选 2 单");
+  await rows.click();
+  await expect(page.locator("#orderDetail")).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("#orderDetail")).toBeHidden();
+  await expect(rows).toHaveCount(1);
+  await page.locator("#onlyPostedOrders").click();
+  await expect(rows).toHaveCount(2);
+  await page.locator("[data-close=profitBoard]").click();
+  await expect(page.locator("[data-select-order]:checked")).toHaveCount(2);
+  await page.locator("#profitPeriod").selectOption("");
+  await page.locator("#openProfitBoard").click();
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator("#onlyPostedOrders")).toBeHidden();
+});
+
+test("refreshing a nested buyer order offers its selection without leaving ghost history", async t => {
+  const context = await contextFor(t, {serviceWorkers:"block"});
+  const page = await open(context);
+  await page.locator("#buyerEntry").click();
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
+  await seedOrder(page);
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#openProfitBoard").click();
+  await page.locator("[data-profit-record]").click();
+  await expect(page.locator("#orderDetail")).toBeVisible();
+  await page.reload();
+  await page.locator("#restoreOrderSelection").click();
+  await expect(page.locator("[data-select-order]:checked")).toHaveCount(1);
+  await page.goBack();
+  await expect(page.locator("#buyerEntry")).toBeVisible();
+});
+
+test("editing a later period row keeps the loaded pages and board position", async t => {
+  const context = await contextFor(t, {serviceWorkers:"block"});
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (let i=1; i<=42; i++) await saveRecord(normalizeRecord({
+      id:crypto.randomUUID(), name:"核账"+i, buyer:"小林", cost:20000, purchaseDate:"2026-01-01",
+      sold:true, price:32000, channel:"xianyu", dealDate:"2026-02-01", shippedDate:"2026-02-02",
+      confirmedDate:"2026-02-03", payoutDate:"2026-02-04", payoutAmount:31500, sellerPostage:0,
+      mailMode:"collect", shippingBasis:"by-method" }));
+  });
+  await page.reload();
+  await page.locator("#profitPeriod").selectOption("2026-02");
+  await page.locator("#periodOrders").click();
+  await page.locator("#morePeriod").click();
+  const rows = page.locator("[data-period-record]");
+  const position = () => page.locator("#periodBoard .profit-board-body").evaluate(e => e.scrollTop);
+  await expect(rows).toHaveCount(42);
+  await rows.last().scrollIntoViewIfNeeded();
+  const y = await position();
+  assert.ok(y > 0);
+  await rows.last().click();
+  await page.locator("#editRecord").click();
+  await page.locator("#editor summary").filter({hasText:"备注与售后"}).click();
+  await page.locator("#editor textarea[placeholder='邮费约定、待补资料或售后情况']:visible").fill("已核对");
+  await page.locator("#saveRecord").click();
+  await expect(page.locator("#orderDetailBody")).toContainText("已核对");
+  await page.locator("[data-close=orderDetail]").click();
+  await expect(page.locator("#orderDetail")).toBeHidden();
+  await expect(rows).toHaveCount(42);
+  await expect(rows.last()).toBeInViewport();
+  assert.ok(Math.abs(await position() - y) < 2);
+});
+
 test("buyer status changes keep the toolbar and scroll position stable until the latest query completes", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:1440,height:730}, isMobile:false });
   const page = await open(context, "buyer");

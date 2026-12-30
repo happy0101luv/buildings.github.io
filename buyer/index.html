@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.4.18">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.18">
-  <link rel="modulepreload" href="./records.js?v=1.4.18">
-  <link rel="modulepreload" href="./app.js?v=1.4.18">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.18"></script>
-  <script defer src="./start.js?v=1.4.18"></script>
+  <link rel="stylesheet" href="./styles.css?v=1.4.19">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.19">
+  <link rel="modulepreload" href="./records.js?v=1.4.19">
+  <link rel="modulepreload" href="./app.js?v=1.4.19">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.19"></script>
+  <script defer src="./start.js?v=1.4.19"></script>
 </head>
 <body>
   <header class="site-header">
@@ -117,7 +117,10 @@
       </div>
       <div class="profit-board-feedback" id="profitBoardFeedback" role="status" hidden><span id="profitBoardMessage"></span><button class="text-button" id="retryProfitBoard" type="button" hidden>重试</button></div>
       <section class="profit-board-orders" aria-labelledby="profitOrdersTitle">
-        <h3 id="profitOrdersTitle">每单收益</h3>
+        <div class="profit-orders-heading">
+          <h3 id="profitOrdersTitle">每单收益</h3>
+          <button class="text-button" type="button" id="onlyPostedOrders" aria-controls="profitOrderList" hidden></button>
+        </div>
         <ul class="profit-order-list" id="profitOrderList" aria-busy="false"></ul>
       </section>
     </div>

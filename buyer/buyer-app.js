@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.18';
-import * as legacyRecords from './records.js?v=1.4.18';
+} from './records.js?v=1.4.19';
+import * as legacyRecords from './records.js?v=1.4.19';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.18') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.19') : legacyRecords;
 const { getDashboard, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -108,6 +108,8 @@ const offeredOrderIds = readSelectionOffer();
 const quickProfit = byId('quickProfit');
 let profitBoardRead;
 let profitBoardMarkup = '';
+let profitRows = [];
+let onlyPosted = false;
 
 function readDashboardCache() {
   try {
@@ -507,6 +509,25 @@ function profitBoardNotice(message, retry = false) {
   byId('retryProfitBoard').hidden = !retry;
 }
 
+function renderProfitOrders() {
+  const button = byId('onlyPostedOrders');
+  const posted = profitRows.filter(row => row.period?.parts.length);
+  button.hidden = !posted.length || posted.length === profitRows.length;
+  if (button.hidden) onlyPosted = false;
+  button.textContent = onlyPosted ? `查看全部（${profitRows.length} 单）` : `只看本期有入账（${posted.length} 单）`;
+  byId('profitOrdersTitle').textContent = onlyPosted ? '本期入账' : '每单收益';
+  const markup = (onlyPosted ? posted : profitRows).map(orderProfitRow).join('');
+  if (profitBoardMarkup !== markup) {
+    byId('profitOrderList').innerHTML = markup;
+    profitBoardMarkup = markup;
+  }
+}
+
+byId('onlyPostedOrders').addEventListener('click', () => {
+  onlyPosted = !onlyPosted;
+  renderProfitOrders();
+});
+
 async function renderProfitBoard() {
   profitBoardRead?.abort();
   const controller = new AbortController();
@@ -540,11 +561,8 @@ async function renderProfitBoard() {
     const matches = selectionScope();
     const other = matches && ids.filter(id => !matches.has(id)).length;
     summary.textContent = `已选 ${ids.length} 单${other ? `（含其他结果 ${other} 单）` : ''} · ${settled.length} 单已结算${pending ? ` · ${pending} 单收益待定` : ''}`;
-    const markup = rows.map(orderProfitRow).join('');
-    if (profitBoardMarkup !== markup) {
-      orderList.innerHTML = markup;
-      profitBoardMarkup = markup;
-    }
+    profitRows = rows;
+    renderProfitOrders();
     profitBoardNotice(rows.length < ids.length ? `${ids.length - rows.length} 单暂时无法读取，可以重试。` : '', rows.length < ids.length);
   } catch (error) {
     if (profitBoard.open && profitBoardRead === controller && error.name !== 'AbortError') profitBoardNotice(error.message, true);
@@ -1384,9 +1402,9 @@ function renderOrderDetail(record, section) {
   loadReceiptThumbnails(orderDetailBody, record.photos, detailPhotoUrls, () => openedDetail === view);
 }
 
-function openOrderDetail(record, section) {
+function openOrderDetail(record, section, restoring) {
   renderOrderDetail(record, section);
-  orderDetail.showModal();
+  showBuyerLayer(orderDetail, restoring);
   orderDetailBody.scrollTop = 0;
   if (section) byId(`view-${section}`)?.scrollIntoView({ block: 'start' });
 }
@@ -1602,13 +1620,13 @@ function advanceStage(target) {
   showStage(target);
 }
 
-async function openStoredRecord(id, section, beforeOpen) {
+async function openStoredRecord(id, section, beforeOpen, restoring = false) {
   const generation = ++detailGeneration;
   const record = await getRecordDetail(id);
   if (generation !== detailGeneration || editor.open || orderDetail.open) return false;
   if (!record) throw new Error('本机找不到这件商品。');
   if (beforeOpen?.() === false) return false;
-  openOrderDetail(record, section);
+  openOrderDetail(record, section, restoring);
   return true;
 }
 
@@ -1719,18 +1737,102 @@ byId('profitPeriod').addEventListener('change', event => {
   renderList();
 });
 const periodBoard = byId('periodBoard');
+// Keep the parent dialog mounted so Back doesn't rebuild its list or reset scroll.
+function currentBuyerLayer() {
+  const board = profitBoard.open ? 'profitBoard' : periodBoard.open ? 'periodBoard' : '';
+  const detail = orderDetail.open && openedDetail;
+  if (!board && !detail) return null;
+  return {
+    board, id: detail?.record?.id, section: detail?.section, period: selectedPeriod,
+    detail: orderDetailBody.scrollTop,
+    shown: byId('periodRows').children.length, scroll: byId('periodRows').parentElement.scrollTop,
+    profitScroll: byId('profitBoardBody').scrollTop, onlyPosted: profitBoard.open && onlyPosted,
+  };
+}
+
+function showBuyerLayer(dialog, restoring) {
+  if (!sharedBuyer || restoring) return dialog.showModal();
+  // WebKit can reload the parent document after a trip to a collection payment.
+  // Keep order IDs, never the records, and save the parent's position before opening a child.
+  const parent = currentBuyerLayer();
+  const listState = parent ? history.state?.buyerList : {
+    page: window.scrollY, limit: pageLimit, selected: selectingOrders ? [...selectedOrderIds] : undefined,
+  };
+  history.replaceState({ ...history.state, buyerList: listState, buyerLayer: parent }, '');
+  dialog.showModal();
+  history.pushState({ ...history.state, buyerLayer: currentBuyerLayer() }, '');
+}
+
+function closeBuyerLayer(dialog) {
+  const layer = history.state?.buyerLayer;
+  if (sharedBuyer && layer && (layer.id ? dialog === orderDetail : layer.board === dialog.id)) history.back();
+  else dialog.close();
+}
+
+for (const dialog of [orderDetail, profitBoard, periodBoard]) {
+  dialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    closeBuyerLayer(dialog);
+  });
+}
+
+let layerChange = 0;
+async function followBuyerHistory(target) {
+  const generation = ++layerChange;
+  const current = currentBuyerLayer();
+  if (!current && !target) return;
+  // An editor or photo on top of the detail must handle dismissal first.
+  const image = byId('imageViewer');
+  if (current && (editor.open || image.open)) {
+    history.pushState({ ...history.state, buyerLayer: current }, '');
+    if (image.open) image.close();
+    else await closeEditor();
+    return;
+  }
+  ++detailGeneration;
+  if (orderDetail.open && current.id !== target?.id) orderDetail.close();
+  if (profitBoard.open && target?.board !== 'profitBoard') profitBoard.close();
+  if (periodBoard.open && target?.board !== 'periodBoard') periodBoard.close();
+  if (!target) {
+    if (history.state?.buyerList) history.replaceState({ ...history.state, buyerList: null }, '');
+    return;
+  }
+  const parent = target.board && byId(target.board);
+  if (parent && document.activeElement === parent) {
+    parent.querySelector('h2[autofocus]').focus({ preventScroll: true });
+  }
+  // Forward navigation may return to a board that has already closed.
+  if (target.board && !periodBoard.open && !profitBoard.open) {
+    if (target.period !== selectedPeriod && (!target.period || dashboard?.overview.periods?.[target.period])) {
+      selectedPeriod = target.period;
+      saveWorkspaceList();
+      renderList();
+    }
+    if (target.board === 'profitBoard' && selectedOrderIds.size) {
+      await openSelectedProfitBoard({ postedOnly: target.onlyPosted, restoring: true });
+      byId('profitBoardBody').scrollTop = target.profitScroll;
+    } else if (target.board === 'periodBoard' && selectedPeriod) {
+      await showPeriodOrders(target.shown, true);
+      byId('periodRows').parentElement.scrollTop = target.scroll;
+    } else {
+      history.back();
+      return;
+    }
+  }
+  if (target.id && !orderDetail.open && generation === layerChange) {
+    const opened = await openStoredRecord(target.id, target.section, () => generation === layerChange, true);
+    if (opened && target.detail) orderDetailBody.scrollTop = target.detail;
+  }
+}
+if (sharedBuyer) window.addEventListener('popstate', event => {
+  void followBuyerHistory(event.state?.buyerLayer).catch(error => notify(error.message));
+});
+
 const returnKey = 'buyer-origin-return';
 orderDetailBody.addEventListener('click', event => {
   if (!event.target.closest('[data-original-item]') || event.metaKey || event.ctrlKey || event.shiftKey) return;
-  const list = byId('periodRows');
   saveWorkspaceList();
-  const target = {
-    id: openedDetail.record.id, period: periodBoard.open ? selectedPeriod : '',
-    shown: list.children.length, scroll: list.parentElement.scrollTop, detail: orderDetailBody.scrollTop,
-    page: window.scrollY, limit: pageLimit,
-    selected: selectingOrders ? [...selectedOrderIds] : undefined,
-    profitScroll: profitBoard.open ? byId('profitBoardBody').scrollTop : undefined,
-  };
+  const target = { ...history.state?.buyerList, ...currentBuyerLayer() };
   // WebKit can restore the URL without its history state on cross-document back.
   try { sessionStorage.setItem(returnKey, JSON.stringify({ href: location.href, target })); } catch {}
   history.replaceState({ ...history.state, buyerReturn: target }, '');
@@ -1744,7 +1846,10 @@ function consumeBuyerReturn() {
     const back = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' || performance.navigation?.type === 2;
     if (!target && back && saved?.href === location.href) target = saved.target;
   } catch {}
-  if (target) history.replaceState({ ...history.state, buyerReturn: null }, '');
+  if (target) {
+    const { page, limit, selected, ...buyerLayer } = target;
+    history.replaceState({ ...history.state, buyerList: { page, limit, selected }, buyerLayer, buyerReturn: null }, '');
+  }
   return target;
 }
 window.addEventListener('pageshow', event => { if (event.persisted) consumeBuyerReturn(); });
@@ -1752,39 +1857,40 @@ window.addEventListener('pageshow', event => { if (event.persisted) consumeBuyer
 async function restoreBuyerReturn(target) {
   if (editor.open || orderDetail.open) return;
   window.scrollTo(0, target.page);
-  if (target.period && byId('profitPeriod').value === target.period) {
-    await showPeriodOrders(target.shown);
-    byId('periodRows').parentElement.scrollTop = target.scroll;
-  }
-  if (Number.isFinite(target.profitScroll) && selectedOrderIds.size) {
-    await openSelectedProfitBoard();
-    if (!profitBoard.open) return;
-    byId('profitBoardBody').scrollTop = target.profitScroll;
-  }
-  if (await openStoredRecord(target.id)) orderDetailBody.scrollTop = target.detail;
+  if (target.id || target.board) await followBuyerHistory(target);
+  else history.replaceState({ ...history.state, buyerList: null }, '');
 }
 let periodRead = 0;
-async function showPeriodOrders(restoreCount = 0) {
+async function showPeriodOrders(restoreCount = 0, restoring = false) {
   const key = byId('profitPeriod').value;
   if (!key || !sharedBuyer) return periodBoard.close();
   const request = ++periodRead;
   const summary = byId('periodSummary'), list = byId('periodRows'), more = byId('morePeriod');
+  const scroll = periodBoard.open ? list.parentElement.scrollTop : 0;
+  if (periodBoard.open) restoreCount = Math.max(restoreCount, list.children.length);
+  else list.replaceChildren();
   byId('periodTitle').textContent = key + ' · 收益明细';
   summary.textContent = '正在核对本期收益…';
-  list.replaceChildren();
+  list.inert = true;
   more.hidden = true;
-  if (!periodBoard.open) periodBoard.showModal();
+  if (!periodBoard.open) showBuyerLayer(periodBoard, restoring);
   try {
     const orders = await records.getPeriodOrders(key);
     if (request !== periodRead || !periodBoard.open) return;
+    list.replaceChildren();
+    list.inert = false;
     const total = orders.reduce((n, row) => n + row.total, 0);
-    summary.textContent = `${orders.length} 单 · 本期净收益 ${formatMoney(total, true)} · 按入账日期`;
+    const archived = orders.filter(row => row.archived).length;
+    summary.textContent = `${orders.length} 单 · 本期净收益 ${formatMoney(total, true)}`;
+    const scope = document.createElement('small');
+    scope.textContent = '按入账日期' + (archived ? ` · 含已归档 ${archived} 单` : '');
+    summary.append(scope);
     let shown = 0;
     const append = () => {
       const batch = orders.slice(shown, shown + 40);
       list.insertAdjacentHTML('beforeend', batch.map(row => `<li>
         <button class="profit-order" type="button" data-period-record="${escapeHtml(row.id)}">
-          <span class="profit-order-name"><strong>${escapeHtml(row.name)}</strong>
+          <span class="profit-order-name"><strong>${row.archived ? '<span class="period-archived">已归档</span>' : ''}${escapeHtml(row.name)}</strong>
           <small class="profit-order-meta">${escapeHtml(row.buyer || '未填买家')} · ${row.units} 件 · #${escapeHtml(row.id.slice(-6))}</small>
           ${row.parts.map(part => `<small>${escapeHtml(part.date)} · ${part.kind} ${formatMoney(part.cents, true)}</small>`).join('')}</span>
           <span class="profit-order-amount"><strong class="${moneyClass(row.total)}">${formatMoney(row.total, true)}</strong></span>
@@ -1796,8 +1902,14 @@ async function showPeriodOrders(restoreCount = 0) {
     more.onclick = append;
     append();
     while (shown < orders.length && shown < restoreCount) append();
-    list.parentElement.scrollTop = 0;
-  } catch (error) { if (request === periodRead) summary.textContent = error.message; }
+    list.parentElement.scrollTop = scroll;
+  } catch (error) {
+    if (request === periodRead) {
+      list.replaceChildren();
+      list.inert = false;
+      summary.textContent = error.message;
+    }
+  }
 }
 byId('periodOrders').addEventListener('click', () => showPeriodOrders());
 byId('periodRows').addEventListener('click', async event => {
@@ -1806,7 +1918,11 @@ byId('periodRows').addEventListener('click', async event => {
   try { await openStoredRecord(row.dataset.periodRecord, undefined, () => periodBoard.open); }
   catch (error) { byId('periodSummary').textContent = error.message; }
 });
-periodBoard.addEventListener('close', () => { ++periodRead; byId('morePeriod').onclick = null; });
+periodBoard.addEventListener('close', () => {
+  if (periodBoard.open) return;
+  ++periodRead;
+  byId('morePeriod').onclick = null;
+});
 window.addEventListener('scroll', () => {
   if (window.scrollY <= 0 && list.style.minHeight) list.style.minHeight = '';
 }, { passive: true });
@@ -1850,8 +1966,12 @@ list.addEventListener('change', (event) => {
   else selectedOrderIds.delete(id);
   renderOrderSelection();
 });
-async function openSelectedProfitBoard() {
-  if (!selectedOrderIds.size) return;
+async function openSelectedProfitBoard({ postedOnly = false, restoring = false } = {}) {
+  if (!selectedOrderIds.size || profitBoard.open) return;
+  onlyPosted = postedOnly;
+  profitRows = [];
+  byId('onlyPostedOrders').hidden = true;
+  byId('profitOrdersTitle').textContent = '每单收益';
   byId('selectedPeriodPanel').hidden = true;
   byId('selectedProfitTotal').textContent = '—';
   byId('selectedProfitTotal').className = '';
@@ -1859,14 +1979,18 @@ async function openSelectedProfitBoard() {
   byId('profitBoardSummary').textContent = `已选 ${selectedOrderIds.size} 单`;
   byId('profitOrderList').replaceChildren();
   profitBoardMarkup = '';
-  profitBoard.showModal();
+  showBuyerLayer(profitBoard, restoring);
   byId('profitBoardBody').scrollTop = 0;
   await renderProfitBoard();
 }
 byId('openProfitBoard').addEventListener('click', openSelectedProfitBoard);
 quickProfit.addEventListener('click', openSelectedProfitBoard);
 byId('retryProfitBoard').addEventListener('click', renderProfitBoard);
-profitBoard.addEventListener('close', () => { if (!profitBoard.open) profitBoardRead?.abort(); });
+profitBoard.addEventListener('close', () => {
+  if (profitBoard.open) return;
+  profitBoardRead?.abort();
+  profitRows = [];
+});
 byId('profitOrderList').addEventListener('click', async (event) => {
   const button = event.target.closest('[data-profit-record]');
   if (!button) return;
@@ -2161,6 +2285,7 @@ document.querySelectorAll('[data-close]').forEach((button) => button.addEventLis
   if (button.dataset.close === 'editor') void closeEditor();
   else if (button.dataset.close === 'backup') closeBackup();
   else if (button.dataset.close === 'dataActivity' && activityBusy) return;
+  else if (['orderDetail', 'periodBoard', 'profitBoard'].includes(button.dataset.close)) closeBuyerLayer(byId(button.dataset.close));
   else byId(button.dataset.close).close();
 }));
 editor.addEventListener('cancel', (event) => { event.preventDefault(); void closeEditor(); });
@@ -2755,7 +2880,7 @@ function refreshAfterWrite() {
   void refreshRecords().then(() => {
     if (!profitBoard.open || waitingForList) return;
     if (selectedOrderIds.size) void renderProfitBoard();
-    else profitBoard.close();
+    else if (!orderDetail.open) closeBuyerLayer(profitBoard);
   });
   if (!listCriteria().home) void getDashboard().then(writeDashboardCache).catch(() => {});
   if (periodBoard.open) void showPeriodOrders();
@@ -2826,7 +2951,9 @@ newButton.disabled = false;
 byId('toggleOrderSelection').disabled = false;
 renderList();
 if (backupHandoff) openLocalBackup();
-const buyerReturn = sharedBuyer && consumeBuyerReturn();
+const returning = performance.getEntriesByType('navigation')[0]?.type === 'back_forward' || performance.navigation?.type === 2;
+const buyerReturn = sharedBuyer && (consumeBuyerReturn() ||
+  (returning && history.state?.buyerList && { ...history.state.buyerList, ...history.state.buyerLayer }));
 if (buyerReturn) {
   offeredOrderIds.clear();
   pageLimit = buyerReturn.limit;
@@ -2844,12 +2971,21 @@ if (sharedBuyer) {
   document.addEventListener('visibilitychange', () => { if (document.hidden) rememberSelection(); });
   void (async () => {
     showDraftLinks();
-    if (buyerReturn) { await firstRefresh; return restoreBuyerReturn(buyerReturn); }
+    if (buyerReturn) {
+      await firstRefresh;
+      try { await restoreBuyerReturn(buyerReturn); } catch (error) { notify(error.message); }
+      return;
+    }
     const item = workspaceParams.get('item');
     const edit = workspaceParams.get('edit');
     const create = workspaceParams.get('new') === '1';
     const explicit = item || edit || create;
     const reload = performance.getEntriesByType('navigation')[0]?.type === 'reload' || performance.navigation?.type === 1;
+    const layer = history.state?.buyerLayer;
+    if (reload && layer) {
+      // Reload offers the previous selection on the list. Discard only our own modal entries.
+      history.go(-(Number(!!layer.board) + Number(!!layer.id)));
+    }
     const draft = listOrderDrafts().find(d => edit ? d.id === edit && !d.isNew
       : item ? d.isNew && d.fields.originItem === item
       : create ? d.isNew && !d.fields.originItem
