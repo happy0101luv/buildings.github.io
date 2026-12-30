@@ -558,12 +558,11 @@ function matchesCard(card, filter, channel, words) {
   if (filter === 'all' ? ['archived', 'cancelled'].includes(card.status) : card.status !== filter) return false;
   if (channel && card.channel !== channel && card.channel !== 'both') return false;
   return words.every((word) => {
-    if (card.searchable.includes(word)) return true;
-    // Match the order number without rebuilding stored search indexes on upgrade.
+    // An explicit order suffix must never match a product name or buyer nickname.
     const token = word.normalize('NFKC');
     const id = card.id.toLocaleLowerCase();
     if (token.startsWith('#')) return token.length > 1 && id.endsWith(token.slice(1));
-    return token === id || (token.length >= 4 && id.endsWith(token));
+    return card.searchable.includes(word) || token === id || (token.length >= 4 && id.endsWith(token));
   });
 }
 

@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.4.17">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.17">
-  <link rel="modulepreload" href="./records.js?v=1.4.17">
-  <link rel="modulepreload" href="./app.js?v=1.4.17">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.17"></script>
-  <script defer src="./start.js?v=1.4.17"></script>
+  <link rel="stylesheet" href="./styles.css?v=1.4.18">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.18">
+  <link rel="modulepreload" href="./records.js?v=1.4.18">
+  <link rel="modulepreload" href="./app.js?v=1.4.18">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.18"></script>
+  <script defer src="./start.js?v=1.4.18"></script>
 </head>
 <body>
   <header class="site-header">
@@ -66,6 +66,10 @@
         <span id="filterExplanation"></span>
         <button class="text-button" type="button" id="showFilterGroup"></button>
       </div>
+      <div class="resume-selection" id="resumeSelection" hidden>
+        <button type="button" class="text-button" id="restoreOrderSelection"></button>
+        <button type="button" class="text-button" id="dismissOrderSelection">忽略</button>
+      </div>
       <div class="order-selection-bar" id="orderSelectionBar" hidden>
         <div class="selection-status">
           <p id="selectedOrderCount" role="status">已选 0 单</p>
@@ -87,6 +91,9 @@
       <div class="record-pagination" id="recordPagination" hidden><button class="button button-light" id="loadMoreRecords" type="button">加载更多</button></div>
     </section>
   </main>
+  <button type="button" class="quick-profit" id="quickProfit" aria-haspopup="dialog" aria-controls="profitBoard" hidden>
+    <span id="quickProfitCount"></span><strong>查看收益 <span aria-hidden="true">›</span></strong>
+  </button>
 
   <dialog class="profit-board" id="periodBoard" aria-labelledby="periodTitle">
     <div class="dialog-header"><h2 id="periodTitle" tabindex="-1" autofocus>账期收益明细</h2><button class="icon-button" type="button" data-close="periodBoard" aria-label="关闭账期明细">×</button></div>
@@ -100,7 +107,10 @@
     <div class="dialog-header"><h2 id="profitBoardTitle" tabindex="-1" autofocus>收益看板</h2><button class="icon-button" type="button" data-close="profitBoard" aria-label="关闭收益看板">×</button></div>
     <div class="profit-board-body" id="profitBoardBody">
       <div class="profit-panel profit-board-total" aria-live="polite">
-        <span>所选订单已结算净收益</span><strong id="selectedProfitTotal">—</strong><span id="profitBoardSummary" class="profit-description"></span>
+        <span>整单累计 · 已结算净收益</span><strong id="selectedProfitTotal">—</strong><span id="profitBoardSummary" class="profit-description"></span>
+      </div>
+      <div class="estimate-panel profit-board-estimate profit-board-period" id="selectedPeriodPanel" aria-live="polite" hidden>
+        <span id="selectedPeriodLabel"></span><strong id="selectedPeriodProfit">—</strong><span id="selectedPeriodCount" class="profit-description"></span>
       </div>
       <div class="estimate-panel profit-board-estimate" aria-live="polite">
         <span>预计收益</span><strong id="selectedEstimatedProfit">—</strong><span id="selectedEstimatedCount" class="profit-description"></span>

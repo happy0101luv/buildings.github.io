@@ -1,10 +1,10 @@
 import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
-import '../mini%20program/data-utils.js?v=1.4.17';
+import '../mini%20program/data-utils.js?v=1.4.18';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.17';
+import '../mini%20program/buyer-backup.js?v=1.4.18';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.17';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.18';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -110,21 +110,28 @@ async function orderIndex(signal) {
   return version === generation ? index : orderIndex(signal);
 }
 
-export async function getDashboard({ limit = 30, signal, includeMatchingIds = false, ...filter } = {}) {
-  const { overview, cards } = await orderIndex(signal);
+export async function getDashboard({ limit = 30, signal, includeMatchingIds = false, selectionIds, ...filter } = {}) {
+  const { overview, cards, byId } = await orderIndex(signal);
   const matches = searchOrderCards(cards, filter);
   return { overview, items: matches.slice(0, limit), total: matches.length, more: matches.length > limit,
+    missingIds: selectionIds ? [...selectionIds].filter(id => !byId.has(id)) : [],
     matchingIds: includeMatchingIds ? new Set(matches.map(card => card.id)) : undefined };
+}
+
+function periodBreakdown(entries, period) {
+  // Adjustments may be entered retroactively. The last part determines order recency.
+  const parts = entries.filter(item => item.date.startsWith(period)).sort((a, b) => a.date.localeCompare(b.date));
+  return { parts, total: parts.reduce((n, item) => n + item.cents, 0) };
 }
 
 export async function getPeriodOrders(period) {
   const { bookings, byId } = await orderIndex();
   const rows = [];
   for (const [id, entries] of bookings) {
-    const parts = entries.filter(item => item.date.startsWith(period));
+    const { parts, total } = periodBreakdown(entries, period);
     if (!parts.length) continue;
     const { name, buyer, units } = byId.get(id);
-    rows.push({ id, name, buyer, units, parts, total: parts.reduce((n, item) => n + item.cents, 0) });
+    rows.push({ id, name, buyer, units, parts, total });
   }
   return rows.sort((a, b) => b.parts.at(-1).date.localeCompare(a.parts.at(-1).date));
 }
@@ -134,9 +141,11 @@ export async function getMatchingOrderIds({ signal, ...filter } = {}) {
   return searchOrderCards(cards, filter).map(({ id }) => id);
 }
 
-export async function getSelectedOrderCards(ids, signal) {
-  const { byId } = await orderIndex(signal);
-  return ids.map(id => byId.get(id)).filter(Boolean);
+export async function getSelectedOrderCards(ids, signal, period = '') {
+  const { byId, bookings } = await orderIndex(signal);
+  const rows = ids.map(id => byId.get(id)).filter(Boolean);
+  if (!period) return rows;
+  return rows.map(row => ({ ...row, period: periodBreakdown(bookings.get(row.id) ?? [], period) }));
 }
 
 export async function getRecordDetail(id) {

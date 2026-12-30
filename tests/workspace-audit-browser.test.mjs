@@ -1434,6 +1434,170 @@ test("identical profit rows show the right suffix and preserve the board after v
   await expect(page.locator("[data-select-order]:checked")).toHaveCount(2);
 });
 
+test("quick profit stays accessible at the end of a long list and reload restores later pages", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{ width:390, height:780 } });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (let i=0; i<32; i++) await saveRecord(normalizeRecord({ id:crypto.randomUUID(),
+      name:"末页商品" + i, purchaseDate:"2026-01-01", cost:1000 }));
+  });
+  await page.reload();
+  const quick = page.locator("#quickProfit");
+  const cards = page.locator("#recordList .record-card");
+  await expect(cards).toHaveCount(30);
+  await page.locator("#toggleOrderSelection").click();
+  const end = () => page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+  await end();
+  await expect(cards).toHaveCount(32);
+  await end();
+  await expect(quick).toBeHidden();
+  const last = page.locator("[data-select-order]").last();
+  const id = await last.getAttribute("data-select-order");
+  await last.check();
+  await expect(quick).toBeVisible();
+  await expect(quick).toContainText("已选 1 单");
+  const pos = await page.evaluate(() => {
+    const btn = document.querySelector("#quickProfit").getBoundingClientRect();
+    return { gap:btn.top - document.querySelector(".record-card:last-child").getBoundingClientRect().bottom,
+      inside:btn.bottom <= innerHeight, y:scrollY };
+  });
+  assert.ok(pos.gap >= 0 && pos.inside && pos.y > 0);
+  await quick.click();
+  await expect(page.locator("[data-profit-record]")).toHaveAttribute("data-profit-record", id);
+  await page.locator("[data-close=profitBoard]").click();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(pos.y);
+  await page.reload();
+  await page.locator("#restoreOrderSelection").click();
+  await expect(cards).toHaveCount(32);
+  await expect(page.locator("[data-select-order]:checked")).toHaveAttribute("data-select-order", id);
+  await end();
+  await expect(quick).toBeVisible();
+  await last.uncheck();
+  await expect(quick).toBeHidden();
+  await last.check();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(quick).toBeHidden();
+});
+
+test("a reload offers only existing selected orders, with a fresh start after dismissal or ending selection", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const page = await open(context, "buyer");
+  await seedOrder(page);
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#filters [data-filter=confirm]").click();
+  const count = page.locator("#selectedOrderCount");
+  await expect(count).toContainText("当前 0 单 · 其他 1 单");
+  // Simulate a second order removed from the ledger before the next read.
+  await page.evaluate(() => window.addEventListener("pagehide", () => {
+    const key = "buyer-reload-selection";
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    saved.ids.push("missing-order", saved.ids[0]);
+    sessionStorage.setItem(key, JSON.stringify(saved));
+  }, { once:true }));
+  await page.reload();
+  const restore = page.locator("#restoreOrderSelection");
+  await expect(restore).toHaveText("恢复上次选择（1 单）");
+  await expect(page.locator("#toggleOrderSelection")).toHaveAttribute("aria-pressed", "false");
+  await restore.click();
+  await expect(count).toContainText("当前 0 单 · 其他 1 单");
+  await page.locator("#openProfitBoard").click();
+  await expect(page.locator("#selectedProfitTotal")).toHaveText("+¥101.40");
+  await page.locator("[data-close=profitBoard]").click();
+  await page.reload();
+  await page.locator("#dismissOrderSelection").click();
+  await page.reload();
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
+  await expect(restore).toBeHidden();
+  await page.locator("#filters [data-filter=all]").click();
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#toggleOrderSelection").click();
+  await page.reload();
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
+  await expect(restore).toBeHidden();
+});
+
+test("selected period profit counts each order once and uses only its own posted entries", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320, height:690} });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const order = { name:"跨期订单", buyer:"春天", purchaseDate:"2026-01-03", cost:32000,
+      sold:true, channel:"xianyu", dealDate:"2026-02-20", price:42000, shippedDate:"2026-03-01",
+      confirmedDate:"2026-03-02", payoutDate:"2026-03-03", payoutAmount:41500,
+      sellerPostage:0, mailMode:"collect", shippingBasis:"by-method" };
+    await saveRecord(normalizeRecord({ ...order, id:crypto.randomUUID(),
+      adjustments:[{ id:crypto.randomUUID(), cents:-2500, date:"2026-04-04" },
+        { id:crypto.randomUUID(), cents:500, date:"2026-05-05" }] }));
+    await saveRecord(normalizeRecord({ ...order, id:crypto.randomUUID(), name:"另单", payoutDate:"2026-04-07" }));
+  });
+  await page.reload();
+  await page.locator('.buyer-control input[placeholder="搜商品、买家、店铺或单号"]').fill("跨期订单");
+  await expect(page.locator("#recordList .record-card")).toHaveCount(1);
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  for (const [period, amount, kind] of [["2026-03","+¥95.00","结算收益"], ["2026-04","−¥25.00","售后退款"],
+    ["2026-05","+¥5.00","售后补收"], ["2026","+¥75.00","售后退款"], ["","",""]]) {
+    await page.locator("#profitPeriod").selectOption(period);
+    await page.locator("#openProfitBoard").click();
+    await expect(page.locator("#selectedProfitTotal")).toHaveText("+¥75.00");
+    if (period) {
+      await expect(page.locator("#selectedPeriodProfit")).toHaveText(amount);
+      await expect(page.locator("#selectedPeriodCount")).toContainText("1 单有入账");
+      await expect(page.locator("#profitOrderList")).toContainText(kind);
+      if (period === "2026") await expect(page.locator(".profit-period-part")).toHaveCount(3);
+      if (period === "2026-04") await expect(page.locator("#profitValue")).toHaveText("+¥70.00");
+    } else {
+      await expect(page.locator("#selectedPeriodPanel")).toBeHidden();
+      await expect(page.locator(".profit-period-part")).toHaveCount(0);
+    }
+    assert.ok(await page.locator("#profitBoardBody").evaluate(e => e.scrollWidth <= e.clientWidth));
+    await page.locator("[data-close=profitBoard]").click();
+  }
+});
+
+test("explicit order suffix ignores matching product text and backfilled adjustments sort by posting date", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const order = { buyer:"小林", purchaseDate:"2026-01-03", cost:32000, sold:true, channel:"xianyu",
+      dealDate:"2026-02-20", price:42000, shippedDate:"2026-03-01", confirmedDate:"2026-03-02",
+      payoutDate:"2026-03-03", payoutAmount:41500, sellerPostage:0, mailMode:"collect", shippingBasis:"by-method" };
+    const entry = (date, cents) => ({id:crypto.randomUUID(), date, cents});
+    await saveRecord(normalizeRecord({ ...order, id:"35e0d249-e8de-4bd3-b134-723a9bab8132", name:"目标订单",
+      adjustments:[entry("2026-04-28",600), entry("2026-04-02",-1000)] }));
+    await saveRecord(normalizeRecord({ ...order, id:crypto.randomUUID(), name:"联名款 #ab8132",
+      adjustments:[entry("2026-04-15",-2000)] }));
+  });
+  await page.reload();
+  const input = page.locator('.buyer-control input[placeholder="搜商品、买家、店铺或单号"]');
+  for (const word of ["#ab8132", "＃AB8132", "小林 # ab8132"]) {
+    await input.fill(word);
+    await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
+    await expect(page.locator(".card-title")).toHaveText("目标订单");
+  }
+  await page.locator("#profitPeriod").selectOption("2026-04");
+  await page.locator("#periodOrders").click();
+  const rows = page.locator("[data-period-record]");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("目标订单");
+  await expect(rows.first()).toHaveText(/04-02.*04-28/s);
+  await expect(page.locator("#periodSummary")).toContainText("−¥24.00");
+  await page.locator("[data-close=periodBoard]").click();
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#openProfitBoard").click();
+  await expect(page.locator("#selectedPeriodProfit")).toHaveText("−¥4.00");
+  await expect(page.locator("#selectedProfitTotal")).toHaveText("+¥91.00");
+  await expect(page.locator(".profit-period-part").first()).toContainText("04-02");
+});
+
 test("buyer status changes keep the toolbar and scroll position stable until the latest query completes", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:1440,height:730}, isMobile:false });
   const page = await open(context, "buyer");
