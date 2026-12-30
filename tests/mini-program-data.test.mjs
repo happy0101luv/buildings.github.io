@@ -115,6 +115,9 @@ test("journal search recognizes the buyer, channel cash and real order suffix wi
   assert.ok(find("同款 ＃A91bc2"));
   assert.ok(find("阿 91bc2"));
   assert.ok(find("微信收款"));
+  assert.ok(find("混合收款"));
+  assert.ok(find("微信 ＋ 闲鱼"));
+  assert.ok(!find("仅微信"));
   assert.ok(!find("#"));
   assert.ok(!find("91bc"));
   assert.ok(!find("测试地址"));
@@ -247,11 +250,52 @@ test("investment pill follows default, single-row, and combined selections", () 
   assert.equal(collectionScopeLabel("待补款", "高达模型"), "待补款 · 高达模型收藏净投入");
 });
 
-test("empty collection resets both filters, while empty receipt searches stay scoped until cleared", () => {
+test("receipt channels keep mixed payments separate, including searches by month and buyer", () => {
+  const { filterReceiptLines, splitSalesQuery } = globalThis.MiniProgramData;
+  const lines = ["wechat", "both", "xianyu"].map((channel, i) => ({
+    order: { id:"batch-" + i, channel, buyer:"甲", dealDate:"2026-03-04" },
+  }));
+  lines.push({ dealDate:"2026-03-15", platform:"微信" }, { dealDate:"2026-03-16" });
+  const find = query => {
+    const { search, month, channel } = splitSalesQuery(query, true);
+    return filterReceiptLines(collection(), lines, search, month, channel);
+  };
+  assert.deepEqual(find("微信"), [lines[0], lines[3]]);
+  assert.deepEqual(find("甲 2026-3 微信"), [lines[0]]);
+  assert.deepEqual(find("2026-3 甲 闲鱼＋微信"), [lines[1]]);
+  assert.deepEqual(find("闲鱼"), [lines[2]]);
+  lines.push({ dealDate:"2026-03-20", platform:"线下" });
+  assert.deepEqual(find("2026年3月 其他/未填"), [lines[4], lines[5]]);
+  assert.deepEqual(find("仅微信"), [lines[0], lines[3]]);
+  assert.deepEqual(find("甲 2026-02 混合收款"), []);
+  assert.deepEqual(splitSalesQuery("微信版 # 闲鱼", true), { month:"", channel:"", search:"微信版 # 闲鱼" });
+  assert.deepEqual(splitSalesQuery("2026-03 微信", false), { month:"", channel:"wechat", search:"2026-03" });
+});
+
+test("buyer shipments match across sales and ledger rows without confusing a tracking number with an order ID", () => {
+  const { matchesLedgerRow, soldOrderMatches, filterReceiptLines, splitSalesQuery } = globalThis.MiniProgramData;
+  const order = { id:"ord-123456", buyer:"甲", sold:true, tracking:"SF18001234", channel:"both", dealDate:"2026-02-04" };
+  const other = { ...order, id:"ord-789012", tracking:"SF99001234" };
+  const row = { sourceType:"buyer", sourceId:order.id, tracking:order.tracking, buyer:order.buyer };
+  assert.ok(matchesLedgerRow(row, "甲 ＳＦ１８００１２３４"));
+  assert.ok(!matchesLedgerRow(row, "#001234"));
+  assert.deepEqual(soldOrderMatches(collection(), [order, other], "sf1800 甲"), [order]);
+  for (const term of ["微信 ＋ 闲鱼", "闲鱼 + 微信", "微信+ 闲鱼"]) {
+    const parsed = splitSalesQuery(term + " 2026/2 sf1800", true);
+    assert.deepEqual(parsed, { channel:"both", month:"2026-02", search:"sf1800" });
+    assert.deepEqual(filterReceiptLines(collection(), [{ order }, { order:other }], parsed.search, parsed.month, parsed.channel), [{ order }]);
+  }
+  assert.equal(splitSalesQuery("模型闲鱼 + 微信版", true).channel, "");
+});
+
+test("clearing empty sales results preserves the current scope until all criteria are cleared", () => {
   const { resetCollectionFilters } = globalThis.MiniProgramData;
   const filters = { collectionStatus:"已卖出", collectionReceiptOnly:false, collectionCategory:"兵人", collectionSearch:"甲", collectionSearchDraft:"乙" };
-  const cleared = { collectionStatus:"全部", collectionReceiptOnly:false, collectionReceiptMonth:"", collectionCategory:"全部分类", collectionSearch:"", collectionSearchDraft:"" };
-  assert.deepEqual(resetCollectionFilters(filters), cleared);
+  const cleared = { collectionStatus:"全部", collectionReceiptOnly:false, collectionReceiptMonth:"", collectionChannel:"", collectionCategory:"全部分类", collectionSearch:"", collectionSearchDraft:"" };
+  const sold = { ...cleared, collectionStatus:"已卖出" };
+  assert.deepEqual(resetCollectionFilters(filters), sold);
+  assert.deepEqual(resetCollectionFilters({ ...sold, collectionChannel:"both" }), sold);
+  assert.deepEqual(resetCollectionFilters(sold), cleared);
   const receipts = resetCollectionFilters({ ...filters, collectionReceiptOnly:true });
   assert.deepEqual(receipts, { ...cleared, collectionStatus:"已卖出", collectionReceiptOnly:true });
   assert.deepEqual(resetCollectionFilters({ ...receipts, collectionReceiptMonth:"2026-03" }), receipts);

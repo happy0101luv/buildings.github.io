@@ -482,15 +482,26 @@
     return [...types];
   }
 
+  function joinChannelPair(text) {
+    return text.replace(/(^|\s)(闲鱼|微信)\s*[+＋]\s*(微信|闲鱼)(?=\s|$)/g,
+      (whole, space, left, right) => left === right ? whole : space + left + "+" + right);
+  }
+
   function matchesLedgerRow(row, search) {
     const query = categoryKey(search);
     if (!query) return true;
     const buyer = row.sourceType === "buyer";
     const id = buyer ? categoryKey(row.sourceId) : "";
     const fields = [row.name, row.series, row.note, row.category, row.label, row.displayCategory];
-    if (buyer) fields.push(row.buyer, row.orderStatus, ...ledgerPartTypes(row));
+    if (buyer) {
+      fields.push(row.buyer, row.tracking, row.orderStatus, ...ledgerPartTypes(row));
+      // Channel labels identify the order. “微信收款” identifies an actual cash entry.
+      if (row.channel === "both") fields.push("混合收款 闲鱼+微信 微信+闲鱼");
+      else if (row.channel === "wechat") fields.push("仅微信");
+      else if (row.channel === "xianyu") fields.push("仅闲鱼");
+    }
     const text = categoryKey(fields.join(" "));
-    return query.replace(/#\s+/g, "#").split(" ").every(word => {
+    return (buyer ? joinChannelPair(query) : query).replace(/#\s+/g, "#").split(" ").every(word => {
       if (buyer && word.startsWith("#")) return word.length > 1 && id.endsWith(word.slice(1));
       return text.includes(word) || (buyer && (word === id || (word.length >= 4 && id.endsWith(word))));
     });
@@ -515,19 +526,39 @@
     return { month: [...months][0], search: terms.filter(term => !receiptQueryMonth(term)).join(" ") };
   }
 
-  function filterReceiptLines(record, lines, query, month = "") {
+  function receiptChannel(value) {
+    const word = categoryKey(value);
+    if (word === "微信" || word === "仅微信" || word === "微信收款") return "wechat";
+    if (word === "闲鱼" || word === "仅闲鱼") return "xianyu";
+    if (word === "其他/未填" || word === "未填渠道") return "other";
+    if (["混合", "混合收款", "闲鱼+微信", "微信+闲鱼"].includes(word)) return "both";
+    return "";
+  }
+
+  function splitSalesQuery(query, pending) {
+    const joined = joinChannelPair(String(query ?? "").trim());
+    const { month, search } = pending ? splitReceiptQuery(joined) : { month: "", search: joined };
+    const terms = search.replace(/([#＃])\s+/g, "$1").split(/\s+/);
+    const channels = new Set(terms.map(receiptChannel).filter(Boolean));
+    if (channels.size !== 1) return { month, search, channel: "" };
+    return { month, search: terms.filter(term => !receiptChannel(term)).join(" "), channel: [...channels][0] };
+  }
+
+  function filterReceiptLines(record, lines, query, month = "", channel = "") {
     const needle = categoryKey(query);
-    if (!needle || !lines.length) return month ? lines.filter(line => receiptMonth(line) === month) : lines;
+    const inScope = line => (!month || receiptMonth(line) === month)
+      && (!channel || (line.order?.channel || receiptChannel(line.platform) || "other") === channel);
+    if (!needle || !lines.length) return month || channel ? lines.filter(inScope) : lines;
     const shared = collectionSearchText(record);
     const candidates = lines.map(line => ({ line, id: categoryKey(line.order?.id),
-      buyer: categoryKey(line.order?.buyer), product: categoryKey(line.order?.name) }));
+      buyer: categoryKey(line.order?.buyer), tracking: categoryKey(line.order?.tracking), product: categoryKey(line.order?.name) }));
     // Use the whole batch to identify buyer terms. Changing month must not turn a
     // buyer name into a shared product keyword and bring back a different buyer.
-    let hits = month ? candidates.filter(({ line }) => receiptMonth(line) === month) : candidates;
+    let hits = candidates.filter(({ line }) => inScope(line));
     for (const word of needle.replace(/#\s+/g, "#").split(" ")) {
       const explicit = word.startsWith("#");
-      const match = ({ id, buyer }) => explicit ? word.length > 1 && id.endsWith(word.slice(1))
-        : buyer.includes(word) || id === word || (word.length >= 4 && id.endsWith(word));
+      const match = ({ id, buyer, tracking }) => explicit ? word.length > 1 && id.endsWith(word.slice(1))
+        : buyer.includes(word) || tracking.includes(word) || id === word || (word.length >= 4 && id.endsWith(word));
       if (explicit || candidates.some(match)) hits = hits.filter(match);
       else if (!shared.includes(word)) hits = hits.filter(candidate => candidate.product.includes(word));
       if (!hits.length) break;
@@ -564,10 +595,11 @@
 
   function resetCollectionFilters(filters) {
     const receipts = filters.collectionStatus === "已卖出" && filters.collectionReceiptOnly;
-    const narrowed = Boolean(filters.collectionSearch || filters.collectionReceiptMonth || filters.collectionCategory !== "全部分类");
+    const narrowed = Boolean(filters.collectionSearch || filters.collectionChannel || (receipts && filters.collectionReceiptMonth)
+      || filters.collectionCategory !== "全部分类");
     return {
-      collectionSearch: "", collectionSearchDraft: "", collectionReceiptMonth: "", collectionCategory: "全部分类",
-      collectionStatus: receipts ? "已卖出" : "全部", collectionReceiptOnly: Boolean(receipts && narrowed),
+      collectionSearch: "", collectionSearchDraft: "", collectionReceiptMonth: "", collectionChannel: "", collectionCategory: "全部分类",
+      collectionStatus: receipts || narrowed ? filters.collectionStatus : "全部", collectionReceiptOnly: Boolean(receipts && narrowed),
     };
   }
 
@@ -583,7 +615,7 @@
     });
   }
 
-  function summarizeCollectionRecords(records, { separateReturns = false } = {}) {
+  function summarizeCollectionRecords(records, { separateReturns = false, directMatches } = {}) {
     const ledger = globalScope.MiniCollectionLedger;
     const investment = globalScope.MiniInvestment;
     const summary = (Array.isArray(records) ? records : []).reduce((result, record) => {
@@ -591,8 +623,11 @@
       const itemQuantity = Number.isFinite(parsedQuantity) && parsedQuantity > 0 ? parsedQuantity : 1;
       const paid = collectionPaidCents(record);
       const paidNet = ledger ? ledger.totals(ledger.paymentRows(record)).paidNet : investment?.netPaidCents(record) ?? paid;
-      const payment = ledger?.salePaymentState(record);
+      const included = directMatches?.get(record);
+      const current = ledger?.salePaymentState(record);
+      const payment = !included || included.has(current?.sale?.id) ? current : null;
       let sales = ledger?.saleRows(record) || [];
+      if (included) sales = sales.filter(row => included.has(row.saleId));
       if (separateReturns && sales.length && record.saleTransactions?.some(sale => sale.returned)) {
         const groups = new Map(ledger.salesOf(record).filter(sale => sale.returned).map(sale => [sale.id, []]));
         sales = sales.filter(row => {
@@ -900,6 +935,8 @@
     receiptMonth,
     receiptQueryMonth,
     splitReceiptQuery,
+    receiptChannel,
+    splitSalesQuery,
     soldOrderMatches,
     resetCollectionFilters,
     hasCollectionEditTimes,

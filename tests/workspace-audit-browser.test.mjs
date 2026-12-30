@@ -2236,7 +2236,7 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
       confirmedDate:"2026-02-03", mailMode:"collect", shippingBasis:"by-method" };
     for (const changes of [{ buyer:"甲", payoutAmount:41500, payoutDate:"2026-02-04" },
       { buyer:"乙", channel:"both", wechatState:"received", wechatDate:"2026-02-01", wechatAmount:10000 },
-      { buyer:"丙", channel:"wechat", wechatState:"pending", expectedFee:0, price:19400 }]) {
+      { buyer:"丙", channel:"wechat", wechatState:"pending", expectedFee:0, price:19400, tracking:"SF18001234" }]) {
       await saveRecord(normalizeRecord({ ...base, ...changes, id:crypto.randomUUID() }));
     }
   });
@@ -2245,10 +2245,27 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await page.evaluate(async () => { await window.wanwuReady; navigate("collection"); });
   await page.locator("[data-status=已卖出]").click();
   await page.locator("[data-receipt-filter=pending]").click();
+  const channel = page.locator("#receiptChannel");
+  await channel.selectOption("both");
+  await expect(page.locator(".receivables-card .big-money")).toHaveText("¥315");
+  await page.locator("#collectionSearch").fill("微信");
+  await page.locator("#collectionSearch").press("Enter");
+  await expect(channel).toHaveValue("wechat");
+  await expect(page.locator(".receivables-card .big-money")).toHaveText("¥194");
+  await channel.selectOption("xianyu");
+  await expect(page.locator(".receivables-card .big-money")).toHaveText("¥0");
+  await channel.selectOption("");
+  await expect(page.locator(".receivables-card .big-money")).toHaveText("¥509");
   await page.locator(".receipt-entry summary").click();
   const choices = page.locator(".receipt-entry .linked-order");
   await expect(choices).toHaveCount(2);
   await expect(page.locator(".receipt-entry")).not.toContainText("甲");
+  const allOrders = await open(context, "wanwu");
+  await allOrders.evaluate(() => navigate("buyer-orders"));
+  await allOrders.locator("#activitySearch").fill("ｓｆ１８００１２３４");
+  await expect(allOrders.locator("#activityResults")).toContainText("匹配 1 单");
+  await expect(allOrders.locator("#activityResults")).toContainText("丙");
+  await allOrders.close();
   await expect(choices.filter({ hasText:"乙" })).toContainText("¥315");
   await expect(choices.filter({ hasText:"丙" })).toContainText("¥194");
   await expect(choices.filter({ hasText:"乙" })).toContainText("闲鱼＋微信 · 微信已收 ¥100");
@@ -2277,6 +2294,7 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await page.locator("[data-list-view=grid]").click();
   await expect(page.locator(".showcase-name")).toBeVisible();
   await expect(page.locator(".showcase-name")).toHaveText("同日三笔");
+  await expect(page.locator(".showcase-order")).toHaveText("#" + id.slice(-6));
   await expect(page.locator(".showcase-receivable")).toHaveText("¥194");
   await page.locator(".showcase-item").click();
   const target = page.locator("#collectionTimeline .receipt-target");
@@ -2302,6 +2320,14 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   assert.ok(await page.locator("#floatingAdd").evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector("#pageContent").getBoundingClientRect().top));
   await page.locator("[data-list-view=grid]").click();
   await expect(page.locator(".showcase-receivable")).toHaveText("¥509");
+  await expect(page.locator(".showcase-order")).toHaveText("2 单");
+  await search.fill("同日三笔");
+  await search.press("Enter");
+  await page.locator(".showcase-item").click();
+  await expect(target).toHaveCount(2);
+  await expect(target.filter({ hasText:"甲" })).toHaveCount(0);
+  await page.goBack();
+  await page.locator("#clearCollectionSearch").click();
   await page.locator(".showcase-item").click();
   const links = page.locator("#collectionTimeline .linked-order");
   await expect(links).toHaveCount(3);
@@ -2362,6 +2388,14 @@ test("receipt month narrows the same batch by deal day across views, reload and 
   await page.reload();
   await expect(page.locator(".showcase-receivable")).toHaveText("¥194");
   await expect(month).toHaveValue("2026-03");
+  const shortcut = page.locator("#collectionReceiptShortcut");
+  await shortcut.click();
+  await expect(page.locator(".sold-investment-split")).toBeVisible();
+  await expect(shortcut).toContainText("¥194");
+  await page.reload();
+  await shortcut.click();
+  await expect(month).toHaveValue("2026-03");
+  await expect(total).toHaveText("¥194");
   await search.fill("甲");
   await search.press("Enter");
   await expect(total).toHaveText("¥0");
@@ -2370,9 +2404,30 @@ test("receipt month narrows the same batch by deal day across views, reload and 
   await expect(total).toHaveText("¥509");
   await month.selectOption("2026-02");
   await page.locator("[data-receipt-filter=all]").click();
-  await page.locator("[data-receipt-filter=pending]").click();
+  await search.fill("查无此单");
+  await search.press("Enter");
+  await page.locator("#clearCollectionFilters").click();
+  await expect(page.locator("[data-status=已卖出]")).toHaveClass("active");
+  await expect(shortcut).toContainText("¥509");
+  await search.fill("２０２６年２月 闲鱼 + 微信 甲");
+  await search.press("Enter");
+  await expect(shortcut).toContainText("¥315");
+  await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 1 件");
+  await shortcut.click();
+  await expect(month).toHaveValue("2026-02");
+  await expect(page.locator("#receiptChannel")).toHaveValue("both");
+  await month.selectOption("2026-03");
+  await expect(total).toHaveText("¥0");
+  await expect(month.locator('[value="2026-03"]')).toContainText("0 笔");
+  await page.locator("#showAllReceiptMonths").click();
   await expect(month).toHaveValue("");
+  await expect(search).toHaveValue("甲");
+  await expect(page.locator("#receiptChannel")).toHaveValue("both");
+  await expect(total).toHaveText("¥315");
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 10000);
+  await page.evaluate(() => { state.lifeYear = 2026; state.lifeSearch = "混合收款"; navigate("life"); });
+  await expect(page.locator("#lifeExpenseResults")).toContainText("匹配 1 笔");
+  await expect(page.locator("#lifeExpenseResults")).toContainText("收入 ¥100");
 });
 
 test("clearing an actual deposit followed by a note edit preserves blank versus explicit zero", async t => {
