@@ -8,6 +8,48 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("payment outlook includes overdue through the thirtieth day and separates unscheduled payments", () => {
+  const date = "2026-12-14";
+  const plan = (id, dueDate, extra = {}) => I.prepareRecord({
+    id, name: id, category: "其他", status: "预定中", preorderChannel: "淘宝",
+    date: "2026-12-01", dueDate, price: 80, paid: 20, ...extra
+  }, null, date);
+  const rows = [
+    plan("overdue", "2026-12-13", { archived: true }), plan("today", date),
+    plan("last", "2027-01-12", { pricePending: true }), plan("later", "2027-01-13"),
+    plan("arrival", date, { paid: 80 }), plan("cancelled", date, { preorderCancellation: { date } }),
+    plan("quarter", "", { dueQuarter: "2026-Q4" }), plan("unknown", "")
+  ];
+  const result = I.upcomingPayments(rows, date);
+  assert.equal(result.end, "2027-01-12");
+  assert.deepEqual(result.rows.map(row => row.id), ["overdue", "today", "last"]);
+  assert.deepEqual(result.unscheduled.map(row => row.id), ["quarter", "unknown"]);
+  assert.deepEqual([result.count, result.overdue, result.unknownAmounts, result.amountCents], [3, 1, 1, 12000]);
+  assert.deepEqual([result.quarter, result.undated], [1, 1]);
+  assert.equal(I.scheduleSummary(rows, "payment", 2026).rows.some(row => row.archived), false);
+});
+
+test("confirming a pending preorder price never records cash or moves the payment plan to arrival", () => {
+  const source = { id: "price", name: "待定", category: "其他", status: "预定中", date: "2026-12-01",
+    pricePending: true, paid: 20, expectedDate: "2026-12-25", expectedMode: "date" };
+  const snapshot = structuredClone(source);
+  for (const invalid of ["", "19.99", "20.001", "-1", "1e2"]) {
+    assert.throws(() => I.confirmPreorderPrice(source, invalid));
+  }
+  const partial = I.confirmPreorderPrice(source, "320.01");
+  assert.equal(I.paidCents(partial), 2000);
+  assert.equal(I.dueCents(partial), 30001);
+  assert.equal(partial.payments.length, 0);
+  assert.equal(partial.dueDate, "2026-12-25");
+  assert.throws(() => I.confirmPreorderPrice(partial, "330"), /已变化/);
+  const paid = I.confirmPreorderPrice(source, "20");
+  assert.equal(I.stage(paid), "arrival");
+  assert.equal(paid.arrivalDate, "");
+  assert.equal(paid.dueDate, "2026-12-25");
+  assert.equal(I.paidCents(paid), 2000);
+  assert.deepEqual(source, snapshot);
+});
+
 test("due summaries distinguish no payments, pending prices and partial totals without changing chart sums", () => {
   const plan = { id: "p", name: "预定", status: "预定中", category: "其他", preorderChannel: "淘宝",
     date: "2026-12-03", dueDate: "2026-12-25", price: null, pricePending: true, paid: 20 };

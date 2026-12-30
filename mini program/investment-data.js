@@ -374,6 +374,16 @@
     }
     return normalizeRecord(repairInitialPaymentDate(result));
   }
+  function confirmPreorderPrice(source, input) {
+    if (stage(source) !== "payment" || totalCents(source) != null) {
+      throw new Error("预定状态或总价已变化，请重新打开确认");
+    }
+    const price = moneyInput(input, "商品总价", true);
+    if (price < paidCents(source)) throw new Error("商品总价不能低于累计实付，请核对付款记录");
+    // Resolve legacy plans and payments before a fully paid order changes stage.
+    const record = ensureLedger(source);
+    return normalizeRecord({ ...record, price: price / 100, pricePending: false, updatedAt: new Date().toISOString() });
+  }
   function recordPayment(source, input, currentDate = today(), { settle = false } = {}) {
     const record = ensureLedger(source);
     if (record.payments.some((entry) => entry.id === input.id)) return record;
@@ -585,9 +595,14 @@
     else delete record.preorderCancellation.awaitingMoreRefund;
     return normalizeRecord({ ...record, updatedAt: timestamp });
   }
+  function comparePreorders(a, b) {
+    const left = schedule(a), right = schedule(b);
+    const rank = plan => plan.date ? 0 : plan.quarter ? 1 : 2;
+    return rank(left) - rank(right) || left.sort.localeCompare(right.sort)
+      || Number(stage(b) === "payment") - Number(stage(a) === "payment") || String(a.id).localeCompare(String(b.id));
+  }
   function activePreorders(records) {
-    const rank = (record) => { const plan = schedule(record); return plan.date ? 0 : plan.quarter ? 1 : 2; };
-    return records.filter(record => !record.archived && stage(record)).sort((a, b) => rank(a) - rank(b) || schedule(a).sort.localeCompare(schedule(b).sort) || Number(stage(b) === "payment") - Number(stage(a) === "payment") || String(a.id).localeCompare(String(b.id)));
+    return records.filter(record => !record.archived && stage(record)).sort(comparePreorders);
   }
   function previewPreorders(records) {
     const priority = (record) => {
@@ -699,6 +714,25 @@
       allUnknown: count > 0 && unknownAmounts === count,
       partial: unknownAmounts > 0 && unknownAmounts < count
     };
+  }
+  // Both the forecast and its drill-down include outstanding archived orders.
+  function upcomingPayments(records, currentDate = today()) {
+    const end = shiftDate(currentDate, 29);
+    const rows = [], unscheduled = [];
+    let overdue = 0, quarter = 0;
+    for (const record of records) {
+      if (stage(record) !== "payment") continue;
+      const plan = schedule(record, "payment");
+      if (!plan.date) {
+        unscheduled.push(record);
+        if (plan.quarter) quarter++;
+      } else if (plan.date <= end) {
+        rows.push(record);
+        if (plan.date < currentDate) overdue++;
+      }
+    }
+    return { rows, unscheduled, end, overdue, quarter, undated: unscheduled.length - quarter,
+      ...amountSummary(rows.map(dueCents)) };
   }
   function monthSummary(records, month) {
     const events = monthEvents(records, month);
@@ -937,5 +971,5 @@
     } catch { return false; }
   }
   scope.MiniInvestment = { MAX_QUANTITY, PREORDER_CHANNELS, businessTimeZone, today, dateValue, shiftDate, shiftMonth, cents, moneyInput, totalCents, paidCents, netPaidCents, purchaseDateOf, refundCents, refundableCents, canRecordPreorderRefund, pendingPreorderRefund, merchantDeliveryOpen, canCompleteArrival, legacyExpense, isPreorder, latestPreorderSale, pendingPreorderSale, settlementEntry, settlementDifferenceCents, orderSettlementDifferenceCents, dueCents, excessCents, costCents, explainedExcessCents, stage, schedule, quarterValue, normalizeRecord, ensureLedger, prepareRecord, canCorrectPurchasePrice, repairInitialPaymentDate, paymentCompletionDate, repairPaymentCompletionDate, paymentTimelineProblem, refundLedgerProblem, recordPayment, completeArrival, updateSale, beginPreorderSale, finishPreorderSale, correctPreorderSale, cancelPreorder, recordPreorderRefund, activePreorders, previewPreorders, activeSales, cashEvents, paidInPeriodCents, calendarEvents, monthEvents, monthSummary, scheduleSummary, mergeRecordDetails, calendarCells, validImportedRecord };
-  Object.assign(scope.MiniInvestment, { amountSummary, investmentTerms, investmentFilter, filterInvestmentEvents, preorderBuyerConfirmationProblem, preorderSaleNeedsPaymentReview, correctPreorderRefund });
+  Object.assign(scope.MiniInvestment, { amountSummary, upcomingPayments, comparePreorders, confirmPreorderPrice, investmentTerms, investmentFilter, filterInvestmentEvents, preorderBuyerConfirmationProblem, preorderSaleNeedsPaymentReview, correctPreorderRefund });
 })(typeof window === "undefined" ? globalThis : window);

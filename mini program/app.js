@@ -2638,30 +2638,13 @@ function openCategoryManager(trigger) {
   dialog.showModal();
 }
 
-function upcomingPayments(days = 30) {
-  const until = new Date(MiniInvestment.today() + "T00:00:00Z");
-  until.setUTCDate(until.getUTCDate() + days - 1);
-  const end = until.toISOString().slice(0, 10);
-  const amounts = [];
-  const result = { overdue: 0, undated: 0, quarter: 0 };
-  for (const item of state.records) {
-    if (MiniInvestment.stage(item) !== "payment") continue;
-    const { date, quarter } = MiniInvestment.schedule(item, "payment");
-    if (quarter) { result.quarter++; continue; }
-    if (!date) { result.undated++; continue; }
-    if (date > end) continue;
-    if (date < MiniInvestment.today()) result.overdue++;
-    amounts.push(MiniInvestment.dueCents(item));
-  }
-  return { ...result, ...MiniInvestment.amountSummary(amounts) };
-}
 
 function outlookEstimate(estimate, cents) {
   return estimate == null ? "" : "预计储蓄扣除已知补款后 " + savingsMoney(estimate - cents / 100) + "，不改变实际存款";
 }
 
 function paymentOutlook(estimate = null) {
-  const plan = upcomingPayments();
+  const plan = MiniInvestment.upcomingPayments(state.records);
   if (!plan.count && !plan.undated && !plan.quarter) return "";
   const details = [plan.overdue && `含逾期 ${plan.overdue} 笔`, plan.partial && `另 ${plan.unknownAmounts} 笔金额待定`, plan.quarter && `仅定季度 ${plan.quarter} 笔`, plan.undated && `另有 ${plan.undated} 笔日期待定`].filter(Boolean);
   const total = !plan.count ? "日期待定" : plan.allUnknown ? "金额待定"
@@ -2669,7 +2652,8 @@ function paymentOutlook(estimate = null) {
   const forecast = outlookEstimate(estimate, plan.amountCents);
   const estimateLine = !plan.count || plan.allUnknown ? ""
     : `<small data-outlook-estimate="${plan.amountCents}" ${forecast ? "" : "hidden"}>${forecast}</small>`;
-  return `<button class="finance-link" type="button" data-outlook>未来 30 天及逾期补款 · ${plan.count} 笔 <span>${total} ›</span>${details.length ? `<small>${details.join(" · ")}</small>` : ""}${estimateLine}</button>`;
+  const label = plan.count ? `未来 30 天及逾期补款 · ${plan.count} 笔` : `未定日期补款 · ${plan.unscheduled.length} 笔`;
+  return `<button class="finance-link" type="button" data-outlook>${label} <span>${total} ›</span>${details.length ? `<small>${details.join(" · ")}</small>` : ""}${estimateLine}</button>`;
 }
 
 function savingsMonthData(month = state.savingsMonth) {
@@ -5933,7 +5917,10 @@ function bindStatementButtons(root) {
 
 function bindViewEvents() {
   if (state.route === "investment") content.querySelector(".inv-recent, .inv-panel")?.insertAdjacentHTML("beforebegin", paymentOutlook());
-  content.querySelector("[data-outlook]")?.addEventListener("click", () => navigate("preorder-notes"));
+  content.querySelector("[data-outlook]")?.addEventListener("click", () => {
+    const plan = MiniInvestment.upcomingPayments(state.records);
+    MiniInvestmentUI.openNotes("preorder", plan.count ? "upcoming" : "unscheduled");
+  });
   bindCommonButtons();
   bindStatementButtons(content);
   if (state.route === "dashboard") bindExpenseCards(content);

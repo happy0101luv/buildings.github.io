@@ -3199,6 +3199,114 @@ async function openPaymentScheduleSample(t) {
   return page;
 }
 
+async function openPreorderReview(t, overrides, route = "investment") {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async ({ overrides, route }) => {
+    const rows = overrides.map((row, i) => MiniInvestment.prepareRecord({
+      id: "review-" + i, name: "模型" + i, category: "其他", price: 320, paid: 20, date: "2026-12-03",
+      preorderChannel: "淘宝", status: "预定中", dueDate: "2026-12-25", ...row
+    }, null, "2026-12-14"));
+    await persistAllData(rows, [], "排期检查");
+    navigate(route);
+  }, { overrides, route });
+  return page;
+}
+
+test("investment outlook keeps the exact window across both entry points and clears stale searches", async t => {
+  const page = await openPreorderReview(t, [{}, { dueDate: "2027-01-13" }, { paid: 320, arrivalDate: "2026-12-24" }]);
+  const rows = page.locator(".inv-notes-list .inv-note");
+  const link = page.locator("[data-outlook]");
+  await expect(link).toContainText("1 笔");
+  await expect(link).toContainText("¥300");
+  await link.tap();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("模型0");
+  await page.reload();
+  await expect(page.locator("[data-inv-filter] [name=status]")).toHaveValue("upcoming");
+  const search = page.locator("[data-inv-filter] [name=search]");
+  await search.fill("无结果");
+  await search.press("Enter");
+  await expect(rows).toHaveCount(0);
+  await page.locator("#headerBack").tap();
+  await link.tap();
+  await expect(search).toHaveValue("");
+  await expect(rows).toHaveCount(1);
+  await page.evaluate(() => navigate("savings"));
+  await link.tap();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("模型0");
+  await page.locator("[data-notes-all]").tap();
+  await expect(rows).toHaveCount(3);
+});
+
+test("investment outlook opens unscheduled tasks if only quarter and undated payments qualify", async t => {
+  const page = await openPreorderReview(t, [
+    { dueDate: "", dueQuarter: "2026-Q4" }, { dueDate: "" }, { dueDate: "2027-01-13" }
+  ]);
+  const link = page.locator("[data-outlook]");
+  await expect(link).toContainText("未定日期补款 · 2 笔");
+  await link.tap();
+  await expect(page.locator("[data-inv-filter] [name=status]")).toHaveValue("unscheduled");
+  await expect(page.locator(".inv-notes-list .inv-note")).toHaveCount(2);
+  await expect(page.locator(".inv-notes-list")).not.toContainText("模型2");
+});
+
+test("investment outlook explains calendar exclusions and links to archived tasks", async t => {
+  const page = await openPreorderReview(t, [
+    { archived: true }, { paid: 320, arrivalDate: "2026-12-29", archived: true }, { dueDate: "2027-01-13" }
+  ]);
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=list"; });
+  await expect(page.locator(".monthly-summary strong").last()).toHaveText("¥0");
+  await expect(page.locator("[data-preorder-filter=archived]").first()).toBeVisible();
+  await page.locator("[data-records-view=calendar]").tap();
+  await page.locator(".inv-schedule [data-preorder-filter=archived]").tap();
+  await expect(page.locator("[data-inv-filter] [name=status]")).toHaveValue("archived");
+  await expect(page.locator(".inv-notes-list .inv-note")).toHaveCount(2);
+  await expect(page.locator(".inv-notes-list")).not.toContainText("模型2");
+});
+
+test("investment outlook keeps dated payments ahead of quarters and finds the displayed channel and date", async t => {
+  const page = await openPreorderReview(t, [
+    ...Array.from({ length: 20 }, () => ({ dueDate: "", dueQuarter: "2026-Q4" })),
+    { name: "紧急补款", dueDate: "2026-12-10" }
+  ], "preorder-notes");
+  const rows = page.locator(".inv-notes-list .inv-note");
+  await expect(rows).toHaveCount(20);
+  await expect(rows.first()).toContainText("紧急补款");
+  await expect(rows.first()).toContainText("2026.12.10 · 已逾期");
+  const search = page.locator("[data-inv-filter] [name=search]");
+  for (const term of ["淘宝 2026.12.10", "2026-12-10", "紧急 2026.12.10"]) {
+    await search.fill(term);
+    await search.press("Enter");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText("紧急补款");
+    await expect(page.locator("[data-inv-load=notes]")).toHaveCount(0);
+  }
+});
+
+test("investment outlook validates and saves a total without a second cash payment", async t => {
+  const page = await openPreorderReview(t, [{ price: null, pricePending: true }], "preorder-notes");
+  await page.locator(".inv-notes-list [data-inv-action=confirm-price]").tap();
+  const price = page.locator(".inv-modal [name=price]");
+  await expect(price).toBeFocused();
+  await price.fill("19.99");
+  await page.locator(".inv-modal [type=submit]").tap();
+  await expect(page.locator(".inv-form-error")).toContainText("不能低于累计实付");
+  await price.fill("320");
+  await expect(page.locator(".inv-modal [role=status]")).toContainText("预计应补 ¥300");
+  await expect(page.locator(".inv-form-error")).toBeEmpty();
+  await page.locator(".inv-modal [type=submit]").tap();
+  await expect(page.locator(".inv-notes-list [data-inv-action=payment]")).toBeVisible();
+  await page.reload();
+  await expect(page.locator(".inv-notes-list [data-inv-action=payment]")).toBeVisible();
+  assert.deepEqual(await page.evaluate(() => {
+    const row = state.records[0];
+    return [row.payments.length, MiniInvestment.paidCents(row), MiniInvestment.dueCents(row), row.dueDate];
+  }), [1, 2000, 30000, "2026-12-25"]);
+});
+
 test("investment unknown prices display pending in all payment summaries while empty months stay zero", async t => {
   const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
   await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
