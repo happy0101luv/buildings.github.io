@@ -1396,7 +1396,7 @@ function lifeSummary({ period, totals }) {
     <div class="investment-card life-investment">
       <div class="money-card-heading">
         <h3 class="life-card-title">${period.label}${collectionOnly ? "收藏净投入" : "生活支出"}</h3>
-        <div class="annual-toggle life-period"><button type="button" data-life-period="year" class="${state.lifePeriod === "year" ? "active" : ""}">全年</button><button type="button" data-life-period="month" class="${state.lifePeriod === "month" ? "active" : ""}">按月</button></div>
+        <div class="annual-toggle life-period"><button type="button" data-life-period="year" aria-pressed="${state.lifePeriod === "year"}" class="${state.lifePeriod === "year" ? "active" : ""}">全年</button><button type="button" data-life-period="month" aria-pressed="${state.lifePeriod === "month"}" class="${state.lifePeriod === "month" ? "active" : ""}">按月</button></div>
       </div>
       <div class="big-money">${fittedMoney(ledgerMoney(collectionOnly ? totals.net : totals.lifeExpense))}</div>
       ${state.lifePeriod === "month" ? `<label class="ledger-month">月份 <select id="lifeMonthSelect">${ledgerMonthOptions(state.lifeMonth)}</select></label>` : ""}
@@ -1532,7 +1532,13 @@ function collectionLedgerRows(rows) {
   const { filter, search } = state.ledger;
   const needle = search.trim().toLowerCase();
   const matched = rows.filter(row => MiniProgramData.matchesLedgerRow(row, needle));
-  if (!matched.length) return `<div class="empty-state"><p>${needle || state.ledger.source ? "未找到匹配的流水" : "这个期间没有相关流水"}</p></div>`;
+  if (!matched.length) {
+    if (!needle && !state.ledger.source) return '<div class="empty-state"><p>这个期间没有相关流水</p></div>';
+    return `<div class="empty-state life-empty"><div><p>未找到匹配的流水</p>
+      ${needle ? '<button type="button" data-clear-ledger-search>清除搜索</button>' : ""}
+      ${state.ledger.source ? '<button type="button" data-clear-ledger-source>查看全部来源</button>' : ""}
+    </div></div>`;
+  }
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const target = filter === "profit" && needle.startsWith("#") &&
     params.get("month") === ledgerPeriod(state.ledger.year, state.ledger.period, state.ledger.month).key
@@ -1586,13 +1592,24 @@ function bindCollectionLedgerEvents() {
     else if (kind === "buyer") navigate("buyer-order-detail", { id });
     else navigate("record-detail", { id, kind: "collection" });
   }));
+  // A shorter result must not push the control being used down the screen.
+  const holdScroll = top => {
+    const page = content.querySelector("#collectionLedger");
+    page.style.minHeight = "";
+    if (top > content.scrollHeight - content.clientHeight) {
+      page.style.minHeight = Math.ceil(content.clientHeight + top) + "px";
+    }
+    content.scrollTo({ top, behavior: "instant" });
+  };
   const change = (key, value, selector) => {
     if (state.ledger[key] === value) return;
     if (key === "filter" && (value === "history" || ["overlap", "receipt", "undated"].includes(state.ledger.source))) state.ledger.source = "";
     state.ledger[key] = value;
     state.ledger.limit = 40;
     if (key === "period" && value === "month" && state.ledger.year === "all") state.ledger.year = businessYear();
-    render();
+    const top = content.scrollTop;
+    render({ keepScroll: true });
+    holdScroll(top);
     content.querySelector(selector)?.focus({ preventScroll: true });
     rememberRouteState();
   };
@@ -1610,21 +1627,51 @@ function bindCollectionLedgerEvents() {
   const results = content.querySelector("#ledgerRows");
   const batch = content.querySelector("#ledgerHistoryBatch");
   const { rows } = collectionLedgerPeriod();
+  // Retain checks during a search. Only visible, checked rows can enter the review dialog.
+  const checks = new Set();
   const selected = () => [...results.querySelectorAll("[data-ledger-review]:checked")].map(input => input.dataset.ledgerReview);
-  results.addEventListener("change", () => { if (batch) batch.disabled = !selected().length; });
+  const updateBatch = () => {
+    if (!batch) return;
+    const count = selected().length;
+    batch.disabled = !count;
+    batch.textContent = checks.size ? `核对所选（当前 ${count} 笔）` : "核对所选";
+  };
+  results.addEventListener("change", event => {
+    const id = event.target.dataset.ledgerReview;
+    if (!id) return;
+    if (event.target.checked) checks.add(id);
+    else checks.delete(id);
+    updateBatch();
+  });
   const search = content.querySelector("#ledgerSearch");
   const updateSearch = event => {
     if (event.isComposing) return;
+    const top = content.scrollTop;
     state.ledger.search = search.value;
     state.ledger.limit = 40;
     results.innerHTML = collectionLedgerRows(rows);
-    if (batch) batch.disabled = true;
+    if (batch) {
+      for (const input of results.querySelectorAll("[data-ledger-review]")) {
+        input.checked = checks.has(input.dataset.ledgerReview);
+      }
+      updateBatch();
+    }
     bindExpenseCards(results);
     window.lucide?.createIcons?.({ root: results });
+    holdScroll(top);
     rememberRouteState();
   };
   search.addEventListener("input", updateSearch);
   search.addEventListener("compositionend", updateSearch);
+  results.addEventListener("click", event => {
+    if (event.target.closest("[data-clear-ledger-search]")) {
+      search.value = "";
+      updateSearch(event);
+      if (!event.detail) search.focus({ preventScroll: true });
+    } else if (event.target.closest("[data-clear-ledger-source]")) {
+      change("source", "", "#ledgerSource");
+    }
+  });
   bindExpenseCards(results);
   batch?.addEventListener("click", () => {
     const ids = new Set(selected());
@@ -2041,7 +2088,7 @@ function dashboardView() {
     <div class="annual-card${recentImage ? " has-thumb" : ""}">
       <div class="money-card-heading">
         <p class="eyebrow">ANNUAL ACQUISITION REPORT</p>
-        <div class="annual-toggle"><button data-dashboard-period="year" class="${state.dashboardPeriod === "year" ? "active" : ""}" type="button">全年</button><button data-dashboard-period="month" class="${state.dashboardPeriod === "month" ? "active" : ""}" type="button">本月</button></div>
+        <div class="annual-toggle"><button data-dashboard-period="year" aria-pressed="${state.dashboardPeriod === "year"}" class="${state.dashboardPeriod === "year" ? "active" : ""}" type="button">全年</button><button data-dashboard-period="month" aria-pressed="${state.dashboardPeriod === "month"}" class="${state.dashboardPeriod === "month" ? "active" : ""}" type="button">本月</button></div>
       </div>
       <div class="annual-report-title">
         <h3>${reportTitle}</h3>
@@ -3468,10 +3515,11 @@ function bindCommonButtons() {
     renderDashboardInPlace("[data-trend-toggle]");
   });
   content.querySelector("[data-trend-more]")?.addEventListener("click", (event) => MiniInvestmentUI.openMonthlyDetails(event.currentTarget.dataset.trendMore));
-  content.querySelectorAll("[data-dashboard-period]").forEach((button) => button.addEventListener("click", () => {
+  content.querySelectorAll("[data-dashboard-period]").forEach((button) => button.addEventListener("click", event => {
+    if (state.dashboardPeriod === button.dataset.dashboardPeriod) return;
     state.dashboardPeriod = button.dataset.dashboardPeriod;
     if (state.dashboardPeriod === "month" && state.selectedYear === "all") state.selectedYear = businessYear();
-    render();
+    renderDashboardInPlace(event.detail === 0 ? "[data-dashboard-period].active" : "");
   }));
   bindRecordCards();
 }
@@ -3534,9 +3582,9 @@ function bindCollectionEvents() {
     });
   }
   const clearSearch = content.querySelector("#clearCollectionSearch");
-  clearSearch.addEventListener("click", () => {
+  clearSearch.addEventListener("click", event => {
     state.collectionSearch = state.collectionSearchDraft = "";
-    refreshCollectionFilters();
+    refreshCollectionFilters(event.detail === 0 ? "#collectionSearch" : "");
   });
   const count = content.querySelector("#collectionResultCount");
   const previousCount = count.textContent;
@@ -3641,9 +3689,9 @@ function bindCollectionEvents() {
     state.collectionReceiptMonth = "";
     refreshCollectionFilters();
   });
-  content.querySelector("#clearCollectionFilters")?.addEventListener("click", () => {
+  content.querySelector("#clearCollectionFilters")?.addEventListener("click", event => {
     Object.assign(state, MiniProgramData.resetCollectionFilters(state));
-    refreshCollectionFilters();
+    refreshCollectionFilters(event.detail === 0 ? "#collectionSearch" : "");
   });
   content.querySelector("#manageCategories")?.addEventListener("click", openCategoryManager);
   observeCollectionCovers();
@@ -3888,25 +3936,31 @@ async function checkAllCollectionCovers() {
   }
 }
 
-function changeLifePeriod(changes) {
+function changeLifePeriod(changes, trigger) {
+  if (Object.entries(changes).every(([key, value]) => state[key] === value)) return;
+  const restoreFocus = trigger?.matches(":focus-visible");
   Object.assign(state, changes, { lifeLimit: 40 });
   if (state.lifePeriod === "month" && state.lifeYear === "all") state.lifeYear = businessYear();
   render();
+  if (restoreFocus) {
+    const target = trigger.id ? "#" + trigger.id : "[data-life-period].active";
+    content.querySelector(target)?.focus({ preventScroll: true });
+  }
   rememberRouteState();
 }
 
 function bindLifePeriod(root) {
   root.querySelectorAll("[data-life-period]").forEach(button => button.addEventListener("click", () => {
-    changeLifePeriod({ lifePeriod: button.dataset.lifePeriod });
+    changeLifePeriod({ lifePeriod: button.dataset.lifePeriod }, button);
   }));
   root.querySelector("#lifeMonthSelect")?.addEventListener("change", event => {
-    changeLifePeriod({ lifeMonth: Number(event.target.value) });
+    changeLifePeriod({ lifeMonth: Number(event.target.value) }, event.target);
   });
 }
 
 function bindLifeEvents() {
   content.querySelector("#lifeYearSelect")?.addEventListener("change", event => {
-    changeLifePeriod({ lifeYear: selectedYearValue(event.target.value) });
+    changeLifePeriod({ lifeYear: selectedYearValue(event.target.value) }, event.target);
   });
   const summary = content.querySelector("#lifeSummary");
   // The home activity drill-down has the same cards but no category toolbar.

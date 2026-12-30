@@ -296,6 +296,52 @@ test("top-level navigation keeps Buyer filters and restores the mobile tab geome
   assert.equal(page.frames().length, 1);
 });
 
+test("Buyer can filter while controls load and keeps the active input through enhancement", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const page = await context.newPage();
+  let release;
+  const paused = new Promise(resolve => { release = resolve; });
+  const requested = page.waitForRequest("**/buyer/controls.js?*");
+  const filterTop = () => page.locator("#filters").evaluate(el => el.getBoundingClientRect().top);
+  let top;
+  await page.route("**/buyer/controls.js?*", async route => {
+    await paused;
+    await route.continue();
+  });
+  await page.goto(origin + "/buyer/?workspace=1&view=mini", { waitUntil: "domcontentloaded" });
+  await requested;
+  try {
+    await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+    await page.locator("#channelFilter").selectOption("xianyu");
+    await page.locator("#search").fill("模型");
+    top = await filterTop();
+    await expect(page.locator("#recordList")).toContainText("没有符合条件");
+  } finally { release(); }
+  await page.evaluate(() => import(document.querySelector("[data-buyer-controls]").href).then(() => true));
+  await expect(page.locator("#search")).toBeFocused();
+  await page.keyboard.type("123");
+  await page.locator("#search").blur();
+  await expect(page.locator(".search-field .buyer-control input").first()).toHaveValue("模型123");
+  await expect(page.locator(".channel-field .ant-select")).toContainText("闲鱼");
+  // WebKit can round the computed height by a fraction of a layout pixel.
+  assert.ok(Math.abs(await filterTop() - top) < 0.5, "enhancement must not move the filters");
+});
+
+test("Buyer keeps native editing and discard protection when enhanced styles fail", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  await context.route("**/buyer/controls.css?*", route => route.abort());
+  const page = await open(context, "buyer");
+  await page.locator("#newRecord").click();
+  const name = page.locator("#editorForm [name=name]");
+  await name.fill("模型");
+  await page.locator("[data-close=editor]").click();
+  await page.locator("[data-workspace-cancel]").click();
+  await expect(name).toHaveValue("模型");
+  await page.locator("[data-close=editor]").click();
+  await page.locator("[data-workspace-confirm]").click();
+  await expect(page.locator("#editor")).not.toBeVisible();
+});
+
 test("Buyer offers a retry when a module fails to load", async t => {
   const context = await contextFor(t, { serviceWorkers: "block" });
   const page = await context.newPage();
@@ -816,6 +862,120 @@ test("profile collection entry opens by Enter or Space and still works by pointe
   }
   await link.click();
   await expect(page.locator("#collectionSearch")).toBeVisible();
+});
+
+test("ledger holds filters still and reviews only visible checks when a search narrows history", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block", hasTouch: true }), "wanwu");
+  await page.evaluate(async () => {
+    const rows = Array.from({ length: 12 }, (_, i) => collectionLedger.migrateRecord({
+      id: "legacy-" + i, name: "历史藏品" + i, category: "其他", series: "旧档", status: "已卖出",
+      quantity: 1, price: 520, paid: 520, soldPrice: 514, date: "2026-12-03"
+    }));
+    await persistAllData(rows, [], "历史核对测试");
+    Object.assign(state.ledger, { year: 2026, month: 12 });
+    navigate("collection-ledger");
+  });
+  const search = page.locator("#ledgerSearch");
+  await expect(search).toBeVisible();
+  await page.evaluate(() => content.scrollTo({ top: 230, behavior: "instant" }));
+  const position = () => page.locator("[data-ledger-filter=all]").evaluate(el => el.getBoundingClientRect().top);
+  const top = await position();
+  await page.locator("[data-ledger-filter=paid]").tap();
+  assert.equal(await position(), top);
+  await page.locator("#ledgerSource").selectOption("buyer");
+  await expect(page.locator("[data-clear-ledger-source]")).toBeVisible();
+  assert.equal(await position(), top);
+  await page.locator("[data-clear-ledger-source]").tap();
+  await expect(page.locator("#ledgerSource")).toHaveValue("");
+  await page.locator("[data-ledger-filter=history]").tap();
+  const checked = page.locator("[data-ledger-review]:checked");
+  const batch = page.locator("#ledgerHistoryBatch");
+  await page.getByLabel("选择 历史藏品2", { exact: true }).check();
+  await page.getByLabel("选择 历史藏品3", { exact: true }).check();
+  await search.fill("未匹配");
+  await expect(batch).toBeDisabled();
+  await page.locator("[data-clear-ledger-search]").press("Enter");
+  await expect(search).toBeFocused();
+  await expect(checked).toHaveCount(2);
+  await search.fill("历史藏品3");
+  await expect(checked).toHaveCount(1);
+  await batch.click();
+  await expect(page.locator(".ledger-review-fields")).toHaveCount(1);
+  await expect(page.locator(".ledger-review-fields")).toContainText("历史藏品3");
+});
+
+test("dashboard retains the report period on reload and the active tab holds its position", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block", hasTouch: true }), "wanwu");
+  await page.evaluate(async () => {
+    const date = MiniInvestment.today();
+    await persistAllData([MiniInvestment.prepareRecord({
+      id: "sample", name: "模型", category: "其他", price: 110, paid: 110, status: "已入库", date
+    }, null, date)], [], "总览测试");
+    render();
+    rememberRouteState();
+  });
+  const year = page.locator("[data-dashboard-period=year]");
+  const month = page.locator("[data-dashboard-period=month]");
+  await page.evaluate(() => content.scrollTo({ top: 60, behavior: "instant" }));
+  await year.tap();
+  assert.equal(await page.evaluate(() => content.scrollTop), 60);
+  await month.press("Enter");
+  await expect(month).toBeFocused();
+  await expect(month).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".annual-report-title [data-statement]")).toBeFocused();
+  await page.reload();
+  await expect(month).toHaveAttribute("aria-pressed", "true");
+});
+
+test("life keeps loaded rows for the active period and keyboard selection leads to the month", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block", hasTouch: true }), "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    await persistAllData([], Array.from({ length: 81 }, (_, i) => ({
+      id: "ride-" + i, name: "地铁" + (i + 1), date, amount: 5, category: "行"
+    })), "账期分页测试");
+    Object.assign(state, { lifeYear: 2026, lifeCategory: "行", lifeMonth: 12 });
+    navigate("life");
+  });
+  const more = page.locator("[data-load-rows=life]");
+  const rows = page.locator(".expense-card");
+  await more.tap();
+  await expect(rows).toHaveCount(80);
+  await page.locator("[data-life-period=year]").tap();
+  await expect(rows).toHaveCount(80);
+  const monthly = page.locator("[data-life-period=month]");
+  await monthly.press("Enter");
+  await expect(monthly).toHaveAttribute("aria-pressed", "true");
+  await expect(rows).toHaveCount(40);
+  await page.keyboard.press("Tab");
+  await expect(page.locator("#lifeMonthSelect")).toBeFocused();
+  await more.tap();
+  await monthly.tap();
+  await expect(rows).toHaveCount(80);
+});
+
+test("collection clear by keyboard allows typing again while a touch does not reopen search", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block", hasTouch: true }), "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    await persistAllData([MiniInvestment.prepareRecord({
+      id: "model", name: "手办2", category: "其他", price: 30, paid: 30, status: "已入库", date
+    }, null, date)], [], "清除搜索测试");
+    navigate("collection");
+  });
+  const search = page.locator("#collectionSearch");
+  for (const id of ["clearCollectionSearch", "clearCollectionFilters"]) {
+    await search.fill("未匹配");
+    await search.press("Enter");
+    await page.locator("#" + id).press("Enter");
+    await expect(search).toBeFocused();
+    await page.keyboard.type("2");
+    await expect(search).toHaveValue("2");
+  }
+  await page.locator("#clearCollectionSearch").tap();
+  await expect(search).toHaveValue("");
+  await expect(search).not.toBeFocused();
 });
 
 test("activity search ignores hidden IDs and keyboard paging and Back follow the selected row", async t => {

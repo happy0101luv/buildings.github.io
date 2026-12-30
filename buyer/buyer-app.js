@@ -5,10 +5,57 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.33';
-import * as legacyRecords from './records.js?v=1.4.33';
-import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
+} from './records.js?v=1.4.34';
+import * as legacyRecords from './records.js?v=1.4.34';
 import { parseShippingDetails } from './shipping-address.mjs';
+
+let enhancedControls;
+
+function syncBuyerControls(scope) {
+  enhancedControls?.syncBuyerControls(scope);
+}
+
+function focusBuyerControl(control) {
+  if (enhancedControls) return enhancedControls.focusBuyerControl(control);
+  control?.focus({ preventScroll: true });
+  control?.scrollIntoView({ block: 'nearest' });
+}
+
+function confirmDiscardEdits(container) {
+  if (enhancedControls) return enhancedControls.confirmDiscardEdits(container);
+  return WorkspaceDialog.confirm({
+    title: '退出编辑？', message: '本次修改还没保存，退出后将丢失这些修改。',
+    confirmText: '放弃修改', cancelText: '继续编辑', danger: true,
+  });
+}
+
+async function enhanceBuyerControls() {
+  const script = document.querySelector('link[data-buyer-controls]');
+  const styles = document.querySelector('link[data-buyer-control-styles]');
+  if (!script || !styles) return;
+  const cssReady = new Promise((resolve, reject) => {
+    styles.onload = resolve;
+    styles.onerror = reject;
+    styles.rel = 'stylesheet';
+  });
+  let controls;
+  try {
+    [controls] = await Promise.all([import(script.href), cssReady]);
+  } catch {
+    // The list and the original HTML form work without the optional widgets.
+    return;
+  }
+  function mount() {
+    // Do not replace a focused field mid-composition or while a picker is open.
+    if (document.activeElement?.matches('input, select, textarea')) {
+      document.addEventListener('focusout', () => setTimeout(mount, 0), { once: true });
+      return;
+    }
+    controls.mountBuyerControls();
+    enhancedControls = controls;
+  }
+  mount();
+}
 
 const byId = (id) => document.getElementById(id);
 const editor = byId('editor');
@@ -37,7 +84,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.33') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.34') : legacyRecords;
 const { getDashboard, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -3057,7 +3104,9 @@ if (buyerReturn) {
   }
 }
 const firstRefresh = refreshRecords();
-requestAnimationFrame(() => { setTimeout(mountBuyerControls, 0); });
+firstRefresh.then(() => {
+  requestAnimationFrame(() => { setTimeout(enhanceBuyerControls, 0); });
+});
 if (sharedBuyer) {
   window.addEventListener('pagehide', rememberOrderDraft);
   window.addEventListener('pagehide', rememberSelection);
