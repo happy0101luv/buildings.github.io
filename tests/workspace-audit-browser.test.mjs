@@ -2026,7 +2026,11 @@ test("sold collection counts full returns separately and subtracts postage once 
   await page.locator(".full-returns summary").click();
   await page.locator("[data-return-order]").click();
   await expect(page.locator("[data-buyer-detail]")).toContainText(id);
-  await recordSale(false);
+  await page.evaluate(() => navigate("record-detail", { kind:"collection", id:"batch" }));
+  await page.getByRole("button", { name:"编辑资料", exact:true }).click();
+  await expect(page.locator("#pageContent")).toContainText("累计收回 3 件 · 已售 0 件 · 可售 3 件");
+  await expect(page.locator("#pageContent")).not.toContainText("买手已售出");
+  const resaleId = await recordSale(false);
   await sold();
   await expect(page.locator(".sale-headline")).toHaveText("+¥310");
   await expect(page.locator(".sold-freight")).toContainText("¥20");
@@ -2035,6 +2039,21 @@ test("sold collection counts full returns separately and subtracts postage once 
   assert.ok(await page.locator("#floatingAdd").evaluate(el =>
     el.getBoundingClientRect().bottom <= document.querySelector("#pageContent").getBoundingClientRect().top));
   await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 3 件");
+  const search = page.locator("#collectionSearch");
+  await search.fill(id);
+  await search.press("Enter");
+  await expect(page.locator(".sale-headline")).toHaveText("-¥15");
+  await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 0 件");
+  await expect(page.locator("[data-return-order]")).toBeVisible();
+  await search.fill("小林 #" + resaleId.slice(-10));
+  await search.press("Enter");
+  await expect(page.locator(".sale-headline")).toHaveText("+¥325");
+  await expect(page.locator(".full-returns")).toHaveCount(0);
+  await expect(page.locator(".sale-matches .linked-order")).toHaveCount(1);
+  await page.locator("[data-list-view=grid]").click();
+  await page.locator(".showcase-item").click();
+  await expect(page.locator("#collectionTimeline .receipt-target")).toContainText("+¥325");
+  await expect(page.locator("#collectionTimeline .linked-order").filter({ hasText:"已全退" })).toContainText("-¥15");
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).profit), 31000);
 });
 
@@ -2318,6 +2337,19 @@ test("receipt month narrows the same batch by deal day across views, reload and 
   const month = page.locator("#receiptMonth");
   const search = page.locator("#collectionSearch");
   await expect(total).toHaveText("¥509");
+  const id = await page.evaluate(() => state.buyerOrders.find(order => order.buyer === "甲").id);
+  await search.fill("２０２６年２月 甲 #" + id.slice(-6));
+  await search.press("Enter");
+  await expect(month).toHaveValue("2026-02");
+  await expect(search).toHaveValue("甲 #" + id.slice(-6));
+  await expect(total).toHaveText("¥315");
+  await page.locator("[data-receipt-filter=all]").click();
+  await expect(search).toHaveValue("甲 #" + id.slice(-6));
+  await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 1 件");
+  await expect(page.locator("#collectionReceiptShortcut")).toContainText("¥315");
+  await page.locator("[data-receipt-filter=pending]").click();
+  await expect(month).toHaveValue("");
+  await page.locator("#clearCollectionSearch").click();
   await month.selectOption("2026-02");
   await expect(total).toHaveText("¥315");
   await expect(page.locator(".receivables-card")).toContainText(/已收部分\s*¥100\s*预计手续费\s*¥5/);
@@ -2501,4 +2533,10 @@ test("multiple stock returns show cumulative rounded cost and the remaining unit
   await buyer.locator(".card-title").click();
   await expect(buyer.locator("#orderDetail .return-summary")).toHaveText("累计收回 2 件 · 仍售出 1 件 · 累计恢复成本 ¥213.33");
   await expect(buyer.locator("#orderDetail")).toContainText("恢复库存成本 ¥106.66");
+  await page.reload();
+  await page.waitForFunction(() => Boolean(window.wanwuReady));
+  await page.evaluate(async () => { await window.wanwuReady; navigate("record-detail", { kind:"collection", id:"batch" }); });
+  const linked = page.locator("#collectionTimeline .linked-order");
+  await expect(linked).toContainText("已售 1 件 · 收回 2 件 · 已售成本 ¥106.67");
+  await expect(linked).toContainText("+¥43.33");
 });

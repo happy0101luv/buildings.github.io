@@ -368,7 +368,10 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .linked-order-action { text-align: right; color: var(--muted); font-size: 12px; font-weight: 700; }
 .is-pending .linked-order-action { color: #b42126; }
 .linked-order-action strong { display: block; container-type: inline-size; font-size: 16px; margin-bottom: 2px; }
-.receipt-entry > .linked-order .linked-order-action strong { display: none; }
+.receipt-entry:not(.sale-matches) > .linked-order .linked-order-action strong { display: none; }
+.linked-order-action strong.profit { color: var(--green); }
+.linked-order-action strong.loss { color: var(--red); }
+.sale-matches .linked-order:not(.is-pending) { background: var(--card, #fff); }
 .record-side > small { color: var(--muted); font-size: 10px; }
 .record-side .sale-result.profit { color: var(--green); }
 .record-side .sale-result.loss { color: var(--red); }

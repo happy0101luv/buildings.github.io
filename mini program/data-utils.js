@@ -506,23 +506,42 @@
     return period ? period[1] + "-" + period[2].padStart(2, "0") : "";
   }
 
+  // Only a separate month token sets the picker. Keep product codes and explicit IDs intact.
+  function splitReceiptQuery(query) {
+    const original = String(query ?? "").trim();
+    const terms = original.replace(/([#＃])\s+/g, "$1").split(/\s+/);
+    const months = new Set(terms.map(receiptQueryMonth).filter(Boolean));
+    if (months.size !== 1) return { month: "", search: original };
+    return { month: [...months][0], search: terms.filter(term => !receiptQueryMonth(term)).join(" ") };
+  }
+
   function filterReceiptLines(record, lines, query, month = "") {
-    if (month) lines = lines.filter(line => receiptMonth(line) === month);
     const needle = categoryKey(query);
-    if (!needle || !lines.length) return lines;
+    if (!needle || !lines.length) return month ? lines.filter(line => receiptMonth(line) === month) : lines;
     const shared = collectionSearchText(record);
-    const candidates = lines.map(line => ({ line, id: categoryKey(line.order?.id), buyer: categoryKey(line.order?.buyer) }));
-    // Prefer order-specific hits over the batch name. All such terms must match the same order.
-    let hits = candidates;
+    const candidates = lines.map(line => ({ line, id: categoryKey(line.order?.id),
+      buyer: categoryKey(line.order?.buyer), product: categoryKey(line.order?.name) }));
+    // Use the whole batch to identify buyer terms. Changing month must not turn a
+    // buyer name into a shared product keyword and bring back a different buyer.
+    let hits = month ? candidates.filter(({ line }) => receiptMonth(line) === month) : candidates;
     for (const word of needle.replace(/#\s+/g, "#").split(" ")) {
       const explicit = word.startsWith("#");
       const match = ({ id, buyer }) => explicit ? word.length > 1 && id.endsWith(word.slice(1))
         : buyer.includes(word) || id === word || (word.length >= 4 && id.endsWith(word));
-      if (!explicit && shared.includes(word) && !candidates.some(match)) continue;
-      hits = hits.filter(match);
+      if (explicit || candidates.some(match)) hits = hits.filter(match);
+      else if (!shared.includes(word)) hits = hits.filter(candidate => candidate.product.includes(word));
       if (!hits.length) break;
     }
     return hits.map(({ line }) => line);
+  }
+
+  // A match on the collection itself includes its entire history. An order-specific
+  // search must not pull in the other sales, returns or receipts of the same batch.
+  function soldOrderMatches(record, orders, query) {
+    const batch = {};
+    const candidates = orders.filter(order => order.sold).map(order => ({ order }));
+    const hits = filterReceiptLines(record, [batch, ...candidates], query);
+    return hits.includes(batch) ? null : hits.map(line => line.order);
   }
 
   // Extend only colliding display numbers. Navigation, search and copying always use the actual ID.
@@ -880,6 +899,8 @@
     ledgerPartTypes,
     receiptMonth,
     receiptQueryMonth,
+    splitReceiptQuery,
+    soldOrderMatches,
     resetCollectionFilters,
     hasCollectionEditTimes,
     collectionPreorderStage,

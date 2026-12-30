@@ -50,6 +50,44 @@ test("order suffixes extend collisions only, including deeper and case-insensiti
   assert.ok(ids.slice(0, 3).every(id => id.endsWith(labels.get(id))));
 });
 
+test("changing month keeps a buyer match scoped and an order can use a different product name", () => {
+  const record = collection({ name:"小林的 RX-78" });
+  const rows = [
+    { order:{ buyer:"小林", name:"新年限定版", id:"first", dealDate:"2026-02-01", sold:true } },
+    { order:{ buyer:"小王", name:"小林的 RX-78", id:"second", dealDate:"2026-03-02", sold:true } },
+  ];
+  const { filterReceiptLines, soldOrderMatches } = globalThis.MiniProgramData;
+  assert.deepEqual(filterReceiptLines(record, rows, "小林", "2026-03"), []);
+  assert.deepEqual(filterReceiptLines(record, rows, "小林 #second", "2026-03"), []);
+  assert.deepEqual(filterReceiptLines(record, rows, "小林 新年限定版 RX-78"), [rows[0]]);
+  assert.deepEqual(soldOrderMatches(record, rows.map(row => row.order), "限定版"), [rows[0].order]);
+  assert.equal(soldOrderMatches(record, rows.map(row => row.order), "RX-78"), null);
+});
+
+test("only a standalone receipt month becomes a filter and other terms retain their text", () => {
+  const { splitReceiptQuery } = globalThis.MiniProgramData;
+  assert.deepEqual(splitReceiptQuery(" 小林 ２０２６年２月　＃ed4391 "), { month:"2026-02", search:"小林 ＃ed4391" });
+  assert.deepEqual(splitReceiptQuery("2026/2 RX-78 2026.02"), { month:"2026-02", search:"RX-78" });
+  for (const query of ["RX-2026-02", "#2026-02", "＃ 2026-02", "2026-13", "2026-02 2026-03"]) {
+    assert.deepEqual(splitReceiptQuery(query), { month:"", search:query });
+  }
+});
+
+test("sold search separates a batch match from a single order and excludes reservations", () => {
+  const { soldOrderMatches } = globalThis.MiniProgramData;
+  const orders = [
+    { id:"a1-ed4391", buyer:"小林", sold:true }, { id:"b2-ed4391", buyer:"小王", sold:true },
+    { id:"c3-ed4391", buyer:"小齐", sold:false },
+  ];
+  const find = query => soldOrderMatches(collection({ name:"RX-78" }), orders, query);
+  assert.equal(find("ＲＸ－７８"), null);
+  assert.deepEqual(find("a1-ed4391"), orders.slice(0, 1));
+  assert.deepEqual(find("#ED4391"), orders.slice(0, 2));
+  assert.deepEqual(find("小王 RX-78 ＃ ed4391"), [orders[1]]);
+  assert.deepEqual(find("小王 #a1-ed4391"), []);
+  assert.deepEqual(find("小齐"), []);
+});
+
 test("receipt months use deal dates, keep undated rows apart and intersect buyer searches", () => {
   const { filterReceiptLines, receiptQueryMonth } = globalThis.MiniProgramData;
   const rows = [
