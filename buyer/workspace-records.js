@@ -1,10 +1,10 @@
 import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
-import '../mini%20program/data-utils.js?v=1.4.19';
+import '../mini%20program/data-utils.js?v=1.4.20';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.19';
+import '../mini%20program/buyer-backup.js?v=1.4.20';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.19';
+import { countOrderUnits, indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.20';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -31,7 +31,7 @@ export const observeOrders = listener => changed.addEventListener('change', list
 function ready() {
   const version = generation;
   opening ??= store.open(business.loadLegacy, { adoptSnapshot: false, timeout: listReadTimeout }).then(({ snapshot, revision }) => {
-    if (version === generation) firstOrders = { orders: snapshot.buyerOrders ?? [], revision };
+    if (version === generation) firstOrders = { orders: snapshot.buyerOrders ?? [], collections: snapshot.records, revision };
   }).catch(error => {
     store.db?.close();
     opening = undefined;
@@ -48,9 +48,8 @@ async function readCurrent() {
 export const planReturns = (order, before) => data.planReturns(order, before);
 export const receiptDateError = data.receiptDateError;
 export function stockTimeline(order) {
-  const costs = data.summary(order).restorations;
-  return data.returnHistory(order).slice().sort((a, b) => a.date.localeCompare(b.date))
-    .map((row, i) => ({ ...row, cents: costs[i].cents, postedDate: costs[i].date }));
+  return data.summary(order).restorations.map(({ actualDate, date, units, cents }) =>
+    ({ date: actualDate ?? date, postedDate: date, units, cents }));
 }
 
 export async function collectionSources(orderId) {
@@ -98,9 +97,9 @@ async function orderIndex(signal) {
   const request = cached ??= ready().then(async () => {
     const initial = firstOrders;
     firstOrders = undefined;
-    if (initial) return indexOrderCards(initial.orders, initial.revision, accounting);
+    if (initial) return indexOrderCards(initial.orders, initial.revision, accounting, initial.collections);
     const { snapshot, revision } = await store.getState('current', { timeout: listReadTimeout });
-    return indexOrderCards(snapshot.buyerOrders ?? [], revision, accounting);
+    return indexOrderCards(snapshot.buyerOrders ?? [], revision, accounting, snapshot.records);
   });
   const index = await request.catch(error => {
     if (cached === request) cached = undefined;
@@ -113,7 +112,7 @@ async function orderIndex(signal) {
 export async function getDashboard({ limit = 30, signal, includeMatchingIds = false, selectionIds, ...filter } = {}) {
   const { overview, cards, byId } = await orderIndex(signal);
   const matches = searchOrderCards(cards, filter);
-  return { overview, items: matches.slice(0, limit), total: matches.length, more: matches.length > limit,
+  return { overview, items: matches.slice(0, limit), total: matches.length, ...countOrderUnits(matches), more: matches.length > limit,
     missingIds: selectionIds ? [...selectionIds].filter(id => !byId.has(id)) : [],
     matchingIds: includeMatchingIds ? new Set(matches.map(card => card.id)) : undefined };
 }
@@ -131,7 +130,8 @@ export async function getPeriodOrders(period) {
     const { parts, total } = periodBreakdown(entries, period);
     if (!parts.length) continue;
     const { name, buyer, units, status } = byId.get(id);
-    rows.push({ id, name, buyer, units, archived: status === 'archived', parts, total });
+    const returnedUnits = parts.reduce((n, part) => n + (part.returnedUnits ?? 0), 0);
+    rows.push({ id, name, buyer, units, returnedUnits, archived: status === 'archived', parts, total });
   }
   return rows.sort((a, b) => b.parts.at(-1).date.localeCompare(a.parts.at(-1).date));
 }

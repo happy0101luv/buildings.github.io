@@ -1747,6 +1747,137 @@ test("editing a later period row keeps the loaded pages and board position", asy
   assert.ok(Math.abs(await position() - y) < 2);
 });
 
+test("multi-unit orders distinguish returned stock and actual adjustment dates from posting dates", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:690} });
+  const ledger = await open(context, "wanwu");
+  await ledger.evaluate(async () => {
+    const item = MiniInvestment.prepareRecord({ id:"batch", name:"模型", quantity:3, category:"高达模型",
+      status:"已入库", price:600, paid:600, date:"2026-01-01" }, null, "2026-01-01");
+    await persistAllData([item], [], "收藏购入");
+  });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    await saveRecord(normalizeRecord({ id:crypto.randomUUID(), name:"模型", buyer:"小林", collectionId:"batch",
+      cost:60000, collectionUnits:3, returnedUnits:1, sold:true, purchaseDate:"2026-01-01",
+      price:96000, channel:"wechat", wechatAmount:96000, wechatDate:"2026-02-04", wechatState:"received",
+      dealDate:"2026-02-01", shippedDate:"2026-02-02", confirmedDate:"2026-03-02",
+      mailMode:"collect", sellerPostage:0, shippingBasis:"by-method",
+      adjustments:[{ id:crypto.randomUUID(), date:"2026-02-15", cents:-32000 },
+        { id:crypto.randomUUID(), date:"2026-02-18", cents:1000 }] }));
+  });
+  await page.reload();
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
+  await expect(page.locator("#listCount")).toHaveText("1 单 · 原单 3 件");
+  await expect(page.locator("#recordList")).toContainText("原单 3 件 · 已收回 1 件");
+  await expect(page.locator("#recordList")).toContainText("收回库存成本+¥200.00");
+  await expect(page.locator('#profitPeriod option[value="2026-02"]')).toHaveCount(0);
+  await page.locator("#profitPeriod").selectOption("2026-03");
+  await page.locator("#periodOrders").click();
+  await expect(page.locator("#periodSummary")).toContainText("本期净收益 +¥250.00");
+  const checkParts = async selector => {
+    const rows = page.locator(selector);
+    await expect(rows).toContainText(selector === "#periodRows" ? "原单 3 件 · 本期收回 1 件" : "原单 3 件 · 累计收回 1 件");
+    for (const label of ["实际退款 2026-02-15","实际收回 2026-02-15","实际补收 2026-02-18"]) {
+      await expect(rows).toContainText(label);
+    }
+    await expect(rows.getByText("核算日 2026-03-02", {exact:true})).toHaveCount(3);
+    assert.ok(await rows.evaluate(e => e.scrollWidth <= e.clientWidth + 1));
+  };
+  await checkParts("#periodRows");
+  await page.locator("[data-period-record]").click();
+  await expect(page.locator("#orderDetailBody .timeline li").filter({hasText:"售后退款"})).toContainText("核算日 2026-03-02");
+  await page.locator("[data-close=orderDetail]").click();
+  await page.locator("[data-close=periodBoard]").click();
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#openProfitBoard").click();
+  await expect(page.locator("#profitBoardSummary")).toContainText("已选 1 单 · 原单 3 件 · 已收回 1 件");
+  await checkParts("#profitOrderList");
+});
+
+test("period archive filter finds records beyond page one and restores the full list", async t => {
+  const context = await contextFor(t, {serviceWorkers:"block"});
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (let i=1; i<=42; i++) await saveRecord(normalizeRecord({
+      id:crypto.randomUUID(), name:"核账"+i, archived:i===42, buyer:"小林", cost:20000, purchaseDate:"2026-01-01",
+      sold:true, price:32000, channel:"xianyu", dealDate:"2026-02-01", shippedDate:"2026-02-02",
+      confirmedDate:"2026-02-03", payoutDate:"2026-02-04", payoutAmount:31500, sellerPostage:0,
+      mailMode:"collect", shippingBasis:"by-method" }));
+  });
+  await page.reload();
+  await page.locator("#profitPeriod").selectOption("2026-02");
+  await page.locator("#periodOrders").click();
+  const rows = page.locator("[data-period-record]");
+  const toggle = page.locator("#onlyArchivedOrders");
+  const position = () => page.locator("#periodBoard .profit-board-body").evaluate(e => e.scrollTop);
+  await expect(rows).toHaveCount(40);
+  await expect(page.locator("#periodRows .period-archived")).toHaveCount(0);
+  await expect(page.locator("#morePeriod")).toContainText("还剩 2 单");
+  const y = (await toggle.boundingBox()).y;
+  await toggle.click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("核账42");
+  await expect(page.locator("#periodSummary")).toContainText("已归档 1 单 · 小计 +¥115.00");
+  await expect(page.locator("#morePeriod")).toBeHidden();
+  assert.ok(Math.abs((await toggle.boundingBox()).y - y) <= 1);
+  await page.goBack();
+  await expect(page.locator("#periodBoard")).toBeHidden();
+  await page.goForward();
+  await expect(page.locator("#periodBoard")).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("核账42");
+  await rows.click();
+  await expect(page.locator("#orderDetail")).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("#orderDetail")).toBeHidden();
+  await expect(rows).toHaveCount(1);
+  await toggle.click();
+  await expect(rows).toHaveCount(40);
+  await expect(page.locator("#periodSummary")).toContainText("42 单 · 本期净收益 +¥4,830.00");
+  await page.locator("#morePeriod").click();
+  await rows.last().scrollIntoViewIfNeeded();
+  const scroll = await position();
+  assert.ok(scroll > 0);
+  await toggle.click();
+  await expect(rows).toHaveCount(1);
+  await toggle.click();
+  await expect(rows).toHaveCount(42);
+  assert.ok(Math.abs(await position() - scroll) < 2);
+  await page.locator("[data-close=periodBoard]").click();
+  await expect(page.locator("#listCount")).toHaveText("41 单 · 41 件");
+  await expect(page.locator("#loadMoreRecords")).toContainText("已显示 30 单");
+  await page.locator("#filters [data-filter=archived]").click();
+  await expect(page.locator("#listCount")).toHaveText("1 单 · 1 件");
+});
+
+test("a refund before confirmation changes the estimate without posting profit", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    await saveRecord(normalizeRecord({ id:crypto.randomUUID(), name:"先付款", buyer:"小林",
+      cost:32000, sold:true, purchaseDate:"2026-01-01", price:42000, channel:"wechat",
+      wechatAmount:42000, wechatDate:"2026-02-04", wechatState:"received",
+      dealDate:"2026-02-01", shippedDate:"2026-02-02", mailMode:"collect", sellerPostage:0,
+      shippingBasis:"by-method", adjustments:[{ id:crypto.randomUUID(), date:"2026-02-15", cents:-2500 }] }));
+  });
+  await page.reload();
+  await expect(page.locator("#estimatedProfitValue")).toHaveText("+¥75.00");
+  await expect(page.locator("#profitValue")).toHaveText("¥0.00");
+  await expect(page.locator("#recordList")).toContainText("售后退款−¥25.00");
+  await page.locator(".card-title").click();
+  await expect(page.locator("#orderDetailBody")).toContainText("+¥75.00");
+  await page.locator("#editRecord").click();
+  await expect(page.locator("#draftProfit")).toHaveText("+¥75.00");
+  await expect(page.locator("#draftProfitHint")).toContainText("已计入");
+});
+
 test("buyer status changes keep the toolbar and scroll position stable until the latest query completes", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:1440,height:730}, isMobile:false });
   const page = await open(context, "buyer");

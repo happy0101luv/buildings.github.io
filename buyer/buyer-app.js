@@ -1,12 +1,12 @@
 import {
-  actualProfit, calculatedPayout, cancelSale, cardFinanceLane, channels, commitImport, createBackup, dateFields, dealPrice, estimatedProfit, estimateXianyuFee, findOperationTransfer,
+  actualProfit, calculatedPayout, cancelSale, cardFinanceLane, channels, countOrderUnits, commitImport, createBackup, dateFields, dealPrice, estimatedProfit, estimateXianyuFee, findOperationTransfer,
   formatMoney, getImportConflict, getOperation, getTransfer, getVersionReview, hasWechat, hasXianyu, imageBytes,
   imageLimit, imageTypes, isEstimatedOrder, isWechatPaid, listOperations, listTransfers, listVersions, localDate, logExport, mailModes, migrateStorage, moneyFields,
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.19';
-import * as legacyRecords from './records.js?v=1.4.19';
+} from './records.js?v=1.4.20';
+import * as legacyRecords from './records.js?v=1.4.20';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.19') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.20') : legacyRecords;
 const { getDashboard, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -116,6 +116,7 @@ function readDashboardCache() {
     const raw = localStorage.getItem(dashboardCacheKey);
     if (!raw || raw.length > 48000) return null;
     const saved = JSON.parse(raw);
+    if (sharedBuyer && !Number.isSafeInteger(saved.units)) return null;
     if (!saved.overview?.complete || !Number.isSafeInteger(saved.overview.revision) || !Array.isArray(saved.items)
       || saved.items.length > pageSize || saved.items.some((item) => !Object.hasOwn(statusLabels, item.status))) return null;
     return saved;
@@ -124,10 +125,10 @@ function readDashboardCache() {
 
 function writeDashboardCache(data) {
   if (!data.overview.complete) return;
-  const items = data.items.slice(0, pageSize).map(({ id, name, channel, mailMode, wechatState, cost, price, status, actual, profit, breakdown }) =>
-    ({ id, name, channel, mailMode, wechatState, cost, price, status, actual, profit, breakdown }));
+  const items = data.items.slice(0, pageSize).map(({ id, name, units, returnedUnits, channel, mailMode, wechatState, cost, price, status, actual, profit, breakdown }) =>
+    ({ id, name, units, returnedUnits, channel, mailMode, wechatState, cost, price, status, actual, profit, breakdown }));
   try {
-    localStorage.setItem(dashboardCacheKey, JSON.stringify({ overview: data.overview, items, total: data.total, more: data.total > items.length }));
+    localStorage.setItem(dashboardCacheKey, JSON.stringify({ overview: data.overview, items, total: data.total, units: data.units, returnedUnits: data.returnedUnits, more: data.total > items.length }));
   } catch { /* The committed database can be read without a local mirror. */ }
 }
 
@@ -277,6 +278,11 @@ function orderAction(status, record) {
   return actionLabels[status];
 }
 
+function orderUnitsText({ units = 1, returnedUnits = 0 }, label = '已收回') {
+  const original = label === '本期收回' || returnedUnits ? '原单 ' : '';
+  return `${original}${units} 件` + (returnedUnits ? ` · ${label} ${returnedUnits} 件` : '');
+}
+
 function renderCard(record) {
   const { status, actual, profit } = record;
   const meta = [record.buyer && `买家 ${record.buyer}`, channels[record.channel], mailModes[record.mailMode]].filter(Boolean).join(' · ')
@@ -299,7 +305,7 @@ function renderCard(record) {
     ${selectingOrders ? `<label class="card-checkbox"><input type="checkbox" data-select-order="${id}" aria-label="选择 ${escapeHtml(record.name)} · ${escapeHtml(record.buyer || '未填买家')} · #${escapeHtml(record.id.slice(-6))}"></label>` : ''}
     <h3><button class="card-title" type="button" data-record="${id}">${escapeHtml(record.name)}</button></h3></div>
     <div class="card-badges"><span class="badge ${status}">${statusLabels[status]}</span>${wechatBadge}${afterSaleBadge}</div></div>
-    <p class="card-meta">${escapeHtml(meta)} · <span class="card-suffix">#${escapeHtml(record.id.slice(-6))}</span></p>
+    <p class="card-meta">${record.units > 1 || record.returnedUnits ? escapeHtml(orderUnitsText(record)) + ' · ' : ''}${escapeHtml(meta)} · <span class="card-suffix">#${escapeHtml(record.id.slice(-6))}</span></p>
     ${record.reviewReason ? `<p class="review-reason">${escapeHtml(record.reviewReason)}</p>` : ''}
     <div class="card-bottom"><dl class="card-money">
       <div><dt>购入</dt><dd>${formatMoney(record.cost)}</dd></div>
@@ -317,7 +323,7 @@ function renderStorageNotice() {
   else if (readError) text = fromCache ? `已显示上次保存的交易。${readError}` : readError;
   else if (migrationError) text = `旧资料整理暂缓。${migrationError}`;
   else if (fromCache) text = '已显示上次保存的交易，正在更新。';
-  else if (dashboard && !dashboard.overview.complete) text = `正在整理旧记录，已整理 ${dashboard.overview.total} 件。`;
+  else if (dashboard && !dashboard.overview.complete) text = `正在整理旧记录，已整理 ${dashboard.overview.total} 条。`;
   else if (slowRead) text = '本机记录仍在读取，可先新增商品或打开数据与备份。';
   byId('storageNotice').hidden = !text;
   byId('storageNoticeText').textContent = text;
@@ -396,7 +402,7 @@ function renderList() {
   }
   renderFilterContext(criteria, view);
   const visible = view?.items ?? [];
-  byId('listCount').textContent = view ? `${view.overview.complete ? '' : '已整理 '}${view.total} 件商品` : '';
+  byId('listCount').textContent = view ? `${view.overview.complete ? '' : '已整理 '}${view.total} 单${view.units == null ? '' : ` · ${view.returnedUnits ? '原单 ' : ''}${view.units} 件`}` : '';
   let markup;
   if (visible.length) markup = visible.map(renderCard).join('');
   else if (readError || migrationError && !waitingForList) {
@@ -414,7 +420,7 @@ function renderList() {
   if (markup !== listMarkup) { listMarkup = markup; list.innerHTML = markup; }
   byId('recordPagination').hidden = !view?.more || fromCache;
   byId('loadMoreRecords').disabled = waitingForList;
-  byId('loadMoreRecords').textContent = waitingForList ? '正在加载…' : `加载更多（已显示 ${visible.length} 件）`;
+  byId('loadMoreRecords').textContent = waitingForList ? '正在加载…' : `加载更多（已显示 ${visible.length} 单）`;
   renderStorageNotice();
   renderOrderSelection();
 }
@@ -486,16 +492,22 @@ function keepMatchingOrders() {
   renderOrderSelection();
 }
 
+function periodPartMarkup(part) {
+  const event = part.kind === '售后退款' ? '实际退款' : part.kind === '售后补收' ? '实际补收' : '实际收回';
+  const actual = part.actualDate ? `<span class="period-dates"><span>${event} ${escapeHtml(part.actualDate)}</span><span>核算日 ${escapeHtml(part.date)}</span></span>` : '';
+  return `<small class="profit-period-part">${actual ? '' : escapeHtml(part.date) + ' · '}${escapeHtml(part.kind)}${part.returnedUnits ? `（${escapeHtml(part.returnedUnits)} 件）` : ''} <span>${formatMoney(part.cents, true)}</span>${actual}</small>`;
+}
+
 function selectionPeriodMarkup(period) {
   if (!period) return '';
   if (!period.parts.length) return '<small>本期无入账</small>';
-  return period.parts.map(part => `<small class="profit-period-part">${escapeHtml(part.date)} · ${escapeHtml(part.kind)} <span>${formatMoney(part.cents, true)}</span></small>`).join('');
+  return period.parts.map(periodPartMarkup).join('');
 }
 
 function orderProfitRow(record) {
   const settled = record.actual && record.profit != null;
   const label = settled ? '整单累计' : isEstimatedOrder(record) ? '预计收益' : '收益待定';
-  const details = [statusLabels[record.status], channels[record.channel]].filter(Boolean).join(' · ');
+  const details = [statusLabels[record.status], channels[record.channel], orderUnitsText(record, '累计收回')].filter(Boolean).join(' · ');
   const identity = `${record.buyer || '未填买家'} · #${record.id.slice(-6)}`;
   return `<li><button class="profit-order" type="button" data-profit-record="${escapeHtml(record.id)}">
     <span class="profit-order-name"><strong>${escapeHtml(record.name)}</strong><small class="profit-order-meta">${escapeHtml(identity)}</small><small>${escapeHtml(details)}</small>${selectionPeriodMarkup(record.period)}</span>
@@ -526,6 +538,7 @@ function renderProfitOrders() {
 byId('onlyPostedOrders').addEventListener('click', () => {
   onlyPosted = !onlyPosted;
   renderProfitOrders();
+  saveBoardPosition();
 });
 
 async function renderProfitBoard() {
@@ -560,7 +573,8 @@ async function renderProfitBoard() {
     const pending = rows.length - settled.length - estimated.length;
     const matches = selectionScope();
     const other = matches && ids.filter(id => !matches.has(id)).length;
-    summary.textContent = `已选 ${ids.length} 单${other ? `（含其他结果 ${other} 单）` : ''} · ${settled.length} 单已结算${pending ? ` · ${pending} 单收益待定` : ''}`;
+    const quantity = rows.length === ids.length ? ` · ${orderUnitsText(countOrderUnits(rows))}` : '';
+    summary.textContent = `已选 ${ids.length} 单${quantity}${other ? `（含其他结果 ${other} 单）` : ''} · ${settled.length} 单已结算${pending ? ` · ${pending} 单收益待定` : ''}`;
     profitRows = rows;
     renderProfitOrders();
     profitBoardNotice(rows.length < ids.length ? `${ids.length - rows.length} 单暂时无法读取，可以重试。` : '', rows.length < ids.length);
@@ -1119,7 +1133,7 @@ function renderDraft() {
   renderPayout(draft);
   const preview = records.accounting?.(draft);
   const final = preview ? preview.posted : statusOf({ ...draft, afterSale: false }) === 'settled';
-  const profit = final ? preview?.profit ?? actualProfit(draft) : estimatedProfit(draft);
+  const profit = preview ? (final ? preview.profit : preview.estimatedProfit) : final ? actualProfit(draft) : estimatedProfit(draft);
   byId('draftProfitLabel').textContent = final ? '实际净收益' : '预计净收益';
   byId('draftProfit').textContent = formatMoney(profit, true);
   byId('draftProfit').className = moneyClass(profit);
@@ -1127,6 +1141,7 @@ function renderDraft() {
   if (final) hint = '按实际到账、购入成本、自付运费及已登记的退款或补收计算。';
   else if (statusOf(draft) === 'review') hint = '请核对实收金额、日期、购入成本和自付运费。';
   else if (profit != null) hint = draft.expectedFee == null && hasXianyu(channel) ? '预计金额未计平台手续费。' : '收货确认、到账与成本核对齐全后结算。';
+  if (!final && draft.adjustments?.length && profit != null) hint += ' 预计收益已计入登记的退款和补收。';
   if (preview?.restoredCost) hint += ' 实际收回的藏品按本单件数比例转回库存成本 ' + formatMoney(preview.restoredCost) + '。';
   const estimate = calculatedPayout(draft);
   if (draft.receiptReviewed && draft.payoutAmount != null && estimate != null && estimate !== draft.payoutAmount) {
@@ -1248,7 +1263,7 @@ function renderPayout(draft) {
   }
 }
 
-function timelineMarkup(record) {
+function timelineMarkup(record, facts = records.accounting?.(record)) {
   const payout = realPayout(record);
   const wechatPayment = record.channel === 'both' && record.wechatState === 'received' && record.wechatDate && record.wechatAmount > 0;
   const prepaid = wechatPayment ? record.wechatAmount : 0;
@@ -1269,8 +1284,9 @@ function timelineMarkup(record) {
     [record.shippedDate, '已发货'],
     [record.confirmedDate, '买家已确认'],
     [wechatPayment && record.wechatDate, `微信收款 ${formatMoney(prepaid)}`],
-    [!records.accounting?.(record)?.needsReceipt && payout?.date, payoutEvent],
-    ...(record.adjustments ?? []).map(entry => [entry.date, `${entry.cents < 0 ? '售后退款' : '售后补收'} ${formatMoney(entry.cents, true)}`]),
+    [!facts?.needsReceipt && payout?.date, payoutEvent],
+    ...(record.adjustments ?? []).map(entry => [entry.date, `${entry.cents < 0 ? '售后退款' : '售后补收'} ${formatMoney(entry.cents, true)}`,
+      facts?.posted && entry.date < facts.settledDate ? '核算日 ' + facts.settledDate : '']),
     ...record.history.map((item) => [item.date, `取消成交 · ${item.buyer} · ${channels[item.channel] ?? ''}`]),
   ].filter(([date]) => date).sort(([first], [second]) => first.localeCompare(second));
   return timeline.map(([date, event, note]) => `<li><time datetime="${date}">${date}</time>${escapeHtml(event)}${note ? `<span class="return-summary">${escapeHtml(note)}</span>` : ''}</li>`).join('');
@@ -1353,9 +1369,8 @@ function renderOrderDetail(record, section) {
   const payout = realPayout(record);
   const hasPayout = !facts?.needsReceipt && Boolean(payout?.date) && payout.amount != null;
   const hasAddress = record.recipient || record.phone || record.address;
-  const timeline = timelineMarkup(record);
-  const parts = profitBreakdown(record, actual).filter(({ signed }) => signed);
-  if (actual && facts?.restoredCost) parts.push({ label: '收回库存成本', amount: facts.restoredCost, signed: true });
+  const timeline = timelineMarkup(record, facts);
+  const parts = profitBreakdown(record, actual, facts?.restoredCost).filter(({ signed }) => signed);
   const breakdown = profitBreakdownMarkup(parts);
   const receipts = record.photos.length ? `<div class="detail-receipts"><h4>购入小票</h4><div class="receipts">${record.photos.map(receiptThumbnail).join('')}</div><p class="form-message" id="detailReceiptMessage" role="status"></p></div>` : '';
   const dealItems = [
@@ -1745,6 +1760,7 @@ function currentBuyerLayer() {
   return {
     board, id: detail?.record?.id, section: detail?.section, period: selectedPeriod,
     detail: orderDetailBody.scrollTop,
+    periodFilter: periodBoard.open ? periodFilter : null,
     shown: byId('periodRows').children.length, scroll: byId('periodRows').parentElement.scrollTop,
     profitScroll: byId('profitBoardBody').scrollTop, onlyPosted: profitBoard.open && onlyPosted,
   };
@@ -1761,6 +1777,12 @@ function showBuyerLayer(dialog, restoring) {
   history.replaceState({ ...history.state, buyerList: listState, buyerLayer: parent }, '');
   dialog.showModal();
   history.pushState({ ...history.state, buyerLayer: currentBuyerLayer() }, '');
+}
+
+function saveBoardPosition() {
+  if (sharedBuyer && history.state?.buyerLayer && !orderDetail.open) {
+    history.replaceState({ ...history.state, buyerLayer: currentBuyerLayer() }, '');
+  }
 }
 
 function closeBuyerLayer(dialog) {
@@ -1812,8 +1834,7 @@ async function followBuyerHistory(target) {
       await openSelectedProfitBoard({ postedOnly: target.onlyPosted, restoring: true });
       byId('profitBoardBody').scrollTop = target.profitScroll;
     } else if (target.board === 'periodBoard' && selectedPeriod) {
-      await showPeriodOrders(target.shown, true);
-      byId('periodRows').parentElement.scrollTop = target.scroll;
+      await showPeriodOrders(target);
     } else {
       history.back();
       return;
@@ -1861,53 +1882,85 @@ async function restoreBuyerReturn(target) {
   else history.replaceState({ ...history.state, buyerList: null }, '');
 }
 let periodRead = 0;
-async function showPeriodOrders(restoreCount = 0, restoring = false) {
+// When filtering, keep the page and scroll offset of the unfiltered list.
+let periodFilter = null;
+const archiveToggle = byId('onlyArchivedOrders');
+
+function renderPeriodOrders(orders, position) {
+  const list = byId('periodRows'), more = byId('morePeriod');
+  const archived = orders.filter(row => row.archived);
+  if (!archived.length && periodFilter) {
+    position = periodFilter;
+    periodFilter = null;
+  }
+  const rows = periodFilter ? archived : orders;
+  const total = rows.reduce((n, row) => n + row.total, 0);
+  byId('periodTotal').textContent = periodFilter
+    ? `已归档 ${rows.length} 单 · 小计 ${formatMoney(total, true)}`
+    : `${orders.length} 单 · 本期净收益 ${formatMoney(total, true)}`;
+  byId('periodScope').textContent = orderUnitsText(countOrderUnits(rows), '本期收回') + ' · 按入账日期';
+  periodBoard.classList.toggle('period-filterable', archived.length > 0 && orders.length > archived.length);
+  archiveToggle.hidden = !archived.length;
+  archiveToggle.textContent = periodFilter ? `查看全部（${orders.length} 单）` : `含已归档 ${archived.length} 单 ›`;
+  archiveToggle.setAttribute('aria-label', periodFilter ? archiveToggle.textContent : `只看已归档 ${archived.length} 单`);
+  archiveToggle.onclick = () => {
+    const previous = periodFilter;
+    periodFilter = previous ? null : { shown: list.children.length, scroll: list.parentElement.scrollTop };
+    renderPeriodOrders(orders, previous || {});
+    saveBoardPosition();
+  };
+  list.replaceChildren();
+  list.inert = false;
+  let shown = 0;
+  const append = () => {
+    const batch = rows.slice(shown, shown + 40);
+    list.insertAdjacentHTML('beforeend', batch.map(row => `<li>
+      <button class="profit-order" type="button" data-period-record="${escapeHtml(row.id)}">
+        <span class="profit-order-name"><strong>${row.archived ? '<span class="period-archived">已归档</span>' : ''}${escapeHtml(row.name)}</strong>
+        <small class="profit-order-meta">${escapeHtml(row.buyer || '未填买家')} · ${escapeHtml(orderUnitsText(row, '本期收回'))} · #${escapeHtml(row.id.slice(-6))}</small>
+        ${row.parts.map(periodPartMarkup).join('')}</span>
+        <span class="profit-order-amount"><strong class="${moneyClass(row.total)}">${formatMoney(row.total, true)}</strong></span>
+        <span aria-hidden="true">›</span>
+      </button></li>`).join(''));
+    shown += batch.length;
+    more.hidden = shown >= rows.length;
+    more.textContent = `继续查看（还剩 ${rows.length - shown} 单）`;
+  };
+  more.onclick = () => {
+    append();
+    saveBoardPosition();
+  };
+  append();
+  while (shown < rows.length && shown < position.shown) append();
+  list.parentElement.scrollTop = position.scroll || 0;
+}
+
+async function showPeriodOrders(restore) {
   const key = byId('profitPeriod').value;
   if (!key || !sharedBuyer) return periodBoard.close();
   const request = ++periodRead;
-  const summary = byId('periodSummary'), list = byId('periodRows'), more = byId('morePeriod');
-  const scroll = periodBoard.open ? list.parentElement.scrollTop : 0;
-  if (periodBoard.open) restoreCount = Math.max(restoreCount, list.children.length);
-  else list.replaceChildren();
+  const list = byId('periodRows'), more = byId('morePeriod');
+  const position = periodBoard.open ? { shown: list.children.length, scroll: list.parentElement.scrollTop } : restore || {};
+  if (!periodBoard.open) {
+    periodFilter = restore?.periodFilter || null;
+    list.replaceChildren();
+  }
   byId('periodTitle').textContent = key + ' · 收益明细';
-  summary.textContent = '正在核对本期收益…';
+  byId('periodTotal').textContent = '正在核对本期收益…';
+  byId('periodScope').textContent = '';
+  archiveToggle.hidden = true;
   list.inert = true;
   more.hidden = true;
-  if (!periodBoard.open) showBuyerLayer(periodBoard, restoring);
+  if (!periodBoard.open) showBuyerLayer(periodBoard, Boolean(restore));
   try {
     const orders = await records.getPeriodOrders(key);
     if (request !== periodRead || !periodBoard.open) return;
-    list.replaceChildren();
-    list.inert = false;
-    const total = orders.reduce((n, row) => n + row.total, 0);
-    const archived = orders.filter(row => row.archived).length;
-    summary.textContent = `${orders.length} 单 · 本期净收益 ${formatMoney(total, true)}`;
-    const scope = document.createElement('small');
-    scope.textContent = '按入账日期' + (archived ? ` · 含已归档 ${archived} 单` : '');
-    summary.append(scope);
-    let shown = 0;
-    const append = () => {
-      const batch = orders.slice(shown, shown + 40);
-      list.insertAdjacentHTML('beforeend', batch.map(row => `<li>
-        <button class="profit-order" type="button" data-period-record="${escapeHtml(row.id)}">
-          <span class="profit-order-name"><strong>${row.archived ? '<span class="period-archived">已归档</span>' : ''}${escapeHtml(row.name)}</strong>
-          <small class="profit-order-meta">${escapeHtml(row.buyer || '未填买家')} · ${row.units} 件 · #${escapeHtml(row.id.slice(-6))}</small>
-          ${row.parts.map(part => `<small>${escapeHtml(part.date)} · ${part.kind} ${formatMoney(part.cents, true)}</small>`).join('')}</span>
-          <span class="profit-order-amount"><strong class="${moneyClass(row.total)}">${formatMoney(row.total, true)}</strong></span>
-          <span aria-hidden="true">›</span>
-        </button></li>`).join(''));
-      shown += batch.length;
-      more.hidden = shown >= orders.length;
-    };
-    more.onclick = append;
-    append();
-    while (shown < orders.length && shown < restoreCount) append();
-    list.parentElement.scrollTop = scroll;
+    renderPeriodOrders(orders, position);
   } catch (error) {
     if (request === periodRead) {
       list.replaceChildren();
       list.inert = false;
-      summary.textContent = error.message;
+      byId('periodTotal').textContent = error.message;
     }
   }
 }
@@ -1916,12 +1969,14 @@ byId('periodRows').addEventListener('click', async event => {
   const row = event.target.closest('[data-period-record]');
   if (!row) return;
   try { await openStoredRecord(row.dataset.periodRecord, undefined, () => periodBoard.open); }
-  catch (error) { byId('periodSummary').textContent = error.message; }
+  catch (error) { byId('periodScope').textContent = error.message; }
 });
 periodBoard.addEventListener('close', () => {
   if (periodBoard.open) return;
   ++periodRead;
   byId('morePeriod').onclick = null;
+  archiveToggle.onclick = null;
+  periodFilter = null;
 });
 window.addEventListener('scroll', () => {
   if (window.scrollY <= 0 && list.style.minHeight) list.style.minHeight = '';
@@ -2617,7 +2672,7 @@ function versionTitle(version) {
 
 function versionListMarkup(versions) {
   return versions.map((version) => `<button class="activity-row" type="button" data-version="${escapeHtml(version.id)}"><span>
-    <strong>${versionTitle(version)}</strong><small>${operationTimestamp(version)} · ${version.recordCount} 件商品 · ${version.photoCount} 张小票</small></span>
+    <strong>${versionTitle(version)}</strong><small>${operationTimestamp(version)} · ${version.recordCount} 条记录 · ${version.photoCount} 张小票</small></span>
     <span class="op-chevron" aria-hidden="true">›</span></button>`).join('');
 }
 
@@ -2664,8 +2719,8 @@ async function renderActivity() {
     } else {
       review = await getVersionReview(page.id);
       html = review ? `<section class="op-panel"><h3 class="activity-heading">${versionTitle(review)}</h3><p class="activity-meta">${operationTimestamp(review)}</p>
-        <dl class="op-info"><div><dt>版本内容</dt><dd>${review.recordCount} 件商品 · ${review.photoCount} 张小票</dd></div>
-        <div><dt>当前本机</dt><dd>${review.currentCount} 件商品</dd></div></dl></section>
+        <dl class="op-info"><div><dt>版本内容</dt><dd>${review.recordCount} 条记录 · ${review.photoCount} 张小票</dd></div>
+        <div><dt>当前本机</dt><dd>${review.currentCount} 条记录</dd></div></dl></section>
         <div class="backup-actions"><button type="button" class="button button-light" data-download-version>下载此版本</button>
         </div>` : '<p class="op-empty">找不到这个历史版本。</p>';
     }
@@ -2793,7 +2848,7 @@ async function setImportPreview(job) {
     return;
   }
   job.plan = plan;
-  byId('importSummary').textContent = `V${plan.version} · ${plan.rows.length} 件商品 · ${plan.photoCount} 张小票 · ${plan.operationLogs.length} 条日志 · ${plan.transferHistory.length} 条传输记录`;
+  byId('importSummary').textContent = `V${plan.version} · ${plan.rows.length} 条记录 · ${plan.photoCount} 张小票 · ${plan.operationLogs.length} 条日志 · ${plan.transferHistory.length} 条传输记录`;
   const rows = plan.rows.filter((row) => row.status === 'pending');
   byId('importPreviewRows').innerHTML = countMarkup(plan.counts)
     + (rows.length ? `<p class="activity-note">有差异的商品会留待逐条核对。</p>${itemMarkup(rows.slice(0, 8), { preview: true })}` : '')

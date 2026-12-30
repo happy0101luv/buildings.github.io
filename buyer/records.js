@@ -157,25 +157,27 @@ export function actualProfit(record) {
   return payout.amount - record.cost - record.sellerPostage + (record.adjustments ?? []).reduce((sum, entry) => sum + entry.cents, 0);
 }
 
-export function profitBreakdown(record, actual) {
+export function profitBreakdown(record, actual, restoredCost = 0) {
   if (!record.sold) return [];
   const items = [];
   const add = (label, amount, signed = true) => {
     if (amount != null && (amount !== 0 || !signed)) items.push({ label, amount, signed });
   };
-  const recordedPayout = actual && record.payoutBasis !== 'calculated' && hasXianyu(record.channel);
-  if (recordedPayout || record.payoutBasis === 'calculated' || !actual && !(record.price == null && isWechatPaid(record))) {
+  const includeReceipt = actual || Boolean(record.adjustments?.length && realPayout(record)?.amount != null && !record.receiptPending);
+  const recordedPayout = includeReceipt && record.payoutBasis !== 'calculated' && hasXianyu(record.channel);
+  if (recordedPayout || record.payoutBasis === 'calculated' || !includeReceipt && !(record.price == null && isWechatPaid(record))) {
     add('另收邮费', record.postageQuote);
     add(record.feeBasis === 'xianyu-estimate' ? '预计平台手续费' : '平台手续费', -record.expectedFee);
   }
-  if (actual) {
+  if (includeReceipt) {
     const payout = realPayout(record)?.amount;
     if (payout !== dealPrice(record) || recordedPayout && items.length > 0) add('实际净到账', payout, false);
   }
   if (record.sellerPostage != null) add('自付运费', -record.sellerPostage);
   else if (!actual) add('预计自付运费', -record.expectedPostage);
-  if (actual) {
+  if (includeReceipt) {
     const adjustments = record.adjustments ?? [];
+    add('收回库存成本', restoredCost);
     add('售后退款', adjustments.filter(entry => entry.cents < 0).reduce((sum, entry) => sum + entry.cents, 0));
     add('售后补收', adjustments.filter(entry => entry.cents > 0).reduce((sum, entry) => sum + entry.cents, 0));
   }
@@ -502,12 +504,12 @@ function projectCard(raw, accounting) {
   const searchable = [name, buyer, store, record.tracking, ...record.history.map((entry) => entry.buyer)].join(' ').toLocaleLowerCase();
   const profit = !record.sold ? null : accounting ? (actual ? accounting.profit : accounting.estimatedProfit)
     : actual ? actualProfit(record) : estimatedProfit(record);
-  return { id, name, buyer, store, channel, mailMode, wechatState, units: record.collectionUnits ?? 1, afterSale: record.afterSale, cost, price, receiptOnly, status, stage, actual, profit, searchable,
+  return { id, name, buyer, store, channel, mailMode, wechatState, units: record.collectionUnits ?? 1, returnedUnits: record.returnedUnits ?? 0, afterSale: record.afterSale, cost, price, receiptOnly, status, stage, actual, profit, searchable,
     reviewReason: [accounting?.needsOverlap && '疑似重复收付', accounting?.needsReceipt && '实收待核对',
       accounting?.prepaidReview && '微信已收足，请核对整单到账',
       record.cost > 0 && !record.purchaseDate && !record.collectionId && '购入日期待补'].filter(Boolean).join(' · '),
     receiptProgress: accounting?.receiptProgress,
-    breakdown: profitBreakdown(record, actual), financeVersion: cardFinanceVersion, rank: statusOrder.indexOf(status), sortTime: -updatedAt };
+    breakdown: profitBreakdown(record, actual, accounting?.restoredCost), financeVersion: cardFinanceVersion, rank: statusOrder.indexOf(status), sortTime: -updatedAt };
 }
 
 export function isEstimatedOrder(card) {
@@ -570,7 +572,17 @@ function queryWords(query) {
   return query.trim().toLocaleLowerCase().replace(/[＃#]\s+/g, '#').split(/\s+/).filter(Boolean);
 }
 
-export function indexOrderCards(records, revision, accounting) {
+export function countOrderUnits(rows) {
+  let units = 0, returnedUnits = 0;
+  for (const row of rows) {
+    units += row.units ?? 1;
+    returnedUnits += row.returnedUnits ?? 0;
+  }
+  return { units, returnedUnits };
+}
+
+export function indexOrderCards(records, revision, accounting, collections = []) {
+  let batchSizes;
   const overview = { ...emptyOverview(true), revision };
   const periods = {};
   const bookings = new Map();
@@ -578,19 +590,27 @@ export function indexOrderCards(records, revision, accounting) {
   const cards = records.map(record => {
     const facts = accounting(record);
     const card = projectCard(record, facts);
+    // Older linked orders used the entire batch, as in batchStock. Keep the original accounting inputs.
+    if (record.collectionId && record.collectionUnits == null) {
+      batchSizes ??= new Map(collections.map(item => [String(item.id), Number(item.quantity) || 1]));
+      card.units = batchSizes.get(record.collectionId) ?? 1;
+    }
     if (facts.posted && facts.settledDate) {
       if (record.afterSale) overview.afterSaleSettled++;
       const adjustmentRows = record.adjustments ?? [];
+      const adjustments = adjustmentRows.reduce((sum, row) => sum + row.cents, 0);
       const entries = [
-        [facts.settledDate, facts.profit - (facts.restoredCost || 0) - adjustmentRows.reduce((sum, row) => sum + row.cents, 0)],
-        ...(facts.restorations || []).map(row => [row.date, row.cents, '收回库存成本']),
-        ...adjustmentRows.map(row => [row.date < facts.settledDate ? facts.settledDate : row.date, row.cents]),
+        { date: facts.settledDate, cents: facts.profit - (facts.restoredCost || 0) - adjustments, kind: '结算收益' },
+        ...(facts.restorations || []).map(({ date, actualDate, cents, units }) =>
+          ({ date, actualDate, cents, returnedUnits: units, kind: '收回库存成本' })),
+        ...adjustmentRows.map(({ date, cents }) => ({
+          date, cents, kind: cents < 0 ? '售后退款' : '售后补收',
+          ...(date < facts.settledDate ? { actualDate: date, date: facts.settledDate } : {}),
+        })),
       ];
-      bookings.set(record.id, entries.map(([date, cents, kind], i) => ({
-        date, cents, kind: kind || (i === 0 ? '结算收益' : cents < 0 ? '售后退款' : '售后补收'),
-      })));
+      bookings.set(record.id, entries);
       const counted = new Set();
-      for (const [date, amount] of entries) {
+      for (const { date, cents: amount } of entries) {
         for (const period of [date.slice(0, 4), date.slice(0, 7)]) {
           const total = periods[period] ??= { netProfit: 0, orders: 0 };
           total.netProfit += amount;

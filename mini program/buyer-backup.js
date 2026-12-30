@@ -145,21 +145,24 @@
       const cost = returnedCost({ ...order, returnedUnits: back });
       const cents = cost - credited;
       credited = cost;
-      return { date: row.date < settledDate ? settledDate : row.date, cents };
+      return { cents, units: row.units, ...(row.date < settledDate ? { date: settledDate, actualDate: row.date } : { date: row.date }) };
     });
     const restoredDate = restorations.at(-1)?.date || "";
     const expense = order.cost == null || freight == null ? null : order.cost + freight - restoredCost;
     const estimatedFreight = freight ?? order.expectedPostage ?? (order.mailMode === "collect" ? 0 : null);
     const expectedIncome = wechat && paid && order.wechatAmount != null ? order.wechatAmount
       : order.price == null ? null : order.price + (order.postageQuote ?? 0) - (wechat ? 0 : order.expectedFee ?? 0);
-    const estimatedProfit = order.sold && expectedIncome != null && order.cost != null && estimatedFreight != null
-      ? expectedIncome - order.cost - estimatedFreight : null;
+
     const complete = order.sold && order.shippedDate && order.confirmedDate && receiptDate && receipt != null && expense != null;
     const needsReceipt = Boolean(!wechat && receiptDate && receipt != null && order.payoutBasis === "calculated" && (order.feeBasis === "xianyu-estimate" || order.receiptPending) && !order.receiptReviewed);
     const needsOverlap = Boolean(order.overlapPending && !order.overlapReviewed);
     const posted = Boolean(complete && !needsReceipt && !needsOverlap);
     const adjustments = order.adjustments ?? [];
     const netReceipt = receipt == null ? null : receipt + adjustments.reduce((sum, entry) => sum + entry.cents, 0);
+    // A recorded after-sale adjustment is real cash, even while delivery is awaiting confirmation.
+    const estimateBase = adjustments.length && netReceipt != null && !needsReceipt ? netReceipt : expectedIncome;
+    const estimatedProfit = order.sold && estimateBase != null && order.cost != null && estimatedFreight != null
+      ? estimateBase - order.cost + restoredCost - estimatedFreight : null;
     // WeChat cash is already posted on its transfer date. Do not request it a second time.
     const prepaidReview = Boolean(order.sold && order.confirmedDate && order.channel === "both" && order.wechatDate
       && order.wechatAmount > 0 && (!receiptDate || receipt == null) && expectedIncome != null && order.wechatAmount >= expectedIncome);

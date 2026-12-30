@@ -442,8 +442,18 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
   font: inherit; font-size: 13px; padding: 5px 26px 5px 8px; min-height: 36px; border-radius: 8px;
 }
 #periodOrders {align-self:flex-start; color:#ffe2ad; background:none; border:none; font-weight:650; padding:8px 2px; min-height:36px}
-#periodSummary {font-weight:650; margin:0 0 12px}
-#periodSummary small { display: block; margin-top: 5px; font-size: 13px; font-weight: 500; color: var(--muted); }
+/* Keep the archive switch in reach when a long list becomes a single row. */
+#periodBoard.period-filterable { margin-block: max(12px, 50dvh - 420px) auto; }
+#periodSummary { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 6px; padding-block: 10px 4px; margin: -10px 0 7px; background: var(--paper); }
+@media (min-height: 460px) {
+  #periodSummary { position: sticky; top: -14px; z-index: 1; padding-top: 14px; margin-top: -14px; border-bottom: 1px solid var(--line); }
+  #periodRows button { scroll-margin-top: 112px; }
+}
+#periodTotal { grid-column: 1 / -1; overflow-wrap: anywhere; }
+#periodScope { padding-block: 5px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+#periodSummary:has(#onlyArchivedOrders:not([hidden])) { grid-template-rows: auto minmax(40px, auto); }
+#onlyArchivedOrders { min-height: 40px; min-width: 112px; padding: 0; font-size: 13px; text-align: right; }
+.profit-period-part .period-dates { display: flex; flex-wrap: wrap; gap: 1px 10px; color: var(--muted); }
 .profit-panel #profitPeriod:focus-visible { outline: 2px solid #ffe2ad; }
 .record-card .review-reason { font-size: 12px; margin: 5px 0; color: #935121; }
 

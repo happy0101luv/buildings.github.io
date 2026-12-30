@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.4.19">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.19">
-  <link rel="modulepreload" href="./records.js?v=1.4.19">
-  <link rel="modulepreload" href="./app.js?v=1.4.19">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.19"></script>
-  <script defer src="./start.js?v=1.4.19"></script>
+  <link rel="stylesheet" href="./styles.css?v=1.4.20">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.20">
+  <link rel="modulepreload" href="./records.js?v=1.4.20">
+  <link rel="modulepreload" href="./app.js?v=1.4.20">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.20"></script>
+  <script defer src="./start.js?v=1.4.20"></script>
 </head>
 <body>
   <header class="site-header">
@@ -98,7 +98,11 @@
   <dialog class="profit-board" id="periodBoard" aria-labelledby="periodTitle">
     <div class="dialog-header"><h2 id="periodTitle" tabindex="-1" autofocus>账期收益明细</h2><button class="icon-button" type="button" data-close="periodBoard" aria-label="关闭账期明细">×</button></div>
     <div class="profit-board-body">
-      <p id="periodSummary" role="status"></p>
+      <div id="periodSummary">
+        <strong id="periodTotal" role="status"></strong>
+        <small id="periodScope"></small>
+        <button type="button" class="text-button" id="onlyArchivedOrders" aria-controls="periodRows" hidden></button>
+      </div>
       <ul class="profit-order-list" id="periodRows"></ul>
       <button type="button" class="text-button" id="morePeriod" hidden>继续查看</button>
     </div>

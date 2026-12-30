@@ -226,7 +226,7 @@ test("later refunds do not redate returns, including earlier backups and split c
     assert.equal(totals(state, "2026-04").profit, -1333);
     assert.equal(totals(state, "2026-05").profit, -1000);
     const later = B.liveOrder({ ...extra, returnedUnits: 2, adjustments: [...extra.adjustments, refund("2026-06-02", -10000)] }, [], extra, state);
-    assert.deepEqual(B.summary(later).restorations, [{ date: "2026-04-02", cents: 10667 }, { date: "2026-06-02", cents: 10666 }]);
+    assert.deepEqual(B.summary(later).restorations, [{ date: "2026-04-02", cents: 10667, units: 1 }, { date: "2026-06-02", cents: 10666, units: 1 }]);
     const last = B.liveOrder({ ...later, returnedUnits: 3, adjustments: [...later.adjustments, refund("2026-07-02", -10000)] },
       [], later, B.withOrder(start, later));
     assert.equal(B.summary(last).restorations.reduce((n, row) => n + row.cents, 0), 32000);
