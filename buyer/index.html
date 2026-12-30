@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.4.11">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.11">
-  <link rel="modulepreload" href="./records.js?v=1.4.11">
-  <link rel="modulepreload" href="./app.js?v=1.4.11">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.11"></script>
-  <script defer src="./start.js?v=1.4.11"></script>
+  <link rel="stylesheet" href="./styles.css?v=1.4.12">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.12">
+  <link rel="modulepreload" href="./records.js?v=1.4.12">
+  <link rel="modulepreload" href="./app.js?v=1.4.12">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.12"></script>
+  <script defer src="./start.js?v=1.4.12"></script>
 </head>
 <body>
   <header class="site-header">
@@ -234,7 +234,7 @@
               <label class="field" id="payoutDateField">最后到账日期<input name="payoutDate" type="date"></label>
             </div>
             <div id="verifyPayout">
-              <label class="field">核实净到账（元）<input name="verifiedPayout" inputmode="decimal" placeholder="按账单填写，含邮费，已扣手续费"></label>
+              <label class="field"><span id="verifiedPayoutLabel">核实净到账（元）</span><input name="verifiedPayout" inputmode="decimal" aria-describedby="payoutHint" placeholder="按账单填写，含邮费，已扣手续费"></label>
               <button class="button button-light" type="button" id="acceptEstimate">实收一致</button>
             </div>
             <p class="field-hint" id="payoutHint"></p>

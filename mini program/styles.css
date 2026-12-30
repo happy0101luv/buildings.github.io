@@ -169,32 +169,35 @@ img { display: block; max-width: 100%; }
 .floating-add {
   position: absolute;
   z-index: 31;
-  right: 15px;
-  bottom: calc(var(--tabbar-height) + 20px);
-  width: 52px;
-  height: 52px;
   border: 0;
   border-radius: 50%;
   background: var(--red);
   color: white;
   display: grid;
   place-items: center;
-  box-shadow: 0 10px 22px rgba(211, 38, 42, .28);
   cursor: pointer;
 }
 .floating-add svg { width: 32px; height: 32px; stroke-width: 1.7; }
-/* Short phone screens place the floating control over the list filters. */
-@media (max-width: 759px) and (max-height: 820px) {
-  .phone-shell > .floating-add {
-    top: env(safe-area-inset-top, 0px);
-    right: max(8px, env(safe-area-inset-right, 0px));
-    bottom: auto;
-    width: 44px;
-    height: 44px;
-    background: radial-gradient(circle, var(--red) 16px, transparent 17px);
-    box-shadow: none;
+/* Keep the add button in the header on short screens and above receipt actions. */
+.phone-shell > .floating-add {
+  top: env(safe-area-inset-top, 0px);
+  right: max(8px, env(safe-area-inset-right, 0px));
+  width: 44px;
+  height: 44px;
+  background: radial-gradient(circle, var(--red) 16px, transparent 17px);
+}
+.phone-shell > .floating-add svg { width: 23px; height: 23px; }
+@media (min-width: 760px), (min-height: 821px) {
+  .phone-shell > .floating-add:not(.receipts-add) {
+    top: auto;
+    right: 15px;
+    bottom: calc(var(--tabbar-height) + 20px);
+    width: 52px;
+    height: 52px;
+    background: var(--red);
+    box-shadow: 0 10px 22px rgba(211, 38, 42, .28);
   }
-  .phone-shell > .floating-add svg { width: 23px; height: 23px; }
+  .phone-shell > .floating-add:not(.receipts-add) svg { width: 32px; height: 32px; }
 }
 .phone-shell.form-mode .floating-add,
 .phone-shell.wall-mode .floating-add { display: none; }
@@ -348,6 +351,21 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .status-badge.sold { border-color: #77716a; color: #5e5953; }
 .record-side strong { font-size: 15px; }
 .record-side .row-receivable { width: clamp(96px, 26vw, 130px); container-type: inline-size; }
+.receipt-entry { min-width: 0; background: #fff; border: 1px solid var(--line); border-radius: 10px; }
+.receipt-entry .record-card { border: 0; }
+.receipt-entry summary { padding: 12px; border-top: 1px solid var(--line); color: #a82727; font-size: 13px; line-height: 20px; font-weight: 700; cursor: pointer; }
+.linked-order { display: grid; grid-template-columns: minmax(0, 1fr) clamp(94px, 28vw, 138px); align-items: center; gap: 8px; padding: 11px 12px; min-height: 52px; text-decoration: none; color: var(--ink); font-size: 13px; }
+.receipt-entry .linked-order { border-top: 1px solid var(--line); background: #fffaf6; }
+.receipt-entry .linked-order:last-child { border-radius: 0 0 10px 10px; }
+.ledger-timeline .linked-order { margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; }
+.ledger-timeline .linked-order.is-pending { border-color: #ead2ca; background: #fffaf6; }
+.linked-order-info { min-width: 0; }
+.linked-order-info strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.linked-order-info small { display: block; margin-top: 4px; line-height: 1.5; color: #71685e; overflow-wrap: anywhere; font-size: 11px; }
+.linked-order-action { text-align: right; color: var(--muted); font-size: 12px; font-weight: 700; }
+.is-pending .linked-order-action { color: #b42126; }
+.linked-order-action strong { display: block; container-type: inline-size; font-size: 16px; margin-bottom: 2px; }
+.receipt-entry > .linked-order .linked-order-action strong { display: none; }
 .record-side > small { color: var(--muted); font-size: 10px; }
 .record-side .sale-result.profit { color: var(--green); }
 .record-side .sale-result.loss { color: var(--red); }
@@ -466,6 +484,9 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .view-switch button { height: 30px; padding: 0 12px; border: 0; border-radius: 5px; background: transparent; font-size: 11px; font-weight: 800; color: var(--muted); }
 .view-switch button.active { background: #fff; color: #111; }
 .record-list.grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.record-list.grid:has(.showcase-receivable) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 96px), 1fr)); gap: 7px; }
+.showcase-receivable { position: absolute; inset: auto 4px 4px; padding: 4px; border-radius: 5px; background: rgb(25 22 19 / 89%); color: white; text-align: center; font-size: 13px; line-height: 16px; font-weight: 750; container-type: inline-size; pointer-events: none; }
+.showcase-item:has(.showcase-receivable) .showcase-placeholder { height: calc(100% - 24px); }
 .showcase-item { position: relative; min-width: 0; aspect-ratio: 1; overflow: hidden; border: 1px solid var(--line); border-radius: 5px; background: #edeae5; cursor: pointer; }
 .showcase-item img { width: 100%; height: 100%; object-fit: cover; transition: transform .18s ease; }
 .showcase-item:hover img { transform: scale(1.035); }
@@ -821,6 +842,7 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .savings-month-grid [aria-current] strong::after { display: inline-block; content: ""; margin: 0 -9px 3px 4px; width: 5px; height: 5px; background: var(--red); border-radius: 50%; }
 .savings-month-grid [aria-pressed=true] { background: var(--ink); border-color: var(--ink); color: #fff; }
 .savings-month-grid button[aria-pressed=true] span { color: #f4f1ed; }
+.savings-month-key { margin: 12px 1px 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .savings-months footer { grid-template-columns: 1fr 1fr; margin-top: 14px; }
 .savings-months footer > * { display: grid; place-items: center; height: 44px; font-size: 13px; }
 .savings-months footer button { color: var(--red); }

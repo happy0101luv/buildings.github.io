@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.11';
-import * as legacyRecords from './records.js?v=1.4.11';
+} from './records.js?v=1.4.12';
+import * as legacyRecords from './records.js?v=1.4.12';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.11') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.12') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -243,11 +243,16 @@ function profitBreakdownMarkup(items) {
   return items.map(({ label, amount, signed }) => `<div><dt>${escapeHtml(label)}</dt><dd>${formatMoney(amount, signed)}</dd></div>`).join('');
 }
 
+function orderAction(status, record) {
+  if (status === 'payout' && record.channel === 'wechat') return ['登记微信收款', 'dealSection'];
+  return actionLabels[status];
+}
+
 function renderCard(record) {
   const { status, actual, profit } = record;
   const meta = [record.buyer && `买家 ${record.buyer}`, channels[record.channel], mailModes[record.mailMode]].filter(Boolean).join(' · ')
     || (record.store ? `购入店铺 ${record.store}` : '购入资料可随时补录');
-  const [action, section] = actionLabels[status];
+  const [action, section] = orderAction(status, record);
   const wechatBadge = record.channel === 'wechat' && record.wechatState !== 'none'
     ? `<span class="badge ${record.wechatState}">微信${paymentStates[record.wechatState]}</span>` : '';
   const afterSaleBadge = record.afterSale ? '<span class="badge review">售后待处理</span>' : '';
@@ -1091,8 +1096,16 @@ function renderPayout(draft) {
   byId('payoutLabel').textContent = actual ? '本单实际净到账（元）' : '本单预计净到账（元）';
   byId('payoutValue').textContent = formatMoney(amount);
   byId('recalculatePayout').hidden = !legacy;
-  if (records.accounting?.(draft)?.prepaidReview) byId('payoutHint').textContent = '微信已收足预计金额。请核对含微信的整单实收并填写最后到账日期。';
-  else if (legacy) byId('payoutHint').textContent = '已核实到账。修改成交价或手续费不会改动原实收。';
+  const prepaid = draft.channel === 'both' && draft.wechatDate && draft.wechatAmount > 0 ? draft.wechatAmount : 0;
+  byId('verifiedPayoutLabel').textContent = prepaid ? '整单实收（含微信，元）' : '核实净到账（元）';
+  if (prepaid) {
+    const remainder = amount == null ? null : amount - prepaid;
+    const detail = remainder == null ? '请核对整单金额。'
+      : remainder < 0 ? '微信实收超过整单金额，请核对。'
+      : remainder === 0 ? '微信已收齐。'
+      : `${actual ? '实际' : '预计'}尾款 ${formatMoney(remainder)}。`;
+    byId('payoutHint').textContent = `微信已收 ${formatMoney(prepaid)}，${detail}请填写微信与尾款合计的净到账金额。`;
+  } else if (legacy) byId('payoutHint').textContent = '已核实到账。修改成交价或手续费不会改动原实收。';
   else if (wechat) byId('payoutHint').textContent = '以「微信收款」里的实收金额和日期结算。';
   else {
     const postage = draft.mailMode === 'shared' || draft.postageQuote > 0 ? '＋另收邮费' : '';
@@ -1387,7 +1400,7 @@ function openEditor(record, section, requested = "", draft = null) {
   recalculateLegacyFreight = false;
   postageFromShare = Boolean(editing.postageFromShare);
   dealAccessible = Boolean(record);
-  activeStage = section || (record ? actionLabels[statusOf(editing)]?.[1] : '') || 'productSection';
+  activeStage = section || (record ? orderAction(statusOf(editing), editing)?.[1] : '') || 'productSection';
   editorGeneration += 1;
   photos = [...editing.photos];
   photoSources = photos.map(() => editing.collectionId || '');

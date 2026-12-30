@@ -860,11 +860,14 @@ function recordCard(record, index, { showPurchase = false, receivables = null } 
     </article>`;
 }
 
-function showcaseItem(record, index) {
+function showcaseItem(record, index, { receivables = null } = {}) {
   const image = getRecordImage(record);
+  const amount = receivables ? receivableTotals(receivables).label : "";
+  const title = (record.name || "未命名收藏") + (amount ? ` · 预计待到账 ${amount}` : "");
   return `
-    <article class="showcase-item" data-record-id="${escapeHtml(record.id)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(record.name || "未命名收藏")}" title="${escapeHtml(record.name || "未命名收藏")}">
+    <article class="showcase-item" data-record-id="${escapeHtml(record.id)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(title)}" title="${escapeHtml(title)}">
       ${image ? collectionImageMarkup(record, image, index < 8) : `<span class="showcase-placeholder"><i data-lucide="package-open"></i></span>`}
+      ${amount ? `<span class="showcase-receivable">${fittedMoney(amount)}</span>` : ""}
     </article>`;
 }
 
@@ -1480,6 +1483,17 @@ function bindCollectionLedgerEvents() {
   });
 }
 
+function linkedOrderLink(order, receipt, units, compact = false) {
+  const name = order.buyer || order.name || "买手订单";
+  const status = order.archived ? "已归档" : MiniBuyerBackup.summary(order).status;
+  const amount = receipt ? receivableTotals([receipt]).label : "";
+  const info = [order.dealDate || "待成交", `${order.collectionUnits ?? units} 件`, !compact && `成本 ${order.cost == null ? "待核对" : ledgerMoney(order.cost)}`, "#" + order.id.slice(-6)];
+  return `<a class="linked-order${receipt ? " is-pending" : ""}" data-buyer-handoff href="${escapeHtml(buyerUrl("edit", order.id))}">
+    <span class="linked-order-info"><strong>${escapeHtml(name)}</strong><small>${escapeHtml(info.filter(Boolean).join(" · "))}</small></span>
+    <span class="linked-order-action">${receipt ? `<strong>${fittedMoney(amount)}</strong>核对到账 ›` : escapeHtml(status) + " ›"}</span>
+  </a>`;
+}
+
 function collectionTimeline(record) {
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const target = params.get("focus");
@@ -1501,13 +1515,13 @@ function collectionTimeline(record) {
       : row.returnsStock);
   };
   return `<section class="inv-panel ledger-timeline" id="collectionTimeline"><h3>交易时间线</h3>
-    ${orders.length ? orders.map(order => {
-      const status = order.archived ? "已归档" : MiniBuyerBackup.summary(order).status;
-      const label = orders.length === 1
-        ? (order.sold ? "" : "买手已留单" + (order.archived ? "（已归档）" : "") + " · ") + "打开关联买手订单"
-        : `${order.dealDate || "待成交"} · ${order.collectionUnits ?? quantity(record)} 件 · ${ledgerMoney(order.cost)} · ${status} #${order.id.slice(-6)}`;
-      return `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("edit", order.id))}">${escapeHtml(label)} ›</a>`;
-    }).join("")
+    ${orders.length ? orders.map(order => ({ order, receipt: MiniBuyerBackup.pendingReceipt(order) }))
+      .sort((a, b) => Number(Boolean(b.receipt)) - Number(Boolean(a.receipt)))
+      .map(({ order, receipt }) => {
+        if (receipt || orders.length > 1) return linkedOrderLink(order, receipt, quantity(record));
+        const label = (order.sold ? "" : "买手已留单" + (order.archived ? "（已归档）" : "") + " · ") + "打开关联买手订单";
+        return `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("edit", order.id))}">${escapeHtml(label)} ›</a>`;
+      }).join("")
       : !record.archived && record.status === "已入库" && (rows.some(row => row.type === "payment") || record.paid === 0) ? `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("item", record.id))}">交给买手处理 ›</a>` : ""}
     ${record.archived ? '<button type="button" class="inv-outline-button" data-ledger-action="unarchive">恢复到收藏列表</button>' : ""}
     ${rows.length ? rows.map(row => `<article class="ledger-timeline-row${row.id === focus ? " ledger-focused" : ""}" ${row.id === focus ? 'tabindex="-1"' : ""}>
@@ -1877,6 +1891,16 @@ function receivablesCard(lines, { label, unknown }) {
   </div>`;
 }
 
+function receivableRecord(record, index, receivables) {
+  if (state.collectionView === "grid") return showcaseItem(record, index, { receivables });
+  const card = recordCard(record, index, { receivables });
+  const orders = receivables.filter(line => line.order);
+  if (!orders.length) return card;
+  const links = orders.map(line => linkedOrderLink(line.order, line, quantity(record), true)).join("");
+  return `<div class="receipt-entry">${card}${orders.length === 1 ? links
+    : `<details><summary>选择待到账订单（${orders.length} 笔）</summary>${links}</details>`}</div>`;
+}
+
 function collectionView() {
   const soldOnly = state.collectionStatus === "已卖出";
   const receiptOnly = soldOnly && state.collectionReceiptOnly;
@@ -1884,7 +1908,10 @@ function collectionView() {
   const needsReceipt = record => {
     if (!pendingByRecord.has(record)) {
       const payment = collectionLedger.salePaymentState(record);
-      const lines = linkedBuyers(record).map(order => MiniBuyerBackup.pendingReceipt(order)).filter(Boolean);
+      const lines = linkedBuyers(record).flatMap(order => {
+        const receipt = MiniBuyerBackup.pendingReceipt(order);
+        return receipt ? [{ ...receipt, order }] : [];
+      });
       if (payment.waitingForReceipt || payment.remaining > 0) {
         const hasPrice = payment.sale?.dealAmountCents != null || MiniInvestment.cents(record.soldPrice, true) != null;
         lines.push({ id: "sale:" + record.id, remaining: hasPrice ? payment.remaining : null,
@@ -1949,12 +1976,15 @@ function collectionView() {
   const pendingLines = [...pendingAmounts.values()];
   const pendingReceiptCount = pendingLines.filter(line => !line.awaitingBuyer).length;
   const outstanding = receivableTotals(pendingLines);
-  const renderRecord = state.collectionView === "grid" ? showcaseItem : receiptOnly
-    ? (row, index) => recordCard(row, index, { receivables: pendingByRecord.get(row) }) : recordCard;
+  const renderRecord = receiptOnly ? (row, index) => receivableRecord(row, index, pendingByRecord.get(row))
+    : state.collectionView === "grid" ? showcaseItem : recordCard;
   const statusLabel = state.collectionStatus === "全部" ? "" : state.collectionStatus;
   const categoryLabel = state.collectionCategory === "全部分类" ? "" : state.collectionCategory;
   const scopeLabel = MiniProgramData.collectionScopeLabel(state.collectionStatus, state.collectionCategory);
   const hasActiveFilters = Boolean(state.collectionSearch || statusLabel || categoryLabel);
+  const narrowed = Boolean(state.collectionSearch || categoryLabel);
+  const emptyMessage = !receiptOnly ? "没有匹配的藏品" : narrowed ? "当前筛选下没有待到账款项" : "暂无待到账款项";
+  const emptyButton = !receiptOnly ? "清空筛选" : narrowed ? "重置搜索和分类" : "查看售出记录";
   const finance = hasActiveFilters ? {
     paidNet: Math.round(summary.paidNet * 100), profit: Math.round(realizedProfit * 100), net: Math.round(summary.netInvestment * 100),
   } : collectionLedger.totals(allLifeExpenses());
@@ -1990,7 +2020,7 @@ function collectionView() {
     <div class="filter-row"><span class="filter-label">分类</span><div class="category-filter-scroll"><button class="chip ${state.collectionCategory === "全部分类" ? "active" : ""}" type="button" data-category="全部分类">全部分类</button>${visibleCollectionCategories().map((category) => `<button class="chip ${state.collectionCategory === category.name ? "active" : ""}" type="button" data-category="${escapeHtml(category.name)}">${escapeHtml(category.name)}</button>`).join("")}</div><button class="chip manage-chip" id="manageCategories" type="button" aria-haspopup="dialog">管理</button></div>
     <div class="list-meta"><span>当前显示 ${totalCount} 件</span><div class="view-switch"><button type="button" data-list-view="list" class="${state.collectionView === "list" ? "active" : ""}">清单</button><button type="button" data-list-view="grid" class="${state.collectionView === "grid" ? "active" : ""}">展柜</button></div></div>
     ${coverAudit ? `<p class="collection-cover-status" id="collectionCoverStatus" role="status">${collectionCoverProgress()}</p>` : ""}
-    ${filtered.length ? `<div class="record-list ${state.collectionView}">${filtered.map(renderRecord).join("")}</div>` : `<div class="empty-state collection-empty"><p>没有匹配的藏品${hasActiveFilters ? '<button class="clear-collection-filters" id="clearCollectionFilters" type="button">清空筛选</button>' : ""}</p></div>`}
+    ${filtered.length ? `<div class="record-list ${state.collectionView}">${filtered.map(renderRecord).join("")}</div>` : `<div class="empty-state collection-empty"><p>${emptyMessage}${hasActiveFilters ? `<button class="clear-collection-filters" id="clearCollectionFilters" type="button">${emptyButton}</button>` : ""}</p></div>`}
     ${state.categoryManagerOpen ? categoryManagerView() : ""}
   </section>`;
 }
@@ -2159,7 +2189,9 @@ function persistSavingsDrafts() {
 
 function savingsEditor(month = state.savingsMonth) {
   const data = savingsMonthData(month);
-  const posted = MiniProgramData.savingsMonthPostedAmount(state.savings, month);
+  const ledgerAmount = MiniProgramData.savingsMonthPostedAmount(state.savings, month);
+  // Reversing a deposit nets its two transactions to zero. Keep an explicitly cleared field blank.
+  const posted = data.confirmed && data.actual == null && ledgerAmount === 0 ? null : ledgerAmount;
   const current = { salary: String(data.salary ?? ""), actual: String(data.actual ?? posted ?? ""), note: data.note || "" };
   const values = { ...current }, conflicts = {};
   const draft = savingsDrafts.get(month);
@@ -2218,7 +2250,7 @@ function savingsMonthStatus(editor, calendar = false) {
   if (changed) return "草稿";
   const data = savingsMonthData(month);
   if (futureSavingsMonth(month) && posted == null) return data.salary != null ? "已存计划" : calendar ? "未计划" : "计划";
-  if (data.confirmed) return data.actual == null ? "已记录" : "已入账";
+  if (data.confirmed) return data.actual == null ? "仅测算" : "已入账";
   if (posted != null || data.salary != null || !calendar || month === MiniInvestment.today().slice(0, 7)) return "待确认";
   return "未记录";
 }
@@ -2267,6 +2299,7 @@ function savingsView() {
         <button type="button" data-year-step="1" aria-label="下一年">›</button>
       </div>
       <div class="savings-month-grid"></div>
+      <p class="savings-month-key">仅测算时不计入存款。填写实际储蓄后才入账，填 0 元也算已确认。</p>
       <footer>
         <label>快速跳转<input id="savingsMonthInput" type="month" value="${state.savingsMonth}" aria-label="选择月份" /></label>
         <button type="button" data-current-month>回到本月</button>
@@ -2715,6 +2748,7 @@ function render() {
     formSaveButton.disabled = lifeMode && Boolean(state.editingExpenseId) && !state.lifeRecords.some(record => String(record.id) === state.editingExpenseId);
   }
   floatingAdd.hidden = !["life", "dashboard", "collection"].includes(state.route);
+  floatingAdd.classList.toggle("receipts-add", state.route === "collection" && state.collectionStatus === "已卖出" && state.collectionReceiptOnly);
   floatingAdd.setAttribute("aria-label", state.route === "life" ? "新增支出" : "新增收藏");
   const activeTab = activeNavigationRoute();
   tabbar.querySelectorAll("button").forEach((button) => { button.classList.toggle("active", button.dataset.route === activeTab); if (button.dataset.route === activeTab) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
@@ -2866,14 +2900,16 @@ function bindCollectionEvents() {
   content.querySelector("#collectionReceiptShortcut")?.addEventListener("click", () => filterReceipts(!state.collectionReceiptOnly));
   content.querySelectorAll("[data-receipt-filter]").forEach(button =>
     button.addEventListener("click", () => filterReceipts(button.dataset.receiptFilter === "pending")));
-  content.querySelectorAll("[data-category]").forEach((button) => button.addEventListener("click", () => { state.collectionCategory = button.dataset.category; render(); }));
-  content.querySelectorAll("[data-list-view]").forEach((button) => button.addEventListener("click", () => { state.collectionView = button.dataset.listView; render(); }));
+  content.querySelectorAll("[data-category]").forEach((button) => button.addEventListener("click", () => { state.collectionCategory = button.dataset.category; render(); rememberRouteState(); }));
+  content.querySelectorAll("[data-list-view]").forEach((button) => button.addEventListener("click", () => { state.collectionView = button.dataset.listView; render(); rememberRouteState(); }));
   content.querySelector("#clearCollectionFilters")?.addEventListener("click", () => {
+    const receipts = state.collectionStatus === "已卖出" && state.collectionReceiptOnly;
+    const narrowed = Boolean(state.collectionSearch || state.collectionCategory !== "全部分类");
     state.collectionSearch = "";
     state.collectionSearchDraft = "";
-    state.collectionStatus = "全部";
+    state.collectionStatus = receipts ? "已卖出" : "全部";
     state.collectionCategory = "全部分类";
-    state.collectionReceiptOnly = false;
+    state.collectionReceiptOnly = receipts && narrowed;
     render();
     rememberRouteState();
   });

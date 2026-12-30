@@ -1216,6 +1216,26 @@ test("pending view excludes settled siblings and nets early WeChat receipts with
   await expect(page.locator(".receivables-card")).toContainText("已收部分¥100");
   await expect(page.locator(".receivables-card")).toContainText("预计手续费¥5");
   await expect(page.locator(".record-list .row-receivable")).toHaveText("¥315");
+  const shortcut = page.locator(".receipt-entry [data-buyer-handoff]");
+  await expect(shortcut).toHaveCount(1);
+  await expect(shortcut).toContainText("核对到账");
+  await shortcut.click();
+  await expect(page.locator("#settlementStage")).toBeVisible();
+  await expect(page.locator('[name=buyer]')).toHaveValue("待到账");
+  await expect(page.locator("#payoutHint")).toContainText("微信已收 ¥100.00，预计尾款 ¥315.00");
+  await page.locator('[data-close="editor"]').click();
+  await page.locator("#workspaceHome").click();
+  await expect(shortcut).toBeVisible();
+  await page.locator("[data-list-view=grid]").click();
+  await expect(page.locator(".showcase-receivable")).toHaveText("¥315");
+  await page.reload();
+  await expect(page.locator(".showcase-item")).toHaveAccessibleName(/预计待到账 ¥315/);
+  await page.locator("[data-list-view=list]").click();
+  await page.locator("#collectionSearch").fill("不匹配的名称");
+  await page.locator("#collectionSearchButton").click();
+  await expect(page.locator(".collection-empty")).toContainText("当前筛选下没有待到账款项");
+  await page.locator("#clearCollectionFilters").click();
+  await expect(shortcut).toBeVisible();
   const add = page.locator("#floatingAdd");
   await expect(add).toHaveAccessibleName("新增收藏");
   assert.ok(await add.evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector("#pageContent").getBoundingClientRect().top));
@@ -1231,6 +1251,81 @@ test("pending view excludes settled siblings and nets early WeChat receipts with
   await expect(page.locator("#lifeExpenseForm")).toBeVisible();
 });
 
+test("batch receipt choices exclude settled orders, prioritize balances and open the right payment fields", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:430,height:932} });
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    await persistAllData([MiniInvestment.prepareRecord({ id:"three", name:"同日三笔", category:"其他", quantity:3,
+      price:600, paid:600, status:"已入库", date:"2026-01-01" })], [], "同日订单");
+  });
+  const buyer = await open(context, "buyer");
+  await buyer.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const base = { name:"同日三笔", collectionId:"three", collectionUnits:1, cost:20000, purchaseDate:"2026-01-01",
+      sold:true, channel:"xianyu", price:42000, expectedFee:500, dealDate:"2026-02-01", shippedDate:"2026-02-02",
+      confirmedDate:"2026-02-03", mailMode:"collect", shippingBasis:"by-method" };
+    for (const changes of [{ buyer:"甲", payoutAmount:41500, payoutDate:"2026-02-04" },
+      { buyer:"乙", channel:"both", wechatState:"received", wechatDate:"2026-02-01", wechatAmount:10000 },
+      { buyer:"丙", channel:"wechat", wechatState:"pending", expectedFee:0, price:19400 }]) {
+      await saveRecord(normalizeRecord({ ...base, ...changes, id:crypto.randomUUID() }));
+    }
+  });
+  await page.reload();
+  await page.waitForFunction(() => Boolean(window.wanwuReady));
+  await page.evaluate(async () => { await window.wanwuReady; navigate("collection"); });
+  await page.locator("[data-status=已卖出]").click();
+  await page.locator("[data-receipt-filter=pending]").click();
+  await page.locator(".receipt-entry summary").click();
+  const choices = page.locator(".receipt-entry .linked-order");
+  await expect(choices).toHaveCount(2);
+  await expect(page.locator(".receipt-entry")).not.toContainText("甲");
+  await expect(choices.filter({ hasText:"乙" })).toContainText("¥315");
+  await expect(choices.filter({ hasText:"丙" })).toContainText("¥194");
+  assert.ok(await page.locator("#floatingAdd").evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector("#pageContent").getBoundingClientRect().top));
+  await page.locator("[data-list-view=grid]").click();
+  await expect(page.locator(".showcase-receivable")).toHaveText("¥509");
+  await page.locator(".showcase-item").click();
+  const links = page.locator("#collectionTimeline .linked-order");
+  await expect(links).toHaveCount(3);
+  await expect(links.last()).toContainText("已结算");
+  await expect(links.first()).toContainText("成本 ¥200");
+  await links.filter({ hasText:"丙" }).click();
+  await expect(page.locator("#wechatPanel")).toBeVisible();
+  await expect(page.locator('[name=buyer]')).toHaveValue("丙");
+});
+
+test("clearing an actual deposit followed by a note edit preserves blank versus explicit zero", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  await context.clock.setFixedTime(new Date("2026-12-15T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => navigate("savings"));
+  const save = page.locator("#saveSavingsMonth");
+  const actual = page.locator("#savingsActual");
+  const edit = async () => { await save.click(); await page.locator("#confirmSavingsEdit").click(); await expect(actual).toBeEditable(); };
+  await page.locator("#savingsSalary").fill("7000");
+  await actual.fill("200");
+  await save.click();
+  await expect(actual).not.toBeEditable();
+  await edit();
+  await actual.fill("");
+  await save.click();
+  await expect(page.locator(".savings-status")).toHaveText("仅测算");
+  await page.reload();
+  await expect(actual).toHaveValue("");
+  await edit();
+  await page.locator("#savingsNote").fill("补备注");
+  await save.click();
+  await expect(page.locator(".savings-status")).toHaveText("仅测算");
+  assert.equal(await page.evaluate(() => state.savings.months["2026-12"].actual), null);
+  await edit();
+  await actual.fill("0");
+  await save.click();
+  await expect(page.locator(".savings-status")).toHaveText("已入账");
+  assert.deepEqual(await page.evaluate(() => [state.savings.months["2026-12"].actual, state.savings.currentBalance,
+    state.savings.transactions.map(row => row.amount)]), [0,0,[200,-200]]);
+});
+
 test("savings calendar distinguishes a zero deposit, draft, salary only and next year's plan", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:640} });
   await context.clock.setFixedTime(new Date("2026-12-15T04:00:00Z"));
@@ -1244,7 +1339,7 @@ test("savings calendar distinguishes a zero deposit, draft, salary only and next
   await page.locator("#savingsPrevMonth").click();
   await page.locator("#savingsSalary").fill("6800");
   await page.locator("#saveSavingsMonth").click();
-  await expect(page.locator(".savings-status")).toHaveText("已记录");
+  await expect(page.locator(".savings-status")).toHaveText("仅测算");
   await page.locator("#savingsPrevMonth").click();
   await page.locator("#savingsSalary").fill("6000");
   await expect(page.locator(".savings-status")).toHaveText("草稿");
@@ -1255,7 +1350,8 @@ test("savings calendar distinguishes a zero deposit, draft, salary only and next
   await expect(page.locator("[data-savings-month]")).toHaveCount(12);
   assert.ok(await page.locator("#savingsMonths").evaluate(el => el.scrollWidth <= el.clientWidth));
   await expect(month("2026-12")).toContainText("已入账");
-  await expect(month("2026-11")).toContainText("已记录");
+  await expect(month("2026-11")).toContainText("仅测算");
+  await expect(page.locator(".savings-month-key")).toContainText("0 元");
   await expect(month("2026-10")).toContainText("草稿");
   await page.locator('[data-year-step="1"]').click();
   await month("2027-01").click();
