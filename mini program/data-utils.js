@@ -466,6 +466,35 @@
     });
   }
 
+  function collectionSearchText(record) {
+    return normalizedText(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
+  }
+
+  function filterReceiptLines(record, lines, query) {
+    const needle = categoryKey(query);
+    if (!needle) return lines;
+    const explicitId = needle.startsWith("#");
+    const suffix = needle.replace(/^#\s*/, "");
+    // The displayed six-character suffix is a search term, never an order identity.
+    const hits = lines.filter(({ order }) => {
+      if (!order) return false;
+      const id = categoryKey(order.id);
+      if (explicitId) return Boolean(suffix) && id.endsWith(suffix);
+      return categoryKey(order.buyer).includes(needle) || id === needle || (needle.length >= 4 && id.endsWith(needle));
+    });
+    if (explicitId || hits.length) return hits;
+    return categoryKey(collectionSearchText(record)).includes(needle) ? lines : [];
+  }
+
+  function resetCollectionFilters(filters) {
+    const receipts = filters.collectionStatus === "已卖出" && filters.collectionReceiptOnly;
+    const narrowed = Boolean(filters.collectionSearch || filters.collectionCategory !== "全部分类");
+    return {
+      collectionSearch: "", collectionSearchDraft: "", collectionCategory: "全部分类",
+      collectionStatus: receipts ? "已卖出" : "全部", collectionReceiptOnly: Boolean(receipts && narrowed),
+    };
+  }
+
   function filterCollectionRecords(records, options = {}) {
     const statuses = Array.isArray(options.statuses) ? options.statuses : [];
     const categories = Array.isArray(options.categories) ? options.categories.map(categoryKey) : [];
@@ -473,7 +502,7 @@
     return (Array.isArray(records) ? records : []).filter((record) => {
       const matchesStatus = matchesCollectionStatus(record, statuses);
       const matchesCategory = categories.length === 0 || categories.includes(categoryKey(record?.category));
-      const haystack = normalizedText(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
+      const haystack = collectionSearchText(record);
       return matchesStatus && matchesCategory && (!search || haystack.includes(search));
     });
   }
@@ -773,6 +802,8 @@
     currentMonthKey,
     currencyCents,
     filterCollectionRecords,
+    filterReceiptLines,
+    resetCollectionFilters,
     hasCollectionEditTimes,
     collectionPreorderStage,
     collectionTrackedEdits,

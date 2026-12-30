@@ -556,7 +556,14 @@ function writeOverview(transaction, updates, revision, complete) {
 function matchesCard(card, filter, channel, words) {
   if (filter === 'all' ? ['archived', 'cancelled'].includes(card.status) : card.status !== filter) return false;
   if (channel && card.channel !== channel && card.channel !== 'both') return false;
-  return words.every((word) => card.searchable.includes(word));
+  return words.every((word) => {
+    if (card.searchable.includes(word)) return true;
+    // Match the order number without rebuilding stored search indexes on upgrade.
+    const token = word.normalize('NFKC');
+    const id = card.id.toLocaleLowerCase();
+    if (token.startsWith('#')) return token.length > 1 && id.endsWith(token.slice(1));
+    return token === id || (token.length >= 4 && id.endsWith(token));
+  });
 }
 
 function queryWords(query) {

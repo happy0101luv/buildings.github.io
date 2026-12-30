@@ -1,9 +1,22 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 await import("../mini program/data-utils.js");
 const { collectionScopeLabel, filterCollectionRecords, mergeCategoryConfigs, mergeRecords, normalizeCategoryConfig, summarizeCollectionRecords } = globalThis.MiniProgramData;
+
+test("receipt searches normalize buyer names, respect explicit suffixes and retain distinct matching orders", () => {
+  const rows = [{ order:{ id:"one-56a9ab", buyer:"小 Ａ" } }, { order:{ id:"two-56a9ab", buyer:"小乙" } },
+    { order:{ id:"another-61a2dd", buyer:"甲" } }, { id:"direct" }];
+  const find = text => globalThis.MiniProgramData.filterReceiptLines(collection(), rows, text);
+  assert.deepEqual(find("小   a"), [rows[0]]);
+  assert.deepEqual(find("＃ 56A9AB"), rows.slice(0, 2));
+  assert.deepEqual(find("a9ab"), rows.slice(0, 2));
+  assert.deepEqual(find("TWO-56A9AB"), [rows[1]]);
+  assert.deepEqual(find("#"), []);
+  assert.deepEqual(find("Ｂａｎｄａｉ"), rows);
+  assert.deepEqual(find("不存在"), []);
+  assert.deepEqual(find(""), rows);
+});
 
 function collection(overrides = {}) {
   return {
@@ -126,8 +139,12 @@ test("investment pill follows default, single-row, and combined selections", () 
   assert.equal(collectionScopeLabel("待补款", "高达模型"), "待补款 · 高达模型收藏净投入");
 });
 
-test("empty collection state clears search and resets both filter rows", async () => {
-  const source = await readFile(new URL("../mini program/app.js", import.meta.url), "utf8");
-  assert.match(source, /id=\"clearCollectionFilters\"/);
-  assert.match(source, /state\.collectionSearch = \"\";\s+state\.collectionSearchDraft = \"\";\s+state\.collectionStatus = \"全部\";\s+state\.collectionCategory = \"全部分类\";/);
+test("empty collection resets both filters, while empty receipt searches stay scoped until cleared", () => {
+  const { resetCollectionFilters } = globalThis.MiniProgramData;
+  const filters = { collectionStatus:"已卖出", collectionReceiptOnly:false, collectionCategory:"兵人", collectionSearch:"甲", collectionSearchDraft:"乙" };
+  const cleared = { collectionStatus:"全部", collectionReceiptOnly:false, collectionCategory:"全部分类", collectionSearch:"", collectionSearchDraft:"" };
+  assert.deepEqual(resetCollectionFilters(filters), cleared);
+  const receipts = resetCollectionFilters({ ...filters, collectionReceiptOnly:true });
+  assert.deepEqual(receipts, { ...cleared, collectionStatus:"已卖出", collectionReceiptOnly:true });
+  assert.deepEqual(resetCollectionFilters(receipts), { ...cleared, collectionStatus:"已卖出" });
 });
