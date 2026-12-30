@@ -102,6 +102,25 @@
     return entries;
   }
 
+  function receiptDateError(order, today = scope.MiniInvestment.today()) {
+    if (order.payoutDate && order.channel !== "wechat") {
+      if (order.payoutDate > today) return ["payoutDate", "实际到账日不能晚于今天，未到账请留空。"];
+      if (order.dealDate && order.payoutDate < order.dealDate) return ["payoutDate", "闲鱼到账日不能早于成交日。"];
+    }
+    if (order.wechatDate && order.wechatState === "received" && order.wechatDate > today)
+      return ["wechatDate", "微信实收日期不能晚于今天。"];
+    return null;
+  }
+
+  function pendingReceipt(order, facts = summary(order)) {
+    if (order.archived || facts.status !== "待到账") return null;
+    const gross = order.price == null ? null : order.price + (order.postageQuote ?? 0)
+      - (order.channel === "wechat" ? 0 : order.expectedFee ?? 0);
+    const expected = facts.receipt ?? gross;
+    const prepaid = order.channel === "both" && order.wechatDate ? order.wechatAmount ?? 0 : 0;
+    return { id: order.id, remaining: expected == null ? null : Math.max(0, expected - prepaid) };
+  }
+
   function summary(order) {
     const wechat = order.channel === "wechat";
     const paid = order.wechatState === "received";
@@ -547,6 +566,8 @@
       raw = { ...raw, stockReturns: planReturns(raw, before) };
     }
     const order = normalize(raw, photos, false);
+    const dateError = receiptDateError(order);
+    if (dateError) throw Error(dateError[1]);
     const item = order.collectionId && snapshot.records.find(row => String(row.id) === order.collectionId);
     if (item && order.collectionUnits == null) {
       if (before?.collectionId === order.collectionId) order.collectionUnits = before.collectionUnits ?? Number(item.quantity ?? 1);
@@ -717,5 +738,5 @@
   }
 
   scope.MiniBuyerBackup = { isBuyer, hasOrders, isReceipt, validPhoto, receiptAsset, read, preview, apply, totals, summary, ledgerRows, paymentRows, channels, modes,
-    logFields, planReturns, returnHistory, taskCounts, collectionOwners, batchStock, orderCapacity, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
+    logFields, planReturns, returnHistory, receiptDateError, pendingReceipt, taskCounts, collectionOwners, batchStock, orderCapacity, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
 })(globalThis);

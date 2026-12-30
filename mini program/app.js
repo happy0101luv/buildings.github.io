@@ -831,7 +831,9 @@ function recordCard(record, index, { showPurchase = false } = {}) {
   const purchaseDate = MiniInvestment.dateValue(record.purchaseDate) || (!record.arrivalCompletedAt && !arrivalDate ? MiniInvestment.dateValue(record.date) : "");
   const dateLabel = record.status === "预定中" ? "预定于" : arrivalDate && !showPurchase ? "入库于" : "购买于";
   const displayDate = showPurchase || record.status === "预定中" ? purchaseDate : arrivalDate || purchaseDate;
-  const sideValue = linkedBuyers(record).length > 1 ? `<strong>买手 ${linkedBuyers(record).length} 单</strong>` : order ? `<strong>${MiniBuyerBackup.summary(order).status}</strong>` : isSold
+  const orders = linkedBuyers(record);
+  const waiting = orders.length > 1 && orders.filter(row => MiniBuyerBackup.pendingReceipt(row)).length;
+  const sideValue = orders.length > 1 ? `<strong>买手 ${orders.length} 单</strong>${waiting ? `<small>${waiting} 单待到账</small>` : ""}` : order ? `<strong>${MiniBuyerBackup.summary(order).status}</strong>` : isSold
     ? payment.waitingForReceipt ? `<strong aria-label="成交价">${ledgerMoney(payment.remaining)}</strong>`
       : profit == null ? '<strong class="price-pending-value">商家付款待核对</strong>'
       : `<strong class="sale-result ${profitClass(profit)}" aria-label="售出盈亏">${signedMoney(profit)}</strong>`
@@ -965,11 +967,13 @@ function buyerLedgerCard(row) {
     <dl class="buyer-ledger-money"><div><dt>${row.periodLabel ? "本期支出" : "支出"}</dt><dd>${price(row.expenseCents)}</dd></div><div><dt>${row.periodLabel ? "本期净收入" : "净收入"}</dt><dd>${price(row.incomeCents)}</dd></div><div><dt>${row.periodLabel ? "本期盈亏" : row.profitCents != null ? "最终盈亏" : "预计收益"}</dt><dd class="${profitClass(row.profitCents ?? row.estimatedProfit)}">${row.profitCents != null || row.estimatedProfit != null ? signedMoney((row.profitCents ?? row.estimatedProfit) / 100) : "待核对"}</dd></div></dl></article>`;
 }
 
-function buyerOrderCard(order, deal = false) {
+function buyerOrderCard(order, deal = false, needle = "") {
   const facts = MiniBuyerBackup.summary(order);
+  const matchedBuyer = needle && order.buyer?.toLowerCase().includes(needle) && order.buyer;
   const date = deal ? order.dealDate : facts.posted ? facts.settledDate : "";
   return buyerLedgerCard({ id: `buyer:${order.id}`, sourceId: order.id, name: order.name, date,
-    note: [facts.status, order.archived && "已归档", MiniBuyerBackup.channels[order.channel]].filter(Boolean).join(" · "),
+    note: [matchedBuyer, "#" + order.id.slice(-6), (order.collectionUnits ?? 1) + " 件", facts.status,
+      order.archived && "已归档", MiniBuyerBackup.channels[order.channel]].filter(Boolean).join(" · "),
     expenseCents: facts.posted ? facts.expense : null, incomeCents: facts.posted ? facts.netReceipt : null, profitCents: facts.profit, estimatedProfit: facts.estimatedProfit });
 }
 
@@ -1007,7 +1011,7 @@ function activityView(month) {
   const [title, unit, date, card, more, placeholder] = {
     life: ["生活记账", "笔", row => row.date, life && manualActivityCard(visible), "查看全部生活账单", "搜名称、分类、备注"],
     collection: ["新增收藏", "件", MiniInvestment.purchaseDateOf, (row, i) => recordCard(row, i, { showPurchase: true }), "查看收藏库", "搜藏品、系列、店铺"],
-    "buyer-orders": ["买手成交", "单", order => order.dealDate, order => buyerOrderCard(order, true), "查看全部买手订单", "搜商品、买家、订单尾号"],
+    "buyer-orders": ["买手成交", "单", order => order.dealDate, order => buyerOrderCard(order, true, needle), "查看全部买手订单", "搜商品、买家、订单尾号"],
   }[state.route];
   rows.sort((a, b) => date(b).localeCompare(date(a)));
   const search = history.state?.activitySearch || "";
@@ -1026,8 +1030,14 @@ function activityView(month) {
     subtotal = "实付净额 " + ledgerMoney(collectionLedger.totals(filtered.flatMap(row => collectionLedger.paymentRows(row))).paidNet);
   } else {
     const priced = filtered.filter(row => row.price != null);
-    subtotal = "成交价合计 " + ledgerMoney(priced.reduce((n, row) => n + row.price, 0))
-      + (priced.length < matches ? " · " + (matches - priced.length) + " 单未填价" : "");
+    const received = filtered.filter(row => row.price == null && row.channel === "wechat"
+      && row.wechatState === "received" && row.wechatAmount != null);
+    const unknown = matches - priced.length - received.length;
+    subtotal = [
+      priced.length && "成交价合计 " + ledgerMoney(priced.reduce((n, row) => n + row.price, 0)),
+      received.length && "微信实收 " + ledgerMoney(received.reduce((n, row) => n + row.wechatAmount, 0)) + "（" + received.length + " 单未拆价）",
+      unknown && unknown + " 单未填价",
+    ].filter(Boolean).join(" · ") || "暂无成交";
   }
   return `<section class="page month-activity" data-month="${month}"><div class="archive-intro">
     <h2>${month.replace("-", " 年 ")} 月${title} <small>${count} ${unit}</small></h2>
@@ -1489,7 +1499,13 @@ function collectionTimeline(record) {
       : row.returnsStock);
   };
   return `<section class="inv-panel ledger-timeline" id="collectionTimeline"><h3>交易时间线</h3>
-    ${orders.length ? orders.map(order => `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("edit", order.id))}">${orders.length === 1 ? "打开关联买手订单" : `${escapeHtml(order.dealDate || "待成交")} · ${order.collectionUnits ?? quantity(record)} 件 · ${ledgerMoney(order.cost)} · ${MiniBuyerBackup.summary(order).status} #${escapeHtml(order.id.slice(-5))}`} ›</a>`).join("")
+    ${orders.length ? orders.map(order => {
+      const status = order.archived ? "已归档" : MiniBuyerBackup.summary(order).status;
+      const label = orders.length === 1
+        ? (order.sold ? "" : "买手已留单" + (order.archived ? "（已归档）" : "") + " · ") + "打开关联买手订单"
+        : `${order.dealDate || "待成交"} · ${order.collectionUnits ?? quantity(record)} 件 · ${ledgerMoney(order.cost)} · ${status} #${order.id.slice(-6)}`;
+      return `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("edit", order.id))}">${escapeHtml(label)} ›</a>`;
+    }).join("")
       : !record.archived && record.status === "已入库" && (rows.some(row => row.type === "payment") || record.paid === 0) ? `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("item", record.id))}">交给买手处理 ›</a>` : ""}
     ${record.archived ? '<button type="button" class="inv-outline-button" data-ledger-action="unarchive">恢复到收藏列表</button>' : ""}
     ${rows.length ? rows.map(row => `<article class="ledger-timeline-row${row.id === focus ? " ledger-focused" : ""}" ${row.id === focus ? 'tabindex="-1"' : ""}>
@@ -1836,9 +1852,17 @@ function dashboardView() {
 function collectionView() {
   const soldOnly = state.collectionStatus === "已卖出";
   const receiptOnly = soldOnly && state.collectionReceiptOnly;
+  const pendingByRecord = new Map();
   const needsReceipt = record => {
-    const payment = collectionLedger.salePaymentState(record);
-    return payment.waitingForReceipt || payment.remaining > 0;
+    if (!pendingByRecord.has(record)) {
+      const payment = collectionLedger.salePaymentState(record);
+      const lines = linkedBuyers(record).map(order => MiniBuyerBackup.pendingReceipt(order)).filter(Boolean);
+      if (payment.waitingForReceipt || payment.remaining > 0) {
+        lines.push({ id: "sale:" + record.id, remaining: payment.remaining });
+      }
+      pendingByRecord.set(record, lines);
+    }
+    return pendingByRecord.get(record).length > 0;
   };
   const inStock = state.collectionStatus === "已入库";
   const matched = MiniProgramData.filterCollectionRecords(state.records.filter(record => {
@@ -1864,17 +1888,23 @@ function collectionView() {
       summary.totalCount -= stock.sold;
       stockAllocated += stock.allocated;
     }
-    if (soldOnly && row.status !== "已卖出") summary.totalCount -= quantity(row) - stock.sold;
+    if (soldOnly && row.status !== "已卖出") {
+      const includedUnits = receiptOnly
+        ? orders.reduce((total, order) => total + (MiniBuyerBackup.pendingReceipt(order) ? order.collectionUnits ?? quantity(row) : 0), 0)
+        : stock.sold;
+      summary.totalCount -= quantity(row) - includedUnits;
+    }
     const lines = new Map(MiniBuyerBackup.ledgerRows(orders, collectionLedger.recordRows(row))
       .filter(item => item.type === "buyer-order").map(line => [line.sourceId, line]));
     for (const order of orders) {
       if (!order.sold || orderIds.has(order.id)) continue;
+      if (receiptOnly && !MiniBuyerBackup.pendingReceipt(order)) continue;
       orderIds.add(order.id);
       const line = lines.get(order.id);
       if (line?.profitCents == null) continue;
       if (row.status !== "已卖出") {
         summary.soldCount += (order.collectionUnits ?? quantity(row)) - (order.returnedUnits || 0);
-        summary.soldCost += MiniBuyerBackup.summary(order).expense / 100;
+        summary.soldCost += (order.cost - MiniBuyerBackup.summary(order).restoredCost) / 100;
       }
       summary.soldRevenue += line.incomeCents / 100;
       summary.realizedProfit += line.profitCents / 100;
@@ -1882,7 +1912,15 @@ function collectionView() {
     }
   }
   const { totalCount, soldCount, soldCost, soldRevenue, realizedProfit, paymentPendingCount, arrivalPendingCount, pendingSaleCount, pendingReceiptCount, pendingCostReviewCount } = summary;
-  const pendingRevenueCents = awaitingReceipt.reduce((sum, record) => sum + collectionLedger.salePaymentState(record).remaining, 0);
+  const pendingAmounts = new Map();
+  for (const record of awaitingReceipt) {
+    for (const line of pendingByRecord.get(record)) pendingAmounts.set(line.id, line.remaining);
+  }
+  const knownAmounts = [...pendingAmounts.values()].filter(value => value != null);
+  const pendingRevenueCents = knownAmounts.reduce((sum, amount) => sum + amount, 0);
+  const pendingRevenueLabel = knownAmounts.length < pendingAmounts.size
+    ? (knownAmounts.length ? ledgerMoney(pendingRevenueCents) + " + 待定" : "待核对")
+    : ledgerMoney(pendingRevenueCents);
   const statusLabel = state.collectionStatus === "全部" ? "" : state.collectionStatus;
   const categoryLabel = state.collectionCategory === "全部分类" ? "" : state.collectionCategory;
   const scopeLabel = receiptOnly ? "待到账 · 售出盈亏" : MiniProgramData.collectionScopeLabel(state.collectionStatus, state.collectionCategory);
@@ -1899,7 +1937,7 @@ function collectionView() {
     : soldOnly
     ? `<div class="investment-split collection-investment-split sold-investment-split"><div>购入成本<strong>${fittedMoney(`¥${formatMoney(soldCost)}`)}</strong></div><div>售出净回款<strong>${fittedMoney(investmentMoney(soldRevenue))}</strong></div><div data-pending-revenue>
       <button type="button" class="pending-revenue-trigger" id="collectionReceiptShortcut" aria-pressed="${receiptOnly}" ${!receiptOnly && !awaitingReceipt.length ? "disabled" : ""}>
-        <span>预计待到账 ${receiptOnly ? "· 已筛选" : awaitingReceipt.length ? "›" : ""}</span><strong>${fittedMoney(ledgerMoney(pendingRevenueCents))}</strong>
+        <span>预计待到账 ${receiptOnly ? "· 已筛选" : awaitingReceipt.length ? "›" : ""}</span><strong>${fittedMoney(pendingRevenueLabel)}</strong>
       </button></div></div>`
     : `<div class="investment-split collection-investment-split"><div>实付净额<strong>${fittedMoney(ledgerMoney(finance.paidNet))}</strong></div><div>售出盈亏<strong class="${profitClass(finance.profit)}">${fittedMoney(signedMoney(finance.profit / 100))}</strong></div></div>`;
   return `<section class="page">
@@ -1966,12 +2004,17 @@ function upcomingPayments(days = 30) {
   return result;
 }
 
+function outlookEstimate(estimate, cents) {
+  return estimate == null ? "" : "预计储蓄扣除已知补款后 " + savingsMoney(estimate - cents / 100) + "，不改变实际存款";
+}
+
 function paymentOutlook(estimate = null) {
   const plan = upcomingPayments();
   if (!plan.count && !plan.undated && !plan.quarter) return "";
   const details = [plan.overdue && `含逾期 ${plan.overdue} 笔`, plan.unknown && `金额待补 ${plan.unknown} 笔`, plan.quarter && `仅定季度 ${plan.quarter} 笔`, plan.undated && `另有 ${plan.undated} 笔日期待定`].filter(Boolean);
-  if (estimate != null) details.push(`预计储蓄扣除已知补款后 ${savingsMoney(estimate - plan.cents / 100)}，不改变实际存款`);
-  return `<button class="finance-link" type="button" data-outlook>未来 30 天及逾期补款 · ${plan.count} 笔 <span>${ledgerMoney(plan.cents)} ›</span>${details.length ? `<small>${details.join(" · ")}</small>` : ""}</button>`;
+  const forecast = outlookEstimate(estimate, plan.cents);
+  return `<button class="finance-link" type="button" data-outlook>未来 30 天及逾期补款 · ${plan.count} 笔 <span>${ledgerMoney(plan.cents)} ›</span>${details.length ? `<small>${details.join(" · ")}</small>` : ""}
+    <small data-outlook-estimate="${plan.cents}" ${forecast ? "" : "hidden"}>${forecast}</small></button>`;
 }
 
 function savingsMonthData(month = state.savingsMonth) {
@@ -2120,6 +2163,10 @@ function savingsDraftReview({ posted, conflicts }) {
   </section>`;
 }
 
+function futureSavingsMonth(month) {
+  return month > MiniInvestment.today().slice(0, 7);
+}
+
 function savingsView() {
   const data = savingsMonthData();
   const editor = savingsEditor();
@@ -2130,7 +2177,9 @@ function savingsView() {
   const locked = Boolean(data.confirmed) && !state.savingsEditing;
   const confirmedLog = data.confirmed && state.savings.logs.find(log => log.month === state.savingsMonth && log.createdAt === data.confirmedAt && log.estimated != null);
   const changedEstimate = confirmedLog && estimate != null && Math.round(confirmedLog.estimated * 100) !== Math.round(estimate * 100);
-  const status = data.confirmed ? (data.actual == null ? "已记录" : "已入账") : "待确认";
+  const future = futureSavingsMonth(state.savingsMonth);
+  const status = future && editor.posted == null ? (data.salary == null ? "计划" : "已存计划")
+    : data.confirmed ? (data.actual == null ? "已记录" : "已入账") : "待确认";
   return `<section class="page savings-page">
     <div class="savings-balance-card">
       <div class="savings-balance-head"><div><p class="eyebrow">CURRENT DEPOSIT</p><h2>当前存款</h2></div><button id="adjustSavingsBalance" type="button"><i data-lucide="pen-line"></i>调整</button></div>
@@ -2153,10 +2202,10 @@ function savingsView() {
       <button type="button" class="savings-expense-row" data-month-expenses><div><span>本月生活支出</span><small><i></i>查看当月生活记账 ›</small></div><strong>${savingsMoney(expense)}</strong></button>
       <div class="savings-formula"><span>收入</span><i>−</i><span>支出</span><i>=</i><span>预计储蓄</span></div>
       <div class="savings-estimate"><div><span>预计可储蓄</span><small>随收入和支出自动计算</small></div><strong id="savingsEstimate">${savingsMoney(estimate)}</strong></div>
-      <label class="savings-field"><span>实际储蓄 <small>月底确认后填写</small></span><div><b>¥</b><input id="savingsActual" type="number" step="0.01" inputmode="decimal" value="${escapeHtml(editor.values.actual)}" placeholder="暂未确认" ${locked || editor.conflicts.actual ? "readonly" : ""} /></div></label>
+      <label class="savings-field"><span>实际储蓄 <small>${future ? "到当月后填写" : "月底确认后填写"}</small></span><div><b>¥</b><input id="savingsActual" type="number" step="0.01" inputmode="decimal" value="${escapeHtml(editor.values.actual)}" placeholder="${future ? "仅做计划" : "暂未确认"}" ${locked || editor.conflicts.actual || (future && !editor.values.actual) ? "readonly" : ""} /></div></label>
       <label class="savings-field savings-note"><span>备注 <small>选填</small></span><div><input id="savingsNote" type="text" maxlength="60" value="${escapeHtml(editor.values.note)}" placeholder="例如：本月奖金单独存入" ${locked || editor.conflicts.note ? "readonly" : ""} /></div></label>
-      <p class="savings-change-hint" id="savingsChangeHint">${locked ? "本月记录已锁定，如需修改请先进入编辑模式。" : "未填写实际储蓄时，只保存测算，不改变当前存款。"}</p>
-      <div class="savings-form-actions">${state.savingsEditing ? '<button class="secondary" id="cancelSavingsEdit" type="button">取消编辑</button>' : ""}<button class="primary" id="saveSavingsMonth" type="button" ${needsReview ? "disabled" : ""}>${locked ? "编辑本月记录" : state.savingsEditing ? "保存修改" : "确认本月记录"}</button></div>
+      <p class="savings-change-hint" id="savingsChangeHint">${locked ? "本月记录已锁定，如需修改请先进入编辑模式。" : future ? "未来月份仅保存计划，不计入当前存款。" : "未填写实际储蓄时，只保存测算，不改变当前存款。"}</p>
+      <div class="savings-form-actions">${state.savingsEditing ? '<button class="secondary" id="cancelSavingsEdit" type="button">取消编辑</button>' : ""}<button class="primary" id="saveSavingsMonth" type="button" ${needsReview ? "disabled" : ""}>${locked ? "编辑本月记录" : future && editor.posted == null ? "保存储蓄计划" : state.savingsEditing ? "保存修改" : "确认本月记录"}</button></div>
     </div>
 
     <section class="savings-records">${savingsRecordsMarkup()}</section>
@@ -3150,9 +3199,18 @@ function bindSavingsEvents() {
 
   const updateDraft = () => {
     const salary = inputNumber(salaryInput);
-    const estimate = salary == null ? null : salary - savingsExpenseTotal();
+    const estimate = salary == null || !MiniProgramData.isCentAmount(salaryInput.value) ? null : salary - savingsExpenseTotal();
     if (estimateElement) estimateElement.textContent = savingsMoney(estimate);
+    const outlook = content.querySelector("[data-outlook-estimate]");
+    if (outlook) {
+      outlook.textContent = outlookEstimate(estimate, Number(outlook.dataset.outlookEstimate));
+      outlook.hidden = estimate == null;
+    }
     if (!hintElement || (currentData.confirmed && !state.savingsEditing)) return;
+    if (futureSavingsMonth(displayed.month) && previousActual == null) {
+      hintElement.textContent = actualInput.value ? "请清空未来月份草稿中的实际储蓄，再保存计划。" : "未来月份仅保存计划，不计入当前存款。";
+      return;
+    }
     if (!actualInput.validity.valid || actualInput.value && !MiniProgramData.isCentAmount(actualInput.value)) {
       hintElement.textContent = "请填写有效的实际储蓄金额，最多保留两位小数。";
       hintElement.className = "savings-change-hint";
@@ -3223,6 +3281,13 @@ function bindSavingsEvents() {
     }
     const salary = inputNumber(salaryInput);
     const actual = inputNumber(actualInput);
+    const future = futureSavingsMonth(displayed.month);
+    // Existing posted amounts may be retained or reversed, never silently rewritten.
+    if (future && actual != null && actual !== previousActual) {
+      actualInput.focus();
+      return showToast("未来月份只能保存计划，请清空实际储蓄");
+    }
+    const planOnly = future && actual == null;
     if (salary == null || salary < 0) {
       salaryInput?.focus();
       showToast("请先填写本月工资收入");
@@ -3232,7 +3297,7 @@ function bindSavingsEvents() {
       return showToast("工资或储蓄金额超出可精确记录的范围");
     }
 
-    if (currentData.confirmed && MiniOperation.equal({ salary: currentData.salary, actual: currentData.actual ?? null, note: currentData.note || "" }, { salary, actual, note: String(noteInput?.value || "").trim().slice(0, 60) })) return showToast("内容没有变化");
+    if ((currentData.confirmed || planOnly) && MiniOperation.equal({ salary: currentData.salary, actual: currentData.actual ?? null, note: currentData.note || "" }, { salary, actual, note: String(noteInput?.value || "").trim().slice(0, 60) })) return showToast("内容没有变化");
     const previousSavings = structuredClone(state.savings);
     const delta = MiniProgramData.savingsActualDelta(previousActual, actual);
     const wasConfirmed = Boolean(currentData.confirmed);
@@ -3245,8 +3310,8 @@ function bindSavingsEvents() {
       salary,
       actual,
       note: String(noteInput?.value || "").trim().slice(0, 60),
-      confirmed: true,
-      confirmedAt: createdAt,
+      confirmed: !planOnly,
+      confirmedAt: planOnly ? "" : createdAt,
     };
     if (delta !== 0) {
       const id = `transaction-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -3267,7 +3332,7 @@ function bindSavingsEvents() {
       id: `savings-${Date.now()}-${Math.random().toString(16).slice(2)}`,
       type: wasConfirmed ? "edit" : "month",
       month: state.savingsMonth,
-      title: wasConfirmed ? `${savingsShortMonth()}记录已修改` : `${savingsShortMonth()}记录已确认`,
+      title: planOnly ? `${savingsShortMonth()}储蓄计划已保存` : wasConfirmed ? `${savingsShortMonth()}记录已修改` : `${savingsShortMonth()}记录已确认`,
       estimated: salary - savingsExpenseTotal(),
       actual,
       balance: state.savings.currentBalance,
@@ -3276,14 +3341,14 @@ function bindSavingsEvents() {
       note: nextData.note,
       createdAt,
     });
-    if (!await saveSavingsData(wasConfirmed ? "修改月度储蓄记录" : "确认月度储蓄记录")) {
+    if (!await saveSavingsData(planOnly ? "保存储蓄计划" : wasConfirmed ? "修改月度储蓄记录" : "确认月度储蓄记录")) {
       state.savings = previousSavings;
       return;
     }
     savingsDrafts.delete(displayed.month);
     persistSavingsDrafts();
     state.savingsEditing = false;
-    showToast(wasConfirmed ? "修改已保存并记录日志" : "本月记录已确认并锁定");
+    showToast(planOnly ? "储蓄计划已保存" : wasConfirmed ? "修改已保存并记录日志" : "本月记录已确认并锁定");
     render();
   });
 

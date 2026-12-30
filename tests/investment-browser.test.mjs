@@ -5070,6 +5070,8 @@ test("a future expense remains selectable after switching the life ledger to ano
 test("saving the displayed cents-only balance leaves the savings ledger unchanged", async t => {
   const page = await pageFor(t, null, 390, false);
   await openSection(page, "savings");
+  // Post in the previous and current month. Future months now hold plans only.
+  await page.locator("#savingsPrevMonth").click();
   for (const amount of ["0.10", "0.20"]) {
     await page.locator("#savingsSalary").fill("100");
     await page.locator("#savingsActual").fill(amount);
@@ -5474,7 +5476,7 @@ test('backup merge preserves two similar expenses, newer savings, and intentiona
   const old = await downloadBackup(page);
   await page.clock.setFixedTime(new Date(`${baseDate}T04:00:02Z`));
   await tab('savings');
-  await page.locator('#savingsNextMonth').click();
+  await page.locator('#savingsPrevMonth').click();
   await confirmSavings('200');
   await tab('life');
   await page.getByRole('button', { name: '查看 同日早餐' }).first().click();

@@ -362,7 +362,8 @@
     const canRecordArrival = I.canCompleteArrival(record);
     const owner = buyerSale(record);
     const settlement = owner && MiniBuyerBackup.summary(owner);
-    const multiple = linkedBuyers(record).length > 1;
+    const linked = linkedBuyers(record);
+    const multiple = linked.length > 1;
     const saleLabel = record.status === "已卖出" ? "更正售出资料" : sale ? "管理待卖" : record.status === "预定中" ? "登记售出" : "加入闲鱼待卖";
     const actions = [
       currentStage === "payment" || I.isPreorder(record) && I.dueCents(record) > 0 ? action("payment", "登记补款") : "",
@@ -373,8 +374,8 @@
       canRecordArrival ? action("arrival", buyer || hasNewSale ? "确认商家到货" : "确认到货") : "",
       canPresell ? action("presell", "登记售出") : "",
       multiple ? '<button type="button" class="inv-primary-button" data-view-batch>查看关联订单</button>' : owner ? `<a class="inv-primary-button" href="${escapeHtml(buyerUrl("edit", owner.id))}">${settlement.posted ? "查看结算" : "查看买手订单"}</a>` : "",
-      !owner && canPresell && sale ? action("sale", "管理待卖") : "",
-      !owner && !canPresell && !buyer && !hasNewSale && !record.preorderCancellation && (!record.archived || record.status === "已卖出") ? action("sale", saleLabel) : "",
+      !linked.length && canPresell && sale ? action("sale", "管理待卖") : "",
+      !linked.length && !canPresell && !buyer && !hasNewSale && !record.preorderCancellation && (!record.archived || record.status === "已卖出") ? action("sale", saleLabel) : "",
       I.merchantDeliveryOpen(record) ? action("preorder-cancel", "取消预定") : "",
       I.canRecordPreorderRefund(record) ? action("refund", I.refundCents(record) > 0 ? "继续登记退款" : "登记退款") : "",
     ].join("");

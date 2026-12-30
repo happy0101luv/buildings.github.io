@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.9';
-import * as legacyRecords from './records.js?v=1.4.9';
+} from './records.js?v=1.4.10';
+import * as legacyRecords from './records.js?v=1.4.10';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.9') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.10') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -79,6 +79,8 @@ let postageFromShare = false;
 let activeStage = 'productSection';
 let dealAccessible = false;
 let photos = [];
+// Kept only in this editor and its draft. Saved photos belong to the saved order.
+let photoSources = [];
 let photoUrls = [];
 let thumbnailGeneration = 0;
 let receiptGeneration = 0;
@@ -261,7 +263,7 @@ function renderCard(record) {
     ${record.reviewReason ? `<p class="review-reason">${escapeHtml(record.reviewReason)}</p>` : ''}
     <div class="card-bottom"><dl class="card-money">
       <div><dt>购入</dt><dd>${formatMoney(record.cost)}</dd></div>
-      <div><dt>成交</dt><dd>${formatMoney(record.price)}</dd></div>
+      <div><dt>${record.receiptOnly ? '微信实收' : '成交'}</dt><dd>${formatMoney(record.price)}</dd></div>
       <div><dt>${profitLabel}</dt><dd class="${moneyClass(profit)}">${formatMoney(profit, true)}</dd></div>
     </dl><button type="button" class="button button-light card-action" data-record="${id}" data-section="${section}">${action}</button></div>
     <div class="card-finance">${breakdown ? `<dl class="card-money" aria-label="收益明细">${breakdown}</dl>` : ''}</div>
@@ -565,10 +567,74 @@ function showDraftLinks() {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'button button-light';
-    button.textContent = (draft.fields.name || '未命名商品') + ' · #' + (draft.fields.originItem || draft.id).slice(-6) + ' ›';
+    const line = document.createElement('div');
+    line.className = 'draft-entry';
+    const meta = document.createElement('small');
+    const stage = { productSection: '商品与购入', dealSection: '买家与成交', shippingSection: '发货', confirmationSection: '确认收货', settlementSection: '到账与结算' };
+    const when = draft.time ? new Date(draft.time).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false }) : '';
+    meta.textContent = [stage[draft.activeStage] || '编辑中', when].filter(Boolean).join(' · ');
+    button.textContent = (draft.fields.name || '未命名商品') + ' · #' + draft.id.slice(-6) + ' ›';
+    button.append(meta);
+    button.dataset.resumeDraft = draft.id;
     button.onclick = () => resumeOrderDraft(draft);
-    return button;
+    const manage = document.createElement('button');
+    manage.type = 'button';
+    manage.className = 'button button-light';
+    manage.textContent = '核对';
+    manage.onclick = async () => {
+      try { showDraftReview(draft, draft.isNew ? null : await getRecordDetail(draft.id)); }
+      catch (error) { notify(error.message); }
+    };
+    line.append(button, manage);
+    return line;
   }));
+}
+
+function showDraftReview(draft, current) {
+  const dialog = byId('draftReview');
+  if (editor.open || dialog.open) return;
+  const conflict = !draft.isNew && (!current || current.revision !== draft.revision);
+  byId('draftWarning').textContent = conflict
+    ? '原订单已变化，已保留草稿并暂停恢复。可复制备注后再核对原单。'
+    : '仅供对照。丢弃草稿不会删除正式订单。';
+  const content = byId('draftComparison');
+  content.replaceChildren();
+  const fields = { name:'商品', store:'店铺', purchaseDate:'购入日期', cost:'购入成本', originItem:'关联藏品', collectionUnits:'成交件数', returnedUnits:'收回件数', buyer:'买家', dealDate:'成交日期', price:'成交价', wechatAmount:'微信实收', verifiedPayout:'净到账', payoutDate:'到账日期', note:'备注' };
+  for (const [key, label] of Object.entries(fields)) {
+    const value = draft.fields[key] || '';
+    const source = current?.[({originItem:'collectionId', verifiedPayout:'payoutAmount'})[key] || key];
+    const original = source == null ? '' : moneyFields.includes(key) || key === 'verifiedPayout' ? (source / 100).toFixed(2) : String(source);
+    if (key !== 'name' && original === value) continue;
+    const row = document.createElement('section');
+    for (const text of [label, '草稿　' + (value || '未填'), current && '当前　' + (original || '未填')].filter(Boolean)) {
+      const el = document.createElement(row.childElementCount ? 'span' : 'strong');
+      el.textContent = text;
+      row.append(el);
+    }
+    content.append(row);
+  }
+  const note = byId('draftNote'), message = byId('draftMessage');
+  message.textContent = '';
+  note.value = draft.fields.note || '';
+  byId('copyDraft').disabled = !note.value;
+  byId('copyDraft').onclick = async () => {
+    try { await navigator.clipboard.writeText(note.value); message.textContent = '备注已复制'; }
+    catch { note.focus(); note.select(); message.textContent = '请手动复制选中的备注'; }
+  };
+  byId('discardDraft').onclick = async () => {
+    if (!await WorkspaceDialog.confirm({title:'丢弃这份草稿？', message:'未保存的修改与草稿小票将删除，正式订单不受影响。', confirmText:'丢弃草稿', cancelText:'保留', danger:true})) return;
+    try {
+      const stored = JSON.parse(sessionStorage.getItem(draft.key));
+      if (stored?.id !== draft.id || stored.time !== draft.time) throw Error('草稿已变化，请重新核对');
+      sessionStorage.removeItem(draft.key);
+      if (history.state?.buyerDraft === draft.id) history.replaceState({ ...history.state, buyerDraft:null }, '');
+      if (draft.photoKey) void draftWrite.then(() => records.saveDraftPhotos(draft.photoKey, null)).catch(() => {});
+      dialog.close();
+      showDraftLinks();
+      notify('已丢弃这份草稿');
+    } catch (error) { message.textContent = error.message; }
+  };
+  dialog.showModal();
 }
 
 function rememberOrderDraft() {
@@ -580,8 +646,8 @@ function rememberOrderDraft() {
     const key = orderDraftKey + ':' + editing.id;
     sessionStorage.setItem(key, JSON.stringify({ href: location.href, time: Date.now(), sourceStore: editor.dataset.sourceStore, id: editing.id, revision: editing.revision, isNew: editor.dataset.newOrder === 'true',
       activeStage, dealAccessible, recalculateLegacyPayout, recalculateLegacyFreight, postageFromShare, platformFeeInputMode,
-      fields, adjustments, scroll: byId('editorBody').scrollTop, photoKey: editor.dataset.photoDraftKey,
-      hasPhotoDraft: editor.dataset.photoDraft === 'true' }));
+      fields, adjustments, sourceEdits: [...sourceEdits], scroll: byId('editorBody').scrollTop, photoKey: editor.dataset.photoDraftKey,
+      photoSources, hasPhotoDraft: editor.dataset.photoDraft === 'true' }));
     if (editor.dataset.draftStorage === orderDraftKey) sessionStorage.removeItem(orderDraftKey);
     editor.dataset.draftStorage = key;
     if (history.state?.buyerDraft !== editing.id) history.replaceState({ ...history.state, buyerDraft: editing.id }, '');
@@ -608,7 +674,7 @@ async function resumeOrderDraft(draft) {
     if (!draft || !sharedBuyer || editor.open) return;
     const found = draft.isNew ? null : await getRecordDetail(draft.id);
     if (!draft.isNew && (!found || found.revision !== draft.revision)) {
-      notify('原订单已在其他页面修改，旧草稿已暂停恢复。');
+      showDraftReview(draft, found);
       return;
     }
     const storedPhotos = draft.hasPhotoDraft && draft.photoKey ? await records.readDraftPhotos(draft.photoKey).catch(() => null) : null;
@@ -636,13 +702,14 @@ async function resumeOrderDraft(draft) {
     }
     if (storedPhotos) {
       photos = storedPhotos;
+      photoSources = photos.map((_, i) => draft.photoSources?.[i] ?? draft.fields.originItem ?? '');
       editor.dataset.photoDraft = 'true';
       renderReceipts();
     }
     dirty = true;
     renderDraft();
     for (const input of byId('stockReturnDates').querySelectorAll('input')) {
-      if (draft.fields[input.name]) {
+      if (typeof draft.fields[input.name] === 'string') {
         input.value = draft.fields[input.name];
         input.dataset.edited = '1';
       }
@@ -650,7 +717,7 @@ async function resumeOrderDraft(draft) {
     renderDraft();
     byId('editorBody').scrollTop = draft.scroll;
     byId('editorMessage').textContent = draft.hasPhotoDraft && !storedPhotos ? '已恢复草稿，未保存的小票请重新添加。' : '已恢复未保存的草稿';
-  } catch {}
+  } catch { notify('草稿读取失败，请在未保存草稿中核对。'); }
 }
 
 function applyReturnDates(draft, validate) {
@@ -832,6 +899,12 @@ function validateShippingMethod(record) {
 function validateDraft(record) {
   if (!record.name) failField('name', '请填写商品名。');
   if (record.sold) validateDeal(record);
+  if (hasWechat(record.channel) && record.wechatState === 'received') {
+    if (record.wechatAmount == null) failField('wechatAmount', '请补充微信实收金额，未收款请改为未收钱。');
+    if (!record.wechatDate) failField('wechatDate', '请补充微信实际收款日期。');
+  }
+  const dateError = records.receiptDateError?.(record, localDate());
+  if (dateError) failField(...dateError);
   if (byId('shippingState').value === 'done') {
     validateShippingMethod(record);
     if (!record.shippedDate) failField('shippedDate', '请填写发货日期。');
@@ -989,7 +1062,7 @@ function renderStages(draft) {
   const payout = realPayout(draft);
   const summaries = {
     productSection: draft.name ? draft.cost == null ? '已填写商品' : `购入 ${formatMoney(draft.cost)}` : '待建档',
-    dealSection: hasDeal ? `已成交 · ${formatMoney(price)}` : '待登记成交',
+    dealSection: hasDeal ? `${draft.price == null ? '微信实收' : '已成交'} · ${formatMoney(price)}` : '待登记成交',
     shippingSection: draft.shippedDate ? `已发货 · ${draft.shippedDate}` : `${mailModes[draft.mailMode] || ''}${draft.mailMode ? ' · ' : ''}待发货`,
     confirmationSection: draft.confirmedDate ? `已确认 · ${draft.confirmedDate}` : '待买家确认',
     settlementSection: draft.afterSale ? '售后待处理' : statusOf(draft) === 'settled' ? `已结算 · ${formatMoney(records.accounting?.(draft)?.profit ?? actualProfit(draft), true)}`
@@ -1032,7 +1105,9 @@ function timelineMarkup(record) {
   const payout = realPayout(record);
   const timeline = [
     [record.purchaseDate, `购入 ${formatMoney(record.cost)}`],
-    [record.sold && record.dealDate, `成交 ${formatMoney(dealPrice(record))}`],
+    [record.sold && record.dealDate, record.price == null ? '已成交 · 商品价未单列' : `成交 ${formatMoney(record.price)}`],
+    ...(records.stockTimeline?.(record) || []).map(row => [row.date,
+      `实物收回 ${row.units} 件 · 恢复库存成本 ${formatMoney(row.cents)}` + (row.date !== row.postedDate ? ' · 核算日 ' + row.postedDate : '')]),
     [record.shippedDate, '已发货'],
     [record.confirmedDate, '买家已确认'],
     [record.channel === 'both' && record.wechatState === 'received' && record.wechatDate, `微信收款 ${formatMoney(record.wechatAmount)}`],
@@ -1176,6 +1251,41 @@ function openOrderDetail(record, section) {
 }
 
 let sourceChoices = [];
+let activeSource = '';
+let sourceEdits = new Map();
+const sourceFields = ['name', 'purchaseDate', 'cost', 'store', 'collectionUnits', 'returnedUnits'];
+function snapshotSource() {
+  return {
+    fields: Object.fromEntries(sourceFields.map(key => [key, field(key).value])),
+    dates: [...byId('stockReturnDates').querySelectorAll('input')].map(input => input.value),
+    sourceStore: editor.dataset.sourceStore,
+  };
+}
+
+function switchSource(id) {
+  if (id === activeSource) return;
+  sourceEdits.set(activeSource, snapshotSource());
+  activeSource = id;
+  const restored = sourceEdits.get(id);
+  dirty = true;
+  if (!restored) {
+    applySource(id);
+    renderDraft();
+    return;
+  }
+  byId('stockReturnDates').replaceChildren();
+  showSourceUnits(id, restored.fields);
+  for (const key of sourceFields) field(key).value = restored.fields[key];
+  editor.dataset.sourceStore = restored.sourceStore || '';
+  // Rebuild the individual return rows before restoring their custom dates.
+  draftRecord();
+  byId('stockReturnDates').querySelectorAll('input').forEach((input, i) => {
+    if (restored.dates[i] == null) return;
+    input.value = restored.dates[i];
+    input.dataset.edited = '1';
+  });
+  renderDraft();
+}
 function showSourceUnits(id, order = {}) {
   const item = sourceChoices.find(row => row.id === id);
   byId('collectionUnitsField').hidden = !(item?.quantity > 1);
@@ -1190,16 +1300,22 @@ function showSourceUnits(id, order = {}) {
 }
 function applySource(id) {
   byId('stockReturnDates').replaceChildren();
-  showSourceUnits(id);
+  const original = id && id === editing.collectionId;
+  showSourceUnits(id, original ? editing : {});
   const item = sourceChoices.find(row => row.id === id);
   if (!item) return;
+  if (original) {
+    field('name').value = editing.name;
+    field('store').value = editor.dataset.sourceStore = editing.store || '';
+    field('cost').value = editing.cost == null ? '' : (editing.cost / 100).toFixed(2);
+    field('purchaseDate').value = editing.purchaseDate || '';
+    return;
+  }
   for (const [key, value] of Object.entries({ name: item.name, purchaseDate: item.date, cost: (item.cost / 100).toFixed(2), store: item.store })) {
     if (key === 'store' && field(key).value && field(key).value !== editor.dataset.sourceStore) continue;
     if (key === 'store') editor.dataset.sourceStore = value || '';
     field(key).value = value || '';
   }
-  dirty = true;
-  renderDraft();
 }
 
 async function showSources(order, generation, requested = '') {
@@ -1207,6 +1323,8 @@ async function showSources(order, generation, requested = '') {
   const select = byId('originItem');
   sourceChoices = [];
   const chosen = requested || order.collectionId || '';
+  activeSource = chosen;
+  select.disabled = true;
   select.replaceChildren(new Option('独立购入', ''));
   if (chosen) select.add(new Option('正在核对原藏品…', chosen, true, true));
   byId('collectionChoice').hidden = !chosen;
@@ -1232,23 +1350,23 @@ async function showSources(order, generation, requested = '') {
     }
     select.value = chosen;
     byId('collectionChoice').hidden = !items.length && !chosen;
+    select.disabled = false;
     if (requested && !dirty) applySource(requested);
-    else if (editor.open) renderDraft();
+    if (editor.open) renderDraft();
   } catch {
     if (generation === editorGeneration && chosen) byId('editorMessage').textContent = '关联藏品暂时无法读取，请重新打开。';
   }
 }
 
 byId('originItem').addEventListener('change', event => {
-  applySource(event.target.value);
-  dirty = true;
-  renderDraft();
+  switchSource(event.target.value);
 });
 
 function openEditor(record, section, requested = "", draft = null) {
   if (legacyBuyer) return;
   detailGeneration += 1;
   editing = record ?? normalizeRecord({ id: crypto.randomUUID() });
+  sourceEdits = new Map(draft?.sourceEdits || []);
   editor.dataset.newOrder = String(!record);
   editor.dataset.photoDraftKey = `buyer-draft:${crypto.randomUUID()}`;
   delete editor.dataset.photoDraft;
@@ -1260,6 +1378,7 @@ function openEditor(record, section, requested = "", draft = null) {
   activeStage = section || (record ? actionLabels[statusOf(editing)]?.[1] : '') || 'productSection';
   editorGeneration += 1;
   photos = [...editing.photos];
+  photoSources = photos.map(() => editing.collectionId || '');
   dirty = false;
   addingPhotos = false;
   byId('saveRecord').disabled = false;
@@ -1360,7 +1479,15 @@ async function closeEditor() {
       if (!await confirmDiscardEdits(editor)) return;
     } finally { confirmingExit = false; }
   }
-  if (editor.open) editor.close();
+  if (editor.open) finishEditing();
+}
+
+// The native close event is queued. Refreshing immediately must not restore
+// a saved order or delete a different editor's receipt draft.
+function finishEditing() {
+  dirty = false;
+  forgetOrderDraft(editor.dataset.photoDraftKey);
+  editor.close();
 }
 
 async function persistDraft(record, message) {
@@ -1369,8 +1496,7 @@ async function persistDraft(record, message) {
   const slow = setTimeout(() => { byId('editorMessage').textContent = '正在等待本机存储，表单资料已保留。'; }, 550);
   try {
     const saved = await records.saveRecord(record);
-    dirty = false;
-    editor.close();
+    finishEditing();
     if (orderDetail.open && openedDetail?.record.id === saved.id) {
       const scroll = orderDetailBody.scrollTop;
       renderOrderDetail(saved, openedDetail.section);
@@ -1390,6 +1516,7 @@ async function persistDraft(record, message) {
 
 async function addReceipts(fileList) {
   const generation = editorGeneration;
+  const receiptSource = activeSource;
   addingPhotos = true;
   byId('saveRecord').disabled = true;
   byId('receipts').disabled = true;
@@ -1430,7 +1557,9 @@ async function addReceipts(fileList) {
   addingPhotos = false;
   byId('saveRecord').disabled = false;
   byId('receipts').disabled = false;
-  photos.push(...added.slice(0, imageLimit - photos.length));
+  const accepted = added.slice(0, imageLimit - photos.length);
+  photos.push(...accepted);
+  photoSources.push(...accepted.map(() => receiptSource));
   if (added.length) dirty = true;
   byId('receiptMessage').textContent = [...new Set(issues)].join(' ');
   renderReceipts();
@@ -1596,7 +1725,7 @@ list.addEventListener('click', async (event) => {
 });
 
 editorForm.addEventListener('input', (event) => {
-  if (event.target.closest('.buyer-control')) return;
+  if (event.target.closest('.buyer-control') || event.target.id === 'originItem') return;
   if (event.target.closest('#stockReturnDates')) event.target.dataset.edited = '1';
   if (event.target.id === 'shippingPaste') {
     byId('shippingParseMessage').textContent = '';
@@ -1615,7 +1744,10 @@ editorForm.addEventListener('input', (event) => {
 });
 
 byId('editRecord').addEventListener('click', () => {
-  if (openedDetail && orderDetail.open && !editor.open) openEditor(openedDetail.record, openedDetail.section);
+  if (!openedDetail || !orderDetail.open || editor.open) return;
+  const draft = sharedBuyer && listOrderDrafts().find(d => !d.isNew && d.id === openedDetail.record.id);
+  if (draft) void resumeOrderDraft(draft);
+  else openEditor(openedDetail.record, openedDetail.section);
 });
 
 byId('addAfterSaleEntry').addEventListener('click', () => {
@@ -1687,12 +1819,44 @@ byId('usePlatformFeeEstimate').addEventListener('click', () => {
   renderDraft();
 });
 
-editorForm.addEventListener('submit', (event) => {
+let confirmingSource = false;
+async function confirmSourceChange(record, changedSale, moved) {
+  const warning = moved.length ? '小票 ' + moved.join('、') + ' 在其他购入来源下添加，保存后会归入当前商品。' : '';
+  if (!changedSale) return WorkspaceDialog.confirm({
+    title: '把小票带到当前商品？', message: warning, detail: '如需替换，请返回核对并移除原小票。',
+    confirmText: '保留小票并保存', cancelText: '返回核对', danger: true,
+  });
+  const describe = order => {
+    const linked = sourceChoices.find(item => item.id === order.collectionId);
+    const source = order.collectionId ? (linked?.name || order.name) + ' #' + order.collectionId.slice(-6) : '独立购入';
+    const units = order.collectionId ? ' · 售出 ' + (order.collectionUnits ?? linked?.totalUnits ?? 1)
+      + ' 件 · 收回 ' + (order.returnedUnits || 0) + ' 件' : '';
+    const profit = records.accounting(order).profit;
+    return source + units + ' · 成本 ' + formatMoney(order.cost) + ' · 收益 ' + (profit == null ? '待结算' : formatMoney(profit, true));
+  };
+  return WorkspaceDialog.confirm({
+    title: '更换已成交订单的关联藏品？',
+    message: '原单 ' + describe(editing) + '。修改后 ' + describe(record) + '。',
+    detail: '保存后将重新分配库存。请核对收回记录和退款。' + warning,
+    confirmText: '确认更换并保存', cancelText: '返回核对', danger: true,
+  });
+}
+
+editorForm.addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (saving || addingPhotos) return;
+  if (saving || addingPhotos || confirmingSource) return;
   try {
     const record = draftRecord(true);
     validateDraft(record);
+    const changedSale = editing.sold && (editing.collectionId || '') !== (record.collectionId || '');
+    const moved = photoSources.flatMap((id, i) => id === (record.collectionId || '') ? [] : [i + 1]);
+    if (sharedBuyer && (changedSale || moved.length)) {
+      const generation = editorGeneration;
+      confirmingSource = true;
+      try {
+        if (!await confirmSourceChange(record, changedSale, moved) || !editor.open || generation !== editorGeneration) return;
+      } finally { confirmingSource = false; }
+    }
     void persistDraft(record, '商品已保存');
   } catch (error) {
     byId('editorMessage').textContent = error.message;
@@ -1810,6 +1974,7 @@ byId('receiptList').addEventListener('click', (event) => {
     void previewReceipt(photo, target, byId('receiptMessage'), () => editor.open && photos[index] === photo);
   } else if (target.dataset.removePhoto != null) {
     photos.splice(Number(target.dataset.removePhoto), 1);
+    photoSources.splice(Number(target.dataset.removePhoto), 1);
     dirty = true;
     renderReceipts();
   }
@@ -1836,7 +2001,7 @@ document.querySelectorAll('[data-close]').forEach((button) => button.addEventLis
 }));
 editor.addEventListener('cancel', (event) => { event.preventDefault(); void closeEditor(); });
 editor.addEventListener('close', () => {
-  if (!editor.open) forgetOrderDraft(editor.dataset.photoDraftKey);
+  if (editor.open) return;
   photoUrls.forEach((url) => URL.revokeObjectURL(url));
   photoUrls = [];
   photos = [];
@@ -2514,7 +2679,7 @@ if (sharedBuyer) {
     const url = new URL(location.href);
     for (const key of ['item', 'edit', 'new']) url.searchParams.delete(key);
     history.replaceState(history.state, '', url);
-    await resumeOrderDraft(draft);
+    if (draft) return resumeOrderDraft(draft);
     if (editor.open) return;
     if (edit) {
       const order = await getRecordDetail(edit);

@@ -233,3 +233,23 @@ test("later refunds do not redate returns, including earlier backups and split c
     assert.throws(() => B.liveOrder({ ...extra, stockReturns: [{ date: "2026-04-02", units: 3 }] }, [], extra, state), /件数/);
   }
 });
+
+test("actual receipts reject future dates and premature platform payouts, but allow WeChat prepayments", () => {
+  assert.equal(B.receiptDateError(sale, sale.payoutDate), null);
+  assert.equal(B.receiptDateError(sale, sale.confirmedDate)[0], "payoutDate");
+  assert.throws(() => create(snapshot(), { ...sale, payoutDate: "2099-01-01" }), /晚于今天/);
+  assert.throws(() => create(snapshot(), { ...sale, payoutDate: "2026-02-28" }), /早于成交/);
+  const prepaid = { channel: "wechat", wechatDate: "2026-02-22", wechatState: "received", dealDate: sale.dealDate };
+  assert.equal(B.receiptDateError(prepaid, sale.dealDate), null);
+  assert.equal(B.receiptDateError(prepaid, "2026-02-21")[0], "wechatDate");
+});
+
+test("buyer receivables subtract prepayments and fees, distinguish missing prices and ignore settled orders", () => {
+  const pending = { ...sale, id: "x", payoutDate: "", payoutAmount: null, expectedFee: 500, postageQuote: 1000 };
+  assert.equal(B.pendingReceipt(sale), null);
+  assert.equal(B.pendingReceipt(pending).remaining, 42500);
+  assert.equal(B.pendingReceipt({ ...pending, price:null }).remaining, null);
+  assert.equal(B.pendingReceipt({ ...pending, channel: "both", wechatAmount: 12500, wechatDate: sale.dealDate }).remaining, 30000);
+  assert.equal(B.pendingReceipt({ ...pending, archived: true }), null);
+  assert.equal(B.pendingReceipt({ ...pending, confirmedDate: "" }), null);
+});

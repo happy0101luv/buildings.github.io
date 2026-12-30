@@ -496,13 +496,14 @@ function projectCard(raw, accounting) {
   const record = normalizeRecord(raw);
   const { id, name, buyer, store, channel, mailMode, wechatState, cost, updatedAt } = record;
   const price = dealPrice(record);
+  const receiptOnly = record.price == null && isWechatPaid(record);
   const stage = accounting?.stage ?? statusOf(record);
   const status = record.archived ? 'archived' : stage;
   const actual = accounting ? accounting.posted : statusOf({ ...record, afterSale: false }) === 'settled';
   const searchable = [name, buyer, store, record.tracking, ...record.history.map((entry) => entry.buyer)].join(' ').toLocaleLowerCase();
   const profit = !record.sold ? null : accounting ? (actual ? accounting.profit : accounting.estimatedProfit)
     : actual ? actualProfit(record) : estimatedProfit(record);
-  return { id, name, buyer, store, channel, mailMode, wechatState, units: record.collectionUnits ?? 1, afterSale: record.afterSale, cost, price, status, stage, actual, profit, searchable,
+  return { id, name, buyer, store, channel, mailMode, wechatState, units: record.collectionUnits ?? 1, afterSale: record.afterSale, cost, price, receiptOnly, status, stage, actual, profit, searchable,
     reviewReason: [accounting?.needsOverlap && '疑似重复收付', accounting?.needsReceipt && '实收待核对',
       record.cost > 0 && !record.purchaseDate && !record.collectionId && '购入日期待补'].filter(Boolean).join(' · '),
     breakdown: profitBreakdown(record, actual), financeVersion: cardFinanceVersion, rank: statusOrder.indexOf(status), sortTime: -updatedAt };

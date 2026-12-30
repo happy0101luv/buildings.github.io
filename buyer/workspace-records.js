@@ -2,9 +2,9 @@ import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
 import '../mini%20program/data-utils.js?v=1.4.4';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.9';
+import '../mini%20program/buyer-backup.js?v=1.4.10';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.9';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.10';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -46,6 +46,12 @@ async function readCurrent() {
 }
 
 export const planReturns = (order, before) => data.planReturns(order, before);
+export const receiptDateError = data.receiptDateError;
+export function stockTimeline(order) {
+  const costs = data.summary(order).restorations;
+  return data.returnHistory(order).slice().sort((a, b) => a.date.localeCompare(b.date))
+    .map((row, i) => ({ ...row, cents: costs[i].cents, postedDate: costs[i].date }));
+}
 
 export async function collectionSources(orderId) {
   const { snapshot } = await readCurrent();

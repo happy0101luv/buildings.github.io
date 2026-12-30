@@ -422,6 +422,17 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 #orderDrafts summary { padding: 10px 0; cursor: pointer; }
 #orderDrafts > div { display: grid; gap: 6px; }
 #orderDrafts button { white-space: normal; overflow-wrap: anywhere; }
+.draft-entry, .draft-actions { display:flex; align-items:stretch; gap:8px; }
+.draft-entry button:first-child { display:grid; flex:1; min-width:0; text-align:left; justify-content:start; gap:4px; }
+.draft-entry small { font-size:12px; color:var(--muted); font-weight:400; }
+#draftReview { padding:16px; max-height:85dvh; overflow:auto; }
+#draftReview .dialog-header { padding:0 0 12px; }
+#draftReview p { margin:12px 0; font-size:14px; }
+#draftComparison { display:grid; gap:8px; margin:14px 0; overflow-wrap:anywhere; }
+#draftComparison section { border-top:1px solid var(--line); padding:8px 0; }
+#draftComparison span { display:block; white-space:pre-wrap; font-size:14px; }
+.draft-actions { flex-wrap:wrap; justify-content:space-between; }
+#discardDraft { color:var(--red); }
 .detail-source { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:12px 0 0; margin-top:10px; border-top:1px solid #e9e5df; color:var(--muted); text-decoration:none; font-size:13px; }
 .detail-source b { flex:none; color:var(--red-dark); }
 .profit-order-name .profit-order-meta { color: #514b43; font-weight: 600; }

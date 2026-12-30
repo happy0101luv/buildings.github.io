@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.4.9">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.9">
-  <link rel="modulepreload" href="./records.js?v=1.4.9">
-  <link rel="modulepreload" href="./app.js?v=1.4.9">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.9"></script>
-  <script defer src="./start.js?v=1.4.9"></script>
+  <link rel="stylesheet" href="./styles.css?v=1.4.10">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.10">
+  <link rel="modulepreload" href="./records.js?v=1.4.10">
+  <link rel="modulepreload" href="./app.js?v=1.4.10">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.10"></script>
+  <script defer src="./start.js?v=1.4.10"></script>
 </head>
 <body>
   <header class="site-header">
@@ -112,6 +112,14 @@
       <div class="detail-actions"><button class="button button-primary" id="editRecord" type="button">编辑</button><button class="icon-button" type="button" data-close="orderDetail" aria-label="关闭商品详情">×</button></div>
     </div>
     <div class="editor-body detail-body" id="orderDetailBody"></div>
+  </dialog>
+
+  <dialog class="backup-dialog draft-review" id="draftReview" aria-labelledby="draftReviewTitle">
+    <div class="dialog-header"><h2 id="draftReviewTitle" tabindex="-1" autofocus>核对草稿</h2><button class="icon-button" type="button" data-close="draftReview" aria-label="关闭草稿对照">×</button></div>
+    <p id="draftWarning"></p><div id="draftComparison"></div>
+    <label class="field">草稿备注<textarea id="draftNote" readonly rows="3"></textarea></label>
+    <p role="status" id="draftMessage"></p>
+    <div class="draft-actions"><button class="button button-light" id="copyDraft" type="button">复制备注</button><button class="button button-light" id="discardDraft" type="button">丢弃这份草稿</button></div>
   </dialog>
 
   <dialog class="editor-dialog" id="editor" aria-labelledby="editorTitle">
