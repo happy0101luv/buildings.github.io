@@ -1103,6 +1103,12 @@ function filterBuyerOrders(orders, search, journal) {
   });
 }
 
+function emptyActivityResults(message, canClear) {
+  if (!canClear) return `<div class="empty-state"><p>${message}</p></div>`;
+  return `<div class="empty-state life-empty"><div><p>${message}</p>
+    <button type="button" data-clear-activity-search>清除搜索</button></div></div>`;
+}
+
 function buyerOrdersView(journal) {
   const orders = state.buyerOrders ?? [];
   const search = history.state?.activitySearch || "";
@@ -1112,7 +1118,7 @@ function buyerOrdersView(journal) {
     <label class="search-box"><i data-lucide="search"></i><input id="activitySearch" type="search" aria-label="搜索全部买手订单" value="${escapeHtml(search)}" placeholder="搜商品、买家、单号或状态"></label>
     <div id="activityResults"><p class="activity-summary" role="status">全部账期 · ${search.trim() ? "匹配" : "共"} ${matched.length} 单</p>
       ${matched.length ? `<div class="expense-list">${matched.slice(0, limit).map(order => buyerOrderCard(order)).join("")}</div>${moreRows("activity", matched.length, limit)}`
-        : `<div class="empty-state"><p>${search.trim() ? "没有匹配的买手订单" : "暂无买手订单"}</p></div>`}
+        : emptyActivityResults(search.trim() ? "没有匹配的买手订单" : "暂无买手订单", search.trim())}
     </div></section>`;
 }
 
@@ -1170,7 +1176,7 @@ function activityView(month, journal) {
       priced.length && "成交价合计 " + ledgerMoney(priced.reduce((n, row) => n + row.price, 0)),
       received.length && "微信实收 " + ledgerMoney(received.reduce((n, row) => n + row.wechatAmount, 0)) + "（" + received.length + " 单未拆价）",
       unknown && unknown + " 单未填价",
-    ].filter(Boolean).join(" · ") || "暂无成交";
+    ].filter(Boolean).join(" · ") || (needle ? "" : "暂无成交");
   }
   return `<section class="page month-activity" data-month="${month}"><div class="archive-intro">
     <h2>${month.replace("-", " 年 ")} 月${title} <small>${count} ${unit}</small></h2>
@@ -1179,9 +1185,9 @@ function activityView(month, journal) {
     <button type="button" class="finance-link" data-go="${state.route}">${more}<span>›</span></button>
     <label class="search-box"><i data-lucide="search"></i><input id="activitySearch" type="search" aria-label="搜索本月动态" value="${escapeHtml(search)}" placeholder="${placeholder}"></label>
     <div id="activityResults">
-      <p class="activity-summary" role="status">${needle ? "匹配" : "共"} ${matches} ${unit} · ${subtotal}</p>
+      <p class="activity-summary" role="status">${needle ? "匹配" : "共"} ${matches} ${unit}${subtotal ? " · " + subtotal : ""}</p>
       ${filtered.length ? `<div class="${collection ? "record-list" : "expense-list"}">${filtered.slice(0, limit).map(card).join("")}</div>${moreRows("activity", filtered.length, limit)}`
-        : `<div class="empty-state"><p>${needle ? "本月没有匹配的记录" : "这个月暂无记录"}</p></div>`}
+        : emptyActivityResults(needle ? "该月没有匹配的记录" : "这个月暂无记录", needle)}
     </div>
   </section>`;
 }
@@ -2082,13 +2088,16 @@ function dashboardView() {
   const reportTitle = state.dashboardPeriod === "month"
     ? `${monthYear} 年 ${String(currentMonth).padStart(2, "0")} 月收藏净投入`
     : state.selectedYear === "all" ? "全部年份收藏净投入" : `${state.selectedYear} 年收藏净投入`;
-  const countLabel = state.dashboardPeriod === "month" ? "本月新增" : state.selectedYear === "all" ? "全部新增" : "本年新增";
+  const otherYear = monthYear !== currentYear;
+  const monthLabel = otherYear ? currentMonth + " 月" : "本月";
+  const countLabel = state.dashboardPeriod === "month" ? monthLabel + "新增"
+    : state.selectedYear === "all" ? "全部新增" : otherYear ? monthYear + " 年新增" : "本年新增";
   return `<section class="page">
     ${brandRow(ledger)}
     <div class="annual-card${recentImage ? " has-thumb" : ""}">
       <div class="money-card-heading">
         <p class="eyebrow">ANNUAL ACQUISITION REPORT</p>
-        <div class="annual-toggle"><button data-dashboard-period="year" aria-pressed="${state.dashboardPeriod === "year"}" class="${state.dashboardPeriod === "year" ? "active" : ""}" type="button">全年</button><button data-dashboard-period="month" aria-pressed="${state.dashboardPeriod === "month"}" class="${state.dashboardPeriod === "month" ? "active" : ""}" type="button">本月</button></div>
+        <div class="annual-toggle"><button data-dashboard-period="year" aria-pressed="${state.dashboardPeriod === "year"}" class="${state.dashboardPeriod === "year" ? "active" : ""}" type="button">全年</button><button data-dashboard-period="month" aria-pressed="${state.dashboardPeriod === "month"}" class="${state.dashboardPeriod === "month" ? "active" : ""}" type="button">${monthLabel}</button></div>
       </div>
       <div class="annual-report-title">
         <h3>${reportTitle}</h3>
@@ -3460,6 +3469,12 @@ function bindRecordCards(root = content) {
 }
 
 function bindActivityRows(root) {
+  root.querySelector("[data-clear-activity-search]")?.addEventListener("click", event => {
+    const input = content.querySelector("#activitySearch");
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    if (!event.detail) input.focus({ preventScroll: true });
+  });
   root.querySelector("[data-load-rows=activity]")?.addEventListener("click", event => {
     const limit = history.state?.activityLimit || 40;
     history.replaceState({ ...history.state, activityLimit: limit + 40 }, "", location.href);

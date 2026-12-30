@@ -508,6 +508,8 @@ test("monthly life, collection and dashboard totals show the actual year selecte
   await expect(investment).toHaveText("60");
   await dashboardYear.selectOption("2025");
   await expect(investment).toHaveText("40");
+  await expect(page.locator("[data-dashboard-period=month]")).not.toHaveText("本月");
+  await expect(page.locator(".stat-card").first()).not.toContainText("本月新增");
 });
 
 test("the investment calendar shows provisional legacy amounts and moves them to the verified month", async t => {

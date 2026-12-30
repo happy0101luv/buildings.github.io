@@ -323,8 +323,8 @@ test("Buyer can filter while controls load and keeps the active input through en
   await page.locator("#search").blur();
   await expect(page.locator(".search-field .buyer-control input").first()).toHaveValue("模型123");
   await expect(page.locator(".channel-field .ant-select")).toContainText("闲鱼");
-  // WebKit can round the computed height by a fraction of a layout pixel.
-  assert.ok(Math.abs(await filterTop() - top) < 0.5, "enhancement must not move the filters");
+  // The native and enhanced toolbars must occupy the same grid row.
+  assert.equal(await filterTop(), top, "enhancement must not move the filters");
 });
 
 test("Buyer keeps native editing and discard protection when enhanced styles fail", async t => {
@@ -902,6 +902,27 @@ test("ledger holds filters still and reviews only visible checks when a search n
   await batch.click();
   await expect(page.locator(".ledger-review-fields")).toHaveCount(1);
   await expect(page.locator(".ledger-review-fields")).toContainText("历史藏品3");
+});
+
+test("activity clears empty searches in place and distinguishes no matches from no sales", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block", hasTouch: true }), "wanwu");
+  for (const route of ["life", "collection", "buyer-orders"]) {
+    await page.evaluate(route => { location.hash = "#/" + route + "?activity=2026-12"; }, route);
+    const search = page.locator("#activitySearch");
+    await expect(page.locator(".month-activity [data-go=" + route + "]")).toBeVisible();
+    await search.fill("查不到");
+    await expect(page.locator("#activityResults")).not.toContainText("暂无成交");
+    await page.locator("[data-clear-activity-search]").press("Enter");
+    await expect(search).toBeFocused();
+    await expect(search).toHaveValue("");
+    await expect(page.locator(".month-activity")).toHaveAttribute("data-month", "2026-12");
+    await expect(page.locator("[data-clear-activity-search]")).toHaveCount(0);
+  }
+  await page.locator("#activitySearch").fill("不存在");
+  await page.locator("[data-go=buyer-orders]").tap();
+  await page.locator(".buyer-orders-page [data-clear-activity-search]").tap();
+  await expect(page.locator("#activitySearch")).toHaveValue("");
+  await expect(page.locator("#activitySearch")).not.toBeFocused();
 });
 
 test("dashboard retains the report period on reload and the active tab holds its position", async t => {
