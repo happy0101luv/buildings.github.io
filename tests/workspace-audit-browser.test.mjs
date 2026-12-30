@@ -1197,6 +1197,95 @@ test("monthly sales distinguish WeChat receipts and collection receivables inclu
   await expect(page.locator("#pageContent")).toContainText("待到账");
 });
 
+test("buyer cash is searchable only in its own period and a prepayment links to the posted profit month", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:720} });
+  const buyer = await open(context, "buyer");
+  const id = await buyer.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const id = crypto.randomUUID();
+    await saveRecord(normalizeRecord({ id, name:"跨年核对", buyer:"春天买家", purchaseDate:"2025-11-03", cost:32000,
+      sold:true, channel:"both", dealDate:"2025-12-20", wechatDate:"2025-12-23", wechatAmount:10000, wechatState:"received",
+      shippedDate:"2026-01-01", confirmedDate:"2026-01-03", payoutDate:"2026-01-04", price:42000, payoutAmount:41500,
+      sellerPostage:0, mailMode:"collect", shippingBasis:"by-method",
+      adjustments:[{id:crypto.randomUUID(), cents:-2500, date:"2026-02-01"}] }));
+    return id;
+  });
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => { Object.assign(state, { lifeYear:2025, lifePeriod:"month", lifeMonth:12 }); navigate("life"); });
+  const jump = page.locator("[data-profit-month]");
+  await page.locator("#lifeSearch").fill("春天买家");
+  await expect(page.locator("#lifeExpenseResults")).toContainText("匹配 1 笔");
+  await expect(jump).toHaveAttribute("data-profit-month", "2026-01");
+  await expect(page.locator(".buyer-ledger-card")).not.toContainText("待核对");
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  await jump.click();
+  await expect(page.locator("#ledgerMonthSelect")).toHaveValue("1");
+  await expect(page.locator("#ledgerYearSelect")).toHaveValue("2026");
+  await expect(page.locator("#ledgerRows .ledger-focused")).toHaveAttribute("data-source-id", id);
+  await expect(page.locator("#ledgerRows")).toContainText("+¥95");
+  await page.reload();
+  await expect(page.locator("#ledgerRows .ledger-focused")).toHaveAttribute("data-source-id", id);
+  await page.goBack();
+  await expect(page.locator("#lifeSearch")).toHaveValue("春天买家");
+  await expect(page.locator("#lifeMonthSelect")).toHaveValue("12");
+  await page.locator(".finance-link[data-statement=all]").click();
+  await page.locator("#ledgerSource").selectOption("buyer");
+  await page.locator("#ledgerSearch").fill("微信收款");
+  await expect(page.locator("#ledgerRows")).toContainText("¥100");
+  await jump.click();
+  await page.goBack();
+  await expect(page.locator("#ledgerSource")).toHaveValue("buyer");
+  await expect(page.locator("#ledgerSearch")).toHaveValue("微信收款");
+  await page.locator("#ledgerYearSelect").selectOption("2026");
+  await page.locator("#ledgerMonthSelect").selectOption("1");
+  await expect(page.locator("#ledgerRows .buyer-ledger-card")).toHaveCount(0);
+  await page.locator("#ledgerMonthSelect").selectOption("2");
+  await page.locator("#ledgerSearch").fill("售后退款");
+  await expect(page.locator("#ledgerRows .buyer-ledger-card")).toHaveCount(1);
+  await expect(jump).toHaveCount(0);
+  await page.locator("[data-ledger-period=year]").click();
+  const breakdown = page.locator("#ledgerRows .buyer-cash-parts");
+  await expect(breakdown).toContainText("2026.01.04 · 到账");
+  await expect(breakdown).toContainText("+¥315");
+  await expect(breakdown).toContainText("2026.02.01 · 售后退款");
+  await expect(breakdown).toContainText("-¥25");
+  await expect(breakdown).not.toContainText("微信收款");
+  assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+  assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).profit), 7000);
+});
+
+test("identical same-day payments remain distinct in both journals and open the matching buyer order", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const buyer = await open(context, "buyer");
+  const ids = await buyer.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const ids = [crypto.randomUUID(), crypto.randomUUID()];
+    for (const [index,id] of ids.entries()) {
+      await saveRecord(normalizeRecord({ id, name:"同款", buyer:["小陈","小林"][index], purchaseDate:"2026-01-03",
+        cost:20000, sold:true, channel:"xianyu", dealDate:"2026-02-01", shippedDate:"2026-02-02", confirmedDate:"2026-02-03",
+        payoutDate:"2026-02-04", price:32000, payoutAmount:31500, sellerPostage:0, mailMode:"collect", shippingBasis:"by-method" }));
+    }
+    return ids;
+  });
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => { state.lifeYear = 2026; navigate("life"); });
+  const cards = page.locator(".buyer-ledger-card");
+  await expect(cards).toHaveCount(2);
+  await expect(cards.filter({hasText:"小陈"})).toContainText("#" + ids[0].slice(-6));
+  await page.locator("#lifeSearch").fill(ids[1].slice(-6).toUpperCase());
+  await expect(cards).toHaveCount(1);
+  await expect(cards).toContainText("小林");
+  await page.locator(".finance-link[data-statement=all]").click();
+  await expect(cards).toHaveCount(2);
+  await page.locator("#ledgerSearch").fill("＃" + ids[0].slice(-6));
+  await expect(cards).toHaveCount(1);
+  await cards.click();
+  await expect(page.locator("[data-buyer-detail]")).toHaveAttribute("data-buyer-detail", ids[0]);
+  assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 63000);
+});
+
 test("pending view excludes settled siblings and nets early WeChat receipts without mutating the ledger", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:660} });
   const page = await open(context, "wanwu");

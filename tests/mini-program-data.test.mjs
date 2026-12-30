@@ -36,6 +36,26 @@ test("receipt months use deal dates, keep undated rows apart and intersect buyer
   assert.equal(receiptQueryMonth("#2026-03"), "");
 });
 
+test("journal search recognizes the buyer, channel cash and real order suffix without indexing private shipping fields", () => {
+  const { matchesLedgerRow } = globalThis.MiniProgramData;
+  const row = { name:"同款", sourceType:"buyer", sourceId:"ord-A91BC2", buyer:"阿 Ｑ", channel:"both",
+    address:"测试地址", parts:[{ kind:"微信收款", revenue:10000 }] };
+  const find = q => matchesLedgerRow(row, q);
+  assert.ok(find("阿 q"));
+  assert.ok(find("同款 ＃A91bc2"));
+  assert.ok(find("阿 91bc2"));
+  assert.ok(find("微信收款"));
+  assert.ok(!find("#"));
+  assert.ok(!find("91bc"));
+  assert.ok(!find("测试地址"));
+  const refund = { ...row, parts:[{ buyerRefund:2500, revenue:0 }] };
+  assert.ok(matchesLedgerRow(refund, "售后退款"));
+  assert.ok(!matchesLedgerRow(refund, "微信收款"));
+  assert.ok(!matchesLedgerRow(refund, "补收"));
+  assert.ok(matchesLedgerRow({ ...row, channel:"wechat", parts:[{kind:"到账",revenue:10}] }, "微信收款"));
+  assert.ok(matchesLedgerRow({ name:"午餐", note:"工作日", category:"食" }, "午餐 食"));
+});
+
 function collection(overrides = {}) {
   return {
     id: "same-id",

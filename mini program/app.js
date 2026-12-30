@@ -726,6 +726,7 @@ function navigate(route, options = {}) {
   rememberRouteState();
   MiniInvestmentUI.closeDialog();
   if (options.investmentContext) Object.assign(state.investment, options.investmentContext);
+  if (options.ledger) state.ledger = options.ledger;
   if (route !== "savings") state.savingsEditing = false;
   if (route === "collection-wall") {
     state.addReturnRoute = "profile";
@@ -747,7 +748,7 @@ function navigate(route, options = {}) {
   for (const key of ["view", "scope", "date", "range", "type", "search", "category", "review"]) if (options[key]) params.set(key, options[key]);
   if (["add", "life-add"].includes(route) && options.editingId) params.set("edit", options.editingId);
   const nextHash = `#/${route}${params.size ? `?${params}` : ""}`;
-  if (location.hash === nextHash) render();
+  if (location.hash === nextHash && !options.ledger) render();
   else {
     const buyerFromMy = buyerDetailRoutes.has(route) && (state.route === "profile" || buyerDetailRoutes.has(state.route) && history.state?.buyerFromMy);
     history.pushState({ wanwuParent: location.hash, buyerFromMy, receiptTarget: options.receiptTarget, activeTab: history.state?.activeTab, editingId: state.editingId, editingExpenseId: state.editingExpenseId, addReturnRoute: state.addReturnRoute, investment: structuredClone(state.investment), dashboard: dashboardRouteState() }, "", nextHash);
@@ -974,11 +975,44 @@ function expenseCard(expense) {
   </article>`;
 }
 
-function buyerLedgerCard(row) {
+function buyerTimeline(parts) {
+  return [...parts].sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999")).map(part => [
+    ledgerDate(part.date) + " · " + (part.kind || (part.profit != null ? "盈亏调整" : part.buyerRefund ? "售后退款" : "售后补收")),
+    signedMoney((part.profit ?? ((part.revenue || 0) - (part.payment || 0) - (part.buyerRefund || 0))) / 100)
+  ]);
+}
+
+function buyerCashParts(row) {
+  return (row.parts || []).filter(part => part.profit == null);
+}
+
+function buyerLedgerCard(row, highlighted = false) {
   const price = cents => cents == null ? "待核对" : ledgerMoney(cents);
-  return `<article class="expense-card buyer-ledger-card" data-expense-id="${escapeHtml(row.id)}" data-expense-source="buyer" data-source-id="${escapeHtml(row.sourceId)}" tabindex="0" role="button" aria-label="查看 ${escapeHtml(row.name)}">
-    <div class="expense-main"><h3>${escapeHtml(row.name)}</h3><p>${escapeHtml(row.note || "买手订单")}</p><time>${row.date ? ledgerDate(row.date) : row.parts ? "日期待核对" : "等待结算"}</time></div>
-    <dl class="buyer-ledger-money"><div><dt>${row.periodLabel ? "本期支出" : "支出"}</dt><dd>${price(row.expenseCents)}</dd></div><div><dt>${row.periodLabel ? "本期净收入" : "净收入"}</dt><dd>${price(row.incomeCents)}</dd></div><div><dt>${row.periodLabel ? "本期盈亏" : row.profitCents != null ? "最终盈亏" : "预计收益"}</dt><dd class="${profitClass(row.profitCents ?? row.estimatedProfit)}">${row.profitCents != null || row.estimatedProfit != null ? signedMoney((row.profitCents ?? row.estimatedProfit) / 100) : "待核对"}</dd></div></dl></article>`;
+  const buyer = row.buyer || "未填买家";
+  const suffix = "#" + row.sourceId.slice(-6);
+  const identity = row.parts ? `<div class="buyer-ledger-identity"><span>${escapeHtml(buyer)}</span><b>${escapeHtml(suffix)}</b></div>` : "";
+  const title = [row.name, row.parts && buyer, suffix].filter(Boolean).join(" · ");
+  const types = MiniProgramData.ledgerPartTypes(row).filter(type => type !== "售出盈亏");
+  const note = [row.note, ...types].filter(Boolean).join(" · ") || "买手订单";
+  const cash = buyerCashParts(row);
+  const breakdown = cash.length > 1 ? `<div class="buyer-cash-parts">
+    ${buyerTimeline(cash).slice(-3).map(([caption, value]) => `<div><span>${escapeHtml(caption)}</span><b>${escapeHtml(value)}</b></div>`).join("")}
+    ${cash.length > 3 ? `<small>仅列最近 3 笔，点开查看全部 ${cash.length} 笔收支 ›</small>` : ""}
+  </div>` : "";
+  const amount = row.profitCents ?? row.estimatedProfit;
+  const month = row.profitMonth;
+  const label = month ? "盈亏计入" : row.periodLabel ? "本期盈亏" : row.profitCents != null ? "最终盈亏" : "预计收益";
+  const profit = month
+    ? `<button type="button" class="profit-month-link" data-profit-month="${escapeHtml(month)}" aria-label="查看 ${escapeHtml(month)} 的订单盈亏">${escapeHtml(month.replace("-", "."))} ›</button>`
+    : amount != null ? signedMoney(amount / 100) : escapeHtml(row.orderStatus || "待核对");
+  return `<article class="expense-card buyer-ledger-card${highlighted ? " ledger-focused" : ""}" data-expense-id="${escapeHtml(row.id)}" data-expense-source="buyer" data-source-id="${escapeHtml(row.sourceId)}">
+    <button type="button" class="buyer-card-open" aria-label="查看 ${escapeHtml(title)}"></button>
+    <div class="expense-main"><h3>${escapeHtml(row.name)}</h3>${identity}<p>${escapeHtml(note)}</p>${breakdown || `<time>${row.date ? ledgerDate(row.date) : row.parts ? "日期待核对" : "等待结算"}</time>`}</div>
+    <dl class="buyer-ledger-money">
+      <div><dt>${row.periodLabel ? "本期支出" : "支出"}</dt><dd>${price(row.expenseCents)}</dd></div>
+      <div><dt>${row.periodLabel ? "本期净收入" : "净收入"}</dt><dd>${price(row.incomeCents)}</dd></div>
+      <div><dt>${label}</dt><dd class="${profitClass(amount)}">${profit}</dd></div>
+    </dl></article>`;
 }
 
 function buyerOrderCard(order, deal = false, needle = "") {
@@ -1100,9 +1134,7 @@ function buyerOrderDetailView() {
     </div>
     ${order.matchedRows?.length ? `<section class="ledger-statement"><h3>已合并 ${order.matchedRows.length} 笔原账单</h3>
       <p>${facts.needsOverlap ? "原账单可能有变化，请重新核对。" : "已按一笔收付统计，原始资料保留。"}</p><button class="inv-outline-button" type="button" data-unlink-order>解除合并</button></section>` : ""}
-    ${timeline.length ? `<section class="ledger-statement"><h3>入账明细</h3>${list(timeline.sort((a,b) => (a.date || "9999").localeCompare(b.date || "9999")).map(part => [
-      ledgerDate(part.date) + " · " + (part.kind || (part.profit != null ? "盈亏调整" : part.buyerRefund ? "退款" : "补收")),
-      signedMoney((part.profit ?? ((part.revenue || 0) - (part.payment || 0) - (part.buyerRefund || 0))) / 100)]))}</section>` : ""}
+    ${timeline.length ? `<section class="ledger-statement"><h3>入账明细</h3>${list(buyerTimeline(timeline))}</section>` : ""}
     ${facts.needsReceipt || facts.needsOverlap ? `<form class="ledger-statement buyer-review" data-buyer-review><h3>核对账单</h3>
       ${facts.needsReceipt ? `<label><input type="checkbox" name="receipt"> 已核对净到账 ${ledgerMoney(facts.receipt)}</label>` : ""}
       ${facts.needsOverlap ? `<fieldset><legend>疑似重复的原账单</legend>
@@ -1181,8 +1213,12 @@ function buyerRowsForPeriod(rows, key, profitOnly = false) {
     if (!parts.length || profitOnly && !parts.some(part => part.profit != null)) return [];
     if (!key) return [row];
     const totals = collectionLedger.totals([row], key);
-    return [{ ...row, date: parts.map(part => part.date).sort().at(-1), periodLabel: true, estimatedProfit: null,
-      expenseCents: totals.payment, incomeCents: totals.revenue - totals.buyerRefund, profitCents: parts.some(part => part.profit != null) ? totals.profit : null }];
+    const postedHere = parts.some(part => part.profit != null);
+    const profitMonth = !postedHere && row.profitDate && !collectionLedger.forPeriod(row.profitDate, key)
+      ? row.profitDate.slice(0, 7) : "";
+    return [{ ...row, parts, date: parts.map(part => part.date).sort().at(-1), periodLabel: true, estimatedProfit: null,
+      profitMonth, expenseCents: totals.payment, incomeCents: totals.revenue - totals.buyerRefund,
+      profitCents: postedHere ? totals.profit : null }];
   });
 }
 
@@ -1208,8 +1244,7 @@ function lifeExpenseResults({ periodExpenses, profitDetails, period }) {
   const search = state.lifeSearch.trim().toLowerCase();
   const matches = item => {
     const matchesCategory = state.lifeCategory === "全部" || item.category === state.lifeCategory;
-    const matchesSearch = !search || `${item.name || ""} ${item.note || ""} ${item.category || ""} ${item.label || ""}`.toLowerCase().includes(search);
-    return matchesCategory && matchesSearch;
+    return matchesCategory && MiniProgramData.matchesLedgerRow(item, search);
   };
   const filtered = periodExpenses.filter(matches);
   const relatedProfit = profitDetails.filter(row => matches({ ...row, label: `${row.label} 售出盈亏` }));
@@ -1222,6 +1257,7 @@ function lifeExpenseResults({ periodExpenses, profitDetails, period }) {
     `匹配 ${filtered.length} 笔`,
     `支出 ${ledgerMoney(matched.manual + matched.payment + matched.buyerRefund)}`,
     matched.revenue || matched.merchantRefund ? `收入 ${ledgerMoney(matched.revenue + matched.merchantRefund)}` : "",
+    filtered.some(row => row.parts && buyerCashParts(row).length > 1) ? "买手按整单汇总本期收支" : "",
     excluded ? `${excluded} 笔待核对未计入` : "",
     relatedProfit.length ? `${relatedProfit.length} 条跨期盈亏不计收支` : "",
   ].filter(Boolean).join(" · ") : "";
@@ -1272,7 +1308,7 @@ function lifeView() {
     </div>
     <button type="button" class="finance-link" data-statement="all">查看收藏收支明细 <span>现金净流出 ${ledgerMoney(totals.cashOut)} ›</span></button>
     ${collectionOnly ? historicalSummary(allLifeExpenses(), true) : ""}
-    <label class="search-box life-search"><i data-lucide="search"></i><input id="lifeSearch" value="${escapeHtml(state.lifeSearch)}" placeholder="搜索商品名、系列或流水类型" /></label>
+    <label class="search-box life-search"><i data-lucide="search"></i><input id="lifeSearch" value="${escapeHtml(state.lifeSearch)}" aria-label="搜索生活记账" placeholder="搜名称、买家、尾号或流水类型" /></label>
     <div class="segment life-segment" id="lifeSegment">${LIFE_CATEGORIES.map((category) => `<button type="button" data-life-category="${category}" class="${state.lifeCategory === category ? "active" : ""}">${category}</button>`).join("")}</div>
     <div id="lifeExpenseResults">${lifeExpenseResults(view)}</div>
   </section>`;
@@ -1302,7 +1338,7 @@ function collectionLedgerPeriod() {
       rows = state.buyerOrders.flatMap(order => {
         const facts = MiniBuyerBackup.summary(order);
         if (!(source === "overlap" ? facts.needsOverlap : facts.needsReceipt)) return [];
-        return [{ id: "buyer:" + order.id, sourceId: order.id, sourceType: "buyer", name: order.name, parts: [],
+        return [{ id: "buyer:" + order.id, sourceId: order.id, sourceType: "buyer", name: order.name, buyer: order.buyer, parts: [],
           date: facts.receiptDate || order.purchaseDate, note: source === "overlap" ? "疑似重复 · 点此核对" : "净到账待核实 · 点此核对",
           estimatedProfit: facts.estimatedProfit }];
       });
@@ -1357,7 +1393,7 @@ function collectionLedgerView() {
       ${filter !== "history" ? `<select id="ledgerSource" class="year-select" aria-label="按来源或核对状态筛选">${sources.map(([key, label]) =>
         `<option value="${key}" ${key === source ? "selected" : ""}>${label}</option>`).join("")}</select>
         ${special ? '<small>待核对明细跨全部年份。上方金额仍按所选账期汇总。</small>' : ""}` : ""}
-      <label class="search-box"><i data-lucide="search"></i><input id="ledgerSearch" aria-label="搜索收藏账单" value="${escapeHtml(search)}" placeholder="搜索藏品或流水类型" /></label>
+      <label class="search-box"><i data-lucide="search"></i><input id="ledgerSearch" aria-label="搜索收藏账单" value="${escapeHtml(search)}" placeholder="搜藏品、买家、尾号或流水类型" /></label>
     </div>
     ${filter === "history" ? historicalSummary(rows) : ""}
     ${filter === "history" && rows.length ? '<button type="button" class="inv-outline-button" id="ledgerHistoryBatch" disabled>核对所选</button>' : ""}
@@ -1369,10 +1405,14 @@ function collectionLedgerView() {
 function collectionLedgerRows(rows) {
   const { filter, search } = state.ledger;
   const needle = search.trim().toLowerCase();
-  const matched = rows.filter(row => `${row.name} ${row.note} ${row.label}`.toLowerCase().includes(needle));
+  const matched = rows.filter(row => MiniProgramData.matchesLedgerRow(row, needle));
   if (!matched.length) return `<div class="empty-state"><p>${needle || state.ledger.source ? "未找到匹配的流水" : "这个期间没有相关流水"}</p></div>`;
+  const params = new URLSearchParams(location.hash.split("?")[1] || "");
+  const target = filter === "profit" && needle.startsWith("#") &&
+    params.get("month") === ledgerPeriod(state.ledger.year, state.ledger.period, state.ledger.month).key
+    ? params.get("focus") : "";
   const card = row => {
-    if (row.parts) return buyerLedgerCard(row);
+    if (row.parts) return buyerLedgerCard(row, row.id === target);
     if (filter === "profit" && row.profitDate && row.profitDate !== row.date) return expenseCard({ ...row, periodLabel: `盈亏归 ${ledgerDate(row.profitDate)}` });
     if (filter !== "history") return expenseCard(row);
     return `<div class="ledger-history-row"><label><input type="checkbox" data-ledger-review="${escapeHtml(row.id)}" aria-label="选择 ${escapeHtml(row.name)}" /></label>${expenseCard(row)}</div>`;
@@ -3359,8 +3399,23 @@ function bindExpenseCards(results) {
         navigate("life-add", { editingId: card.dataset.expenseId });
       }
     };
-    card.addEventListener("click", open);
-    if (card.tagName !== "BUTTON") card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") open(); });
+    const action = card.querySelector(".buyer-card-open") || card;
+    action.addEventListener("click", open);
+    if (action.tagName !== "BUTTON") action.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") open(); });
+    const jump = card.querySelector("[data-profit-month]");
+    jump?.addEventListener("click", event => {
+      const key = jump.dataset.profitMonth;
+      const [year, month] = key.split("-").map(Number);
+      const id = card.dataset.sourceId;
+      const suffix = id.slice(-6).toLowerCase();
+      const shared = state.buyerOrders.some(order => order.id !== id && order.id.toLowerCase().endsWith(suffix));
+      navigate("collection-ledger", { month: key, focus: card.dataset.expenseId,
+        ledger: { year, month, period: "month", filter: "profit", source: "buyer", search: "#" + (shared ? id : suffix), limit: 40 } });
+      const target = content.querySelector("#ledgerRows .ledger-focused");
+      target?.scrollIntoView({ block: "nearest", behavior: "instant" });
+      if (event.detail === 0) target?.querySelector(".buyer-card-open")?.focus({ preventScroll: true });
+      rememberRouteState();
+    });
   });
 }
 

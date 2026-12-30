@@ -734,6 +734,7 @@
       if (!parts.length) return [];
       const booked = parts.filter(p => p.profit != null);
       return [{ id: `buyer:${order.id}`, sourceType: "buyer", sourceId: order.id, type: "buyer-order", category: "收藏", name: order.name,
+        buyer: order.buyer, channel: order.channel, orderStatus: facts.status,
         date: parts.map(part => part.date).sort().at(-1), profitDate: posted ? settledDate : "", label: "买手订单",
         note: [channels[order.channel] || "买手", order.afterSale && "售后待处理", parts.some(part => !part.date) && "有款项待补日期", order.collectionId && "购入见原藏品", !posted && "待结算"].filter(Boolean).join(" · "),
         cents: facts.profit, parts, expenseCents: parts.reduce((sum, part) => sum + (part.payment ?? 0), 0),

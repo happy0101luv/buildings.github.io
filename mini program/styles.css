@@ -995,7 +995,22 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .ledger-undated { font-size: 0.9rem; margin: 8px 0; }
 .inv-modal .ledger-check { display: flex; flex-direction: row; align-items: center; }
 .inv-modal .ledger-check input { width: auto; }
-.buyer-ledger-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.buyer-ledger-card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
+.buyer-ledger-card.ledger-focused { background: #fff8ea; border-color: #e8cc9b; }
+.buyer-card-open { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: inherit; padding: 0; background: transparent; cursor: pointer; }
+.buyer-ledger-identity { display: flex; align-items: baseline; gap: 8px; margin-bottom: 4px; color: #5b5047; font-size: 12px; line-height: 1.4; }
+.buyer-ledger-identity span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 650; }
+.buyer-ledger-identity b { font: 12px ui-monospace, monospace; color: var(--muted); flex-shrink: 0; }
+.buyer-ledger-card .expense-main p { white-space: normal; overflow-wrap: anywhere; }
+.buyer-cash-parts { margin-top: 6px; padding: 5px 8px; background: #f5f3ee; border-radius: 6px; color: #554f46; font-size: 12px; line-height: 1.6; }
+.buyer-cash-parts > div { display: flex; flex-wrap: wrap; column-gap: 6px; }
+.buyer-cash-parts b { margin-left: auto; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.profit-month-link {
+  position: relative; display: inline-flex; align-items: center; cursor: pointer;
+  min-height: 36px; margin: -7px 0; padding: 0; color: #a32321; background: transparent; border: 0;
+  font: inherit; font-size: 14px; white-space: nowrap;
+}
+.buyer-card-open:focus-visible, .profit-month-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
 .buyer-ledger-money, .buyer-detail-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .buyer-ledger-money dt, .buyer-detail-fields dt { color: var(--muted); font-size: .75rem; }
 .buyer-ledger-money dd, .buyer-detail-fields dd { margin: 3px 0 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; font-weight: 650; }

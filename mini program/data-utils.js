@@ -470,6 +470,32 @@
     return normalizedText(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
   }
 
+  function ledgerPartTypes(row) {
+    const types = new Set();
+    for (const part of row.parts || []) {
+      if (part.kind === "确认盈亏") types.add("售出盈亏");
+      else if (part.kind) types.add(part.kind);
+      if (part.buyerRefund > 0) types.add("售后退款");
+      if (part.revenue > 0 && !part.kind) types.add("售后补收");
+      if (part.kind === "到账" && row.channel === "wechat") types.add("微信收款");
+    }
+    return [...types];
+  }
+
+  function matchesLedgerRow(row, search) {
+    const query = categoryKey(search);
+    if (!query) return true;
+    const buyer = row.sourceType === "buyer";
+    const id = buyer ? categoryKey(row.sourceId) : "";
+    const fields = [row.name, row.series, row.note, row.category, row.label, row.displayCategory];
+    if (buyer) fields.push(row.buyer, row.orderStatus, ...ledgerPartTypes(row));
+    const text = categoryKey(fields.join(" "));
+    return query.replace(/#\s+/g, "#").split(" ").every(word => {
+      if (buyer && word.startsWith("#")) return word.length > 1 && id.endsWith(word.slice(1));
+      return text.includes(word) || (buyer && (word === id || (word.length >= 4 && id.endsWith(word))));
+    });
+  }
+
   function receiptMonth(line) {
     const date = line.order?.dealDate || line.dealDate || "";
     return /^\d{4}-(0[1-9]|1[0-2])(?:-\d{2})?$/.test(date) ? date.slice(0, 7) : "unknown";
@@ -814,6 +840,8 @@
     currencyCents,
     filterCollectionRecords,
     filterReceiptLines,
+    matchesLedgerRow,
+    ledgerPartTypes,
     receiptMonth,
     receiptQueryMonth,
     resetCollectionFilters,
