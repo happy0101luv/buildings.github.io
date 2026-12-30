@@ -730,6 +730,8 @@ test("a partial collection sale reaches all pending entry points without booking
   await page.locator(".notice-btn").click();
   await page.locator("[data-receipts]").click();
   await expect(page.locator('[data-receipt-filter="pending"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".receivables-card .big-money")).toHaveText("¥300");
+  await expect(page.locator(".receivables-card")).toContainText("已收部分¥200");
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 20000);
   await page.locator("#workspaceHome").click();
   await expect(page.locator(".home-tasks")).toContainText("1 笔收藏待回款");
@@ -1184,7 +1186,7 @@ test("monthly sales distinguish WeChat receipts and collection receivables inclu
 });
 
 test("pending view excludes settled siblings and nets early WeChat receipts without mutating the ledger", async t => {
-  const context = await contextFor(t, { serviceWorkers:"block" });
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:660} });
   const page = await open(context, "wanwu");
   await page.evaluate(async () => {
     await persistAllData([MiniInvestment.prepareRecord({ id:"batch", name:"一批", category:"其他", quantity:3,
@@ -1210,6 +1212,149 @@ test("pending view excludes settled siblings and nets early WeChat receipts with
   await page.locator("[data-receipt-filter=pending]").click();
   await expect(page.locator("#pageContent")).toContainText("当前显示 1 件");
   await expect(page.locator("#collectionReceiptShortcut")).toContainText("¥315");
-  await expect(page.locator(".sold-investment-split")).toContainText("购入成本¥0");
+  await expect(page.locator(".receivables-card .big-money")).toHaveText("¥315");
+  await expect(page.locator(".receivables-card")).toContainText("已收部分¥100");
+  await expect(page.locator(".receivables-card")).toContainText("预计手续费¥5");
+  await expect(page.locator(".record-list .row-receivable")).toHaveText("¥315");
+  const add = page.locator("#floatingAdd");
+  await expect(add).toHaveAccessibleName("新增收藏");
+  assert.ok(await add.evaluate(el => el.getBoundingClientRect().bottom <= document.querySelector("#pageContent").getBoundingClientRect().top));
+  await page.locator("#manageCategories").click();
+  await page.locator("#finishCategoryManager").click();
+  await page.locator("#collectionReceiptShortcut").click();
+  await expect(page.locator(".sold-investment-split")).toContainText("购入成本¥200");
+  await expect(page.locator("#pageContent")).toContainText("当前显示 2 件");
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 51500);
+  await page.evaluate(() => navigate("life"));
+  await expect(add).toHaveAccessibleName("新增支出");
+  await add.click();
+  await expect(page.locator("#lifeExpenseForm")).toBeVisible();
+});
+
+test("savings calendar distinguishes a zero deposit, draft, salary only and next year's plan", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:640} });
+  await context.clock.setFixedTime(new Date("2026-12-15T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => navigate("savings"));
+  await expect(page.locator(".savings-balance-meta")).toContainText("未入账");
+  await page.locator("#savingsSalary").fill("7000");
+  await page.locator("#savingsActual").fill("0");
+  await page.locator("#saveSavingsMonth").click();
+  await expect(page.locator(".savings-status")).toHaveText("已入账");
+  await page.locator("#savingsPrevMonth").click();
+  await page.locator("#savingsSalary").fill("6800");
+  await page.locator("#saveSavingsMonth").click();
+  await expect(page.locator(".savings-status")).toHaveText("已记录");
+  await page.locator("#savingsPrevMonth").click();
+  await page.locator("#savingsSalary").fill("6000");
+  await expect(page.locator(".savings-status")).toHaveText("草稿");
+  const openMonths = page.locator("#openSavingsMonths");
+  const month = key => page.locator('[data-savings-month="' + key + '"]');
+  await openMonths.click();
+  await expect(page.locator("#savingsMonthsHeading")).toBeFocused();
+  await expect(page.locator("[data-savings-month]")).toHaveCount(12);
+  assert.ok(await page.locator("#savingsMonths").evaluate(el => el.scrollWidth <= el.clientWidth));
+  await expect(month("2026-12")).toContainText("已入账");
+  await expect(month("2026-11")).toContainText("已记录");
+  await expect(month("2026-10")).toContainText("草稿");
+  await page.locator('[data-year-step="1"]').click();
+  await month("2027-01").click();
+  await page.locator("#savingsSalary").fill("8000");
+  await page.locator("#saveSavingsMonth").click();
+  await expect(page.locator(".savings-status")).toHaveText("已存计划");
+  await openMonths.click();
+  await expect(month("2027-01")).toContainText("已存计划");
+  await page.locator("[data-current-month]").click();
+  await expect(page.locator("#savingsMonthInput")).toHaveValue("2026-12");
+  await openMonths.click();
+  await month("2026-10").click();
+  await expect(page.locator("#savingsSalary")).toHaveValue("6000");
+  assert.equal(await page.evaluate(() => state.savings.transactions.length), 0);
+});
+
+test("a plan stays unconfirmed at midnight, both when foregrounded and when tapping a stale button", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  await context.clock.setFixedTime(new Date("2026-12-31T15:58:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => navigate("savings"));
+  const save = page.locator("#saveSavingsMonth");
+  await page.locator("#savingsNextMonth").click();
+  await page.locator("#savingsSalary").fill("7000");
+  await save.click();
+  await expect(page.locator(".savings-status")).toHaveText("已存计划");
+  await context.clock.setFixedTime(new Date("2026-12-31T16:02:00Z"));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator(".savings-status")).toHaveText("待确认");
+  await expect(page.locator("#savingsActual")).toBeEditable();
+  assert.equal(await page.evaluate(() => state.savings.months["2027-01"].confirmed), false);
+  await page.locator("#savingsNextMonth").click();
+  await page.locator("#savingsSalary").fill("8000");
+  await expect(save).toHaveText("保存储蓄计划");
+  await context.clock.setFixedTime(new Date("2027-01-31T16:02:00Z"));
+  await save.click();
+  await expect(save).toHaveText("确认本月记录");
+  await expect(page.locator("#savingsSalary")).toHaveValue("8000");
+  assert.equal(await page.evaluate(() => state.savings.months["2027-02"] == null), true);
+  await page.locator("#savingsActual").fill("200");
+  await save.click();
+  await expect(page.locator(".savings-status")).toHaveText("已入账");
+  assert.equal(await page.evaluate(() => state.savings.transactions.length), 1);
+});
+
+test("order days follow the same Shanghai calendar as savings across New Year", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", timezoneId:"America/Los_Angeles" });
+  await context.clock.setFixedTime(new Date("2026-12-31T16:30:00Z"));
+  const buyer = await open(context, "buyer");
+  assert.equal(await buyer.evaluate(async () => (await import("./records.js")).localDate()), "2027-01-01");
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => navigate("savings"));
+  await expect(page.locator("#savingsMonthInput")).toHaveValue("2027-01");
+});
+
+test("mixed receipts display only the unpaid portion at settlement and never show WeChat twice", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const buyer = await open(context, "buyer");
+  await buyer.evaluate(async () => {
+    const { saveRecord } = await import("./workspace-records.js");
+    const { normalizeRecord } = await import("./records.js");
+    for (const amount of [10000, 41500]) {
+      await saveRecord(normalizeRecord({ id:crypto.randomUUID(), name:amount === 10000 ? "分笔实收" : "全额实收",
+        buyer:"买家", cost:32000, purchaseDate:"2026-01-01", sold:true, channel:"both", mailMode:"collect",
+        dealDate:"2026-02-01", price:42000, shippedDate:"2026-02-02", confirmedDate:"2026-02-03",
+        expectedFee:500, wechatState:"received", wechatAmount:amount, wechatDate:"2026-02-01",
+        payoutDate:"2026-02-04", payoutAmount:41500, sellerPostage:0, shippingBasis:"by-method" }));
+    }
+  });
+  for (const [name, final] of [["分笔实收", "尾款到账 ¥315.00"], ["全额实收", "核对整单 · 微信已收齐"]]) {
+    await buyer.reload();
+    await buyer.locator(".card-title").filter({ hasText:name }).click();
+    const timeline = buyer.locator("#orderDetail .timeline");
+    await expect(timeline).toContainText(final);
+    await expect(timeline).not.toContainText("实际到账 ¥415.00");
+    await expect(buyer.locator("#orderDetail")).toContainText("实际净到账¥415.00");
+  }
+});
+
+test("multiple stock returns show cumulative rounded cost and the remaining units just once", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    await persistAllData([MiniInvestment.prepareRecord({ id:"batch", name:"模型", category:"其他", quantity:3,
+      price:320, paid:320, status:"已入库", date:"2026-01-01" })], [], "分次退回");
+  });
+  const buyer = await open(context, "buyer");
+  await buyer.evaluate(async () => {
+    const { saveRecord } = await import("./workspace-records.js");
+    const { normalizeRecord } = await import("./records.js");
+    await saveRecord(normalizeRecord({ id:crypto.randomUUID(), name:"模型", buyer:"买家", collectionId:"batch",
+      collectionUnits:3, cost:32000, purchaseDate:"2026-01-01", sold:true, channel:"xianyu", mailMode:"collect",
+      dealDate:"2026-02-01", price:45000, shippedDate:"2026-02-02", confirmedDate:"2026-02-03",
+      payoutDate:"2026-02-04", payoutAmount:45000, sellerPostage:0, shippingBasis:"by-method",
+      adjustments:["2026-03-05", "2026-04-01"].map(date => ({ id:crypto.randomUUID(), cents:-15000, date })),
+      returnedUnits:2, stockReturns:[{ date:"2026-03-10", units:1 }, { date:"2026-04-03", units:1 }] }));
+  });
+  await buyer.reload();
+  await buyer.locator(".card-title").click();
+  await expect(buyer.locator("#orderDetail .return-summary")).toHaveText("累计收回 2 件 · 仍售出 1 件 · 累计恢复成本 ¥213.33");
+  await expect(buyer.locator("#orderDetail")).toContainText("恢复库存成本 ¥106.66");
 });

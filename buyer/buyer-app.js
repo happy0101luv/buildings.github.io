@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.10';
-import * as legacyRecords from './records.js?v=1.4.10';
+} from './records.js?v=1.4.11';
+import * as legacyRecords from './records.js?v=1.4.11';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.10') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.11') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -1066,7 +1066,7 @@ function renderStages(draft) {
     shippingSection: draft.shippedDate ? `已发货 · ${draft.shippedDate}` : `${mailModes[draft.mailMode] || ''}${draft.mailMode ? ' · ' : ''}待发货`,
     confirmationSection: draft.confirmedDate ? `已确认 · ${draft.confirmedDate}` : '待买家确认',
     settlementSection: draft.afterSale ? '售后待处理' : statusOf(draft) === 'settled' ? `已结算 · ${formatMoney(records.accounting?.(draft)?.profit ?? actualProfit(draft), true)}`
-      : draft.receiptPending ? '实收待核对' : payout?.amount != null && payout.date ? '待核对成本' : '待到账',
+      : draft.receiptPending || records.accounting?.(draft)?.prepaidReview ? '实收待核对' : payout?.amount != null && payout.date ? '待核对成本' : '待到账',
   };
   for (const stage of tradeStages) {
     stage.hidden = !shown[stage.id];
@@ -1091,7 +1091,8 @@ function renderPayout(draft) {
   byId('payoutLabel').textContent = actual ? '本单实际净到账（元）' : '本单预计净到账（元）';
   byId('payoutValue').textContent = formatMoney(amount);
   byId('recalculatePayout').hidden = !legacy;
-  if (legacy) byId('payoutHint').textContent = '已核实到账。修改成交价或手续费不会改动原实收。';
+  if (records.accounting?.(draft)?.prepaidReview) byId('payoutHint').textContent = '微信已收足预计金额。请核对含微信的整单实收并填写最后到账日期。';
+  else if (legacy) byId('payoutHint').textContent = '已核实到账。修改成交价或手续费不会改动原实收。';
   else if (wechat) byId('payoutHint').textContent = '以「微信收款」里的实收金额和日期结算。';
   else {
     const postage = draft.mailMode === 'shared' || draft.postageQuote > 0 ? '＋另收邮费' : '';
@@ -1103,19 +1104,30 @@ function renderPayout(draft) {
 
 function timelineMarkup(record) {
   const payout = realPayout(record);
+  const wechatPayment = record.channel === 'both' && record.wechatState === 'received' && record.wechatDate && record.wechatAmount > 0;
+  const prepaid = wechatPayment ? record.wechatAmount : 0;
+  const payoutEvent = prepaid && payout?.amount >= prepaid
+    ? payout.amount === prepaid ? '核对整单 · 微信已收齐' : `尾款到账 ${formatMoney(payout.amount - prepaid)}`
+    : `实际到账 ${formatMoney(payout?.amount)}`;
+  const returns = records.stockTimeline?.(record) || [];
+  const restored = returns.reduce((sum, row) => sum + row.cents, 0);
+  const returned = returns.reduce((sum, row) => sum + row.units, 0);
+  const remaining = record.collectionUnits == null ? '' : ` · 仍售出 ${record.collectionUnits - returned} 件`;
+  const summary = returns.length > 1 ? `累计收回 ${returned} 件${remaining} · 累计恢复成本 ${formatMoney(restored)}` : '';
   const timeline = [
     [record.purchaseDate, `购入 ${formatMoney(record.cost)}`],
     [record.sold && record.dealDate, record.price == null ? '已成交 · 商品价未单列' : `成交 ${formatMoney(record.price)}`],
-    ...(records.stockTimeline?.(record) || []).map(row => [row.date,
-      `实物收回 ${row.units} 件 · 恢复库存成本 ${formatMoney(row.cents)}` + (row.date !== row.postedDate ? ' · 核算日 ' + row.postedDate : '')]),
+    ...returns.map((row, index) => [row.date,
+      `实物收回 ${row.units} 件 · 恢复库存成本 ${formatMoney(row.cents)}` + (row.date !== row.postedDate ? ' · 核算日 ' + row.postedDate : ''),
+      index === returns.length - 1 ? summary : '']),
     [record.shippedDate, '已发货'],
     [record.confirmedDate, '买家已确认'],
-    [record.channel === 'both' && record.wechatState === 'received' && record.wechatDate, `微信收款 ${formatMoney(record.wechatAmount)}`],
-    [!records.accounting?.(record)?.needsReceipt && payout?.date, `实际到账 ${formatMoney(payout?.amount)}`],
+    [wechatPayment && record.wechatDate, `微信收款 ${formatMoney(prepaid)}`],
+    [!records.accounting?.(record)?.needsReceipt && payout?.date, payoutEvent],
     ...(record.adjustments ?? []).map(entry => [entry.date, `${entry.cents < 0 ? '售后退款' : '售后补收'} ${formatMoney(entry.cents, true)}`]),
     ...record.history.map((item) => [item.date, `取消成交 · ${item.buyer} · ${channels[item.channel] ?? ''}`]),
   ].filter(([date]) => date).sort(([first], [second]) => first.localeCompare(second));
-  return timeline.map(([date, event]) => `<li><time datetime="${date}">${date}</time>${escapeHtml(event)}</li>`).join('');
+  return timeline.map(([date, event, note]) => `<li><time datetime="${date}">${date}</time>${escapeHtml(event)}${note ? `<span class="return-summary">${escapeHtml(note)}</span>` : ''}</li>`).join('');
 }
 
 function receiptThumbnail(photo, index) {
@@ -1233,7 +1245,7 @@ function renderOrderDetail(record, section) {
     ], copyAddress) : ''}
     ${record.shippedDate ? detailSection('confirmationSection', '买家确认收货', [['确认状态', record.confirmedDate ? '已确认' : '待买家确认'], ['确认日期', record.confirmedDate]]) : ''}
     ${record.sold ? detailSection('settlementSection', '到账与结算', [
-      ['到账状态', facts?.needsReceipt ? '实收待核对' : hasPayout ? '已到账' : '待到账'], ['最后到账日期', payout?.date],
+      ['到账状态', facts?.prepaidReview ? '微信已收足，请核对整单到账' : facts?.needsReceipt ? '实收待核对' : hasPayout ? '已到账' : '待到账'], ['最后到账日期', payout?.date],
       ['实际净到账', hasPayout ? formatMoney(payout.amount) : ''],
       [actual ? '实际净收益' : '预计净收益', formatMoney(profit, true)],
     ], breakdown ? `<dl class="card-money card-finance detail-finance" aria-label="收益明细">${breakdown}</dl>` : '') : ''}

@@ -106,6 +106,8 @@
     if (order.payoutDate && order.channel !== "wechat") {
       if (order.payoutDate > today) return ["payoutDate", "实际到账日不能晚于今天，未到账请留空。"];
       if (order.dealDate && order.payoutDate < order.dealDate) return ["payoutDate", "闲鱼到账日不能早于成交日。"];
+      if (order.channel === "both" && order.wechatAmount > 0 && order.payoutDate < order.wechatDate)
+        return ["payoutDate", "最后到账日期不能早于微信实收日期。"];
     }
     if (order.wechatDate && order.wechatState === "received" && order.wechatDate > today)
       return ["wechatDate", "微信实收日期不能晚于今天。"];
@@ -118,7 +120,8 @@
       - (order.channel === "wechat" ? 0 : order.expectedFee ?? 0);
     const expected = facts.receipt ?? gross;
     const prepaid = order.channel === "both" && order.wechatDate ? order.wechatAmount ?? 0 : 0;
-    return { id: order.id, remaining: expected == null ? null : Math.max(0, expected - prepaid) };
+    return { id: order.id, remaining: expected == null ? null : Math.max(0, expected - prepaid),
+      received: prepaid, fee: order.channel === "wechat" ? 0 : order.expectedFee ?? 0 };
   }
 
   function summary(order) {
@@ -152,9 +155,12 @@
     const posted = Boolean(complete && !needsReceipt && !needsOverlap);
     const adjustments = order.adjustments ?? [];
     const netReceipt = receipt == null ? null : receipt + adjustments.reduce((sum, entry) => sum + entry.cents, 0);
-    const status = needsOverlap || needsReceipt || order.afterSale ? "待核对" : posted ? "已结算" : !order.sold ? (order.history.length ? "已取消" : "待卖出")
+    // WeChat cash is already posted on its transfer date. Do not request it a second time.
+    const prepaidReview = Boolean(order.sold && order.confirmedDate && order.channel === "both" && order.wechatDate
+      && order.wechatAmount > 0 && (!receiptDate || receipt == null) && expectedIncome != null && order.wechatAmount >= expectedIncome);
+    const status = needsOverlap || needsReceipt || prepaidReview || order.afterSale ? "待核对" : posted ? "已结算" : !order.sold ? (order.history.length ? "已取消" : "待卖出")
       : !order.shippedDate ? "待发货" : !order.confirmedDate ? "待确认" : receipt == null || !receiptDate ? "待到账" : "待核对";
-    return { expense, restoredCost, restoredDate, restorations, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, posted, status, profit: posted ? netReceipt - expense : null };
+    return { expense, restoredCost, restoredDate, restorations, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, prepaidReview, posted, status, profit: posted ? netReceipt - expense : null };
   }
 
   function taskCounts(orders) {

@@ -242,6 +242,9 @@ test("actual receipts reject future dates and premature platform payouts, but al
   const prepaid = { channel: "wechat", wechatDate: "2026-02-22", wechatState: "received", dealDate: sale.dealDate };
   assert.equal(B.receiptDateError(prepaid, sale.dealDate), null);
   assert.equal(B.receiptDateError(prepaid, "2026-02-21")[0], "wechatDate");
+  const mixed = { ...sale, channel: "both", wechatState: "received", wechatAmount: 10000, wechatDate: "2026-03-09" };
+  assert.throws(() => create(snapshot(), mixed), /最后到账日期不能早于微信实收/);
+  assert.equal(B.receiptDateError({ ...mixed, payoutDate: mixed.wechatDate }, mixed.wechatDate), null);
 });
 
 test("buyer receivables subtract prepayments and fees, distinguish missing prices and ignore settled orders", () => {
@@ -252,4 +255,18 @@ test("buyer receivables subtract prepayments and fees, distinguish missing price
   assert.equal(B.pendingReceipt({ ...pending, channel: "both", wechatAmount: 12500, wechatDate: sale.dealDate }).remaining, 30000);
   assert.equal(B.pendingReceipt({ ...pending, archived: true }), null);
   assert.equal(B.pendingReceipt({ ...pending, confirmedDate: "" }), null);
+});
+
+test("fully prepaid mixed sales move to review and verification never duplicates cash", () => {
+  const mixed = { ...sale, channel:"both", wechatState:"received", wechatAmount:41500, wechatDate:sale.dealDate,
+    expectedFee:500, payoutDate:"", payoutAmount:null };
+  const order = create(snapshot(), mixed);
+  assert.equal(B.summary(order).prepaidReview, true);
+  assert.equal(B.pendingReceipt(order), null);
+  assert.equal(B.taskCounts([order]).review, 1);
+  assert.equal(B.taskCounts([order]).payout, 0);
+  assert.equal(totals(snapshot([], [], [order])).revenue, 41500);
+  const verified = create(snapshot(), { ...mixed, payoutDate:sale.payoutDate, payoutAmount:41500 });
+  assert.equal(B.summary(verified).status, "已结算");
+  assert.equal(totals(snapshot([], [], [verified])).revenue, 41500);
 });

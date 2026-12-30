@@ -201,8 +201,7 @@ export function formatMoney(value, signed = false) {
 }
 
 export function localDate() {
-  const date = new Date();
-  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  return dayFormat.format(new Date());
 }
 
 function cleanDate(value) {
@@ -505,6 +504,7 @@ function projectCard(raw, accounting) {
     : actual ? actualProfit(record) : estimatedProfit(record);
   return { id, name, buyer, store, channel, mailMode, wechatState, units: record.collectionUnits ?? 1, afterSale: record.afterSale, cost, price, receiptOnly, status, stage, actual, profit, searchable,
     reviewReason: [accounting?.needsOverlap && '疑似重复收付', accounting?.needsReceipt && '实收待核对',
+      accounting?.prepaidReview && '微信已收足，请核对整单到账',
       record.cost > 0 && !record.purchaseDate && !record.collectionId && '购入日期待补'].filter(Boolean).join(' · '),
     breakdown: profitBreakdown(record, actual), financeVersion: cardFinanceVersion, rank: statusOrder.indexOf(status), sortTime: -updatedAt };
 }

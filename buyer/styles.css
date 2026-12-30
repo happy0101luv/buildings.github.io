@@ -273,6 +273,7 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 #draftProfit { flex: none; margin-inline-start: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .timeline { margin: 5px 0 0; padding-left: 19px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .timeline li { padding: 3px 0; overflow-wrap: anywhere; }
+.timeline .return-summary { display: block; margin: 5px 0; padding: 7px 10px; border-radius: 6px; color: var(--ink); background: #f3f1ec; font-weight: 700; text-wrap: pretty; }
 .timeline time { color: var(--ink); margin-right: 7px; font-variant-numeric: tabular-nums; }
 .record-tools { display: flex; gap: 15px; padding: 0 2px 5px; }
 .dialog-footer { flex-shrink: 0; background: #fcfaf5; padding: 10px 18px max(10px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }

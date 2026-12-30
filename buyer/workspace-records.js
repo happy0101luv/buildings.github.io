@@ -2,9 +2,9 @@ import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
 import '../mini%20program/data-utils.js?v=1.4.4';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.10';
+import '../mini%20program/buyer-backup.js?v=1.4.11';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.10';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.11';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -87,7 +87,7 @@ export async function saveDraftPhotos(id, photos) {
 export function accounting(order) {
   const facts = data.summary(order);
   const stage = tradeStatus(order);
-  return { ...facts, stage: order.afterSale || facts.needsOverlap || facts.needsReceipt ? 'review' : facts.posted ? 'settled' : stage === 'settled' ? 'review' : stage };
+  return { ...facts, stage: facts.status === '待核对' ? 'review' : facts.posted ? 'settled' : stage === 'settled' ? 'review' : stage };
 }
 
 export const statusOf = order => accounting(order).stage;
