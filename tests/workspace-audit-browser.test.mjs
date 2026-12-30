@@ -851,6 +851,27 @@ test("touch opening leaves the close button quiet while Tab and safe cancellatio
   await mini.waitForFunction(() => window.answer === false);
 });
 
+test("Home buyer shortcut applies once and clearing list filters preserves the profit period", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const page = await open(context, "buyer");
+  await seedOrder(page);
+  await page.goto(origin + "/buyer/?workspace=1&view=mini&todo=confirm");
+  await expect(page.locator("#filters [data-filter=confirm]")).toHaveAttribute("aria-pressed","true");
+  await page.locator("#profitPeriod").selectOption("2026-01");
+  await page.locator("#filters [data-filter=settled]").click();
+  const search = page.locator('.buyer-control input[placeholder="搜商品、买家、店铺或单号"]');
+  await search.fill("没有此商品");
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+  await page.reload();
+  await expect(page.locator("#filters [data-filter=settled]")).toHaveAttribute("aria-pressed","true");
+  await expect(search).toHaveValue("没有此商品");
+  await page.locator("#recordList [data-reset]").click();
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator("#profitPeriod")).toHaveValue("2026-01");
+  await expect(search).toHaveValue("");
+  await expect(page.locator("#filters [data-filter=all]")).toHaveAttribute("aria-pressed","true");
+});
+
 test("the saved settlement period survives Home and is cleared when missing", async t => {
   const context = await contextFor(t, { serviceWorkers: "block" });
   const page = await open(context, "buyer");
@@ -1183,7 +1204,7 @@ test("monthly sales distinguish WeChat receipts and collection receivables inclu
   await buyer.reload();
   await expect(buyer.locator("#recordList")).toHaveAttribute("aria-busy", "false");
   const buyerSearch = buyer.locator('.buyer-control input[placeholder="搜商品、买家、店铺或单号"]');
-  for (const query of [suffix.slice(1), suffix]) {
+  for (const query of [suffix.slice(1), suffix, "＃ " + suffix.slice(1)]) {
     await buyerSearch.fill(query);
     await expect(buyer.locator("#recordList .record-card")).toHaveCount(1);
     await expect(buyer.locator("#recordList")).toContainText("甲买家");
@@ -1243,6 +1264,9 @@ test("buyer cash is searchable only in its own period and a prepayment links to 
   await page.locator("#ledgerMonthSelect").selectOption("2");
   await page.locator("#ledgerSearch").fill("售后退款");
   await expect(page.locator("#ledgerRows .buyer-ledger-card")).toHaveCount(1);
+  await expect(page.locator(".ledger-match-summary")).toContainText("买家退款 ¥25");
+  await expect(page.locator(".ledger-match-summary")).toContainText("盈亏 -¥25");
+  await expect(page.locator(".buyer-refund-note")).toContainText("净收入已扣除买家退款 ¥25");
   await expect(jump).toHaveCount(0);
   await page.locator("[data-ledger-period=year]").click();
   const breakdown = page.locator("#ledgerRows .buyer-cash-parts");
@@ -1253,6 +1277,9 @@ test("buyer cash is searchable only in its own period and a prepayment links to 
   await expect(breakdown).not.toContainText("微信收款");
   assert.ok(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).profit), 7000);
+  await page.evaluate(() => { Object.assign(state, {lifeYear:2026, lifeMonth:2, lifePeriod:"month", lifeSearch:"售后退款"}); navigate("life"); });
+  await expect(page.locator("#lifeExpenseResults .list-meta")).toContainText("匹配 1 笔 · 买家退款 ¥25");
+  await expect(page.locator("#lifeExpenseResults .list-meta")).not.toContainText("支出 ¥25");
 });
 
 test("identical same-day payments remain distinct in both journals and open the matching buyer order", async t => {
@@ -1281,9 +1308,97 @@ test("identical same-day payments remain distinct in both journals and open the 
   await expect(cards).toHaveCount(2);
   await page.locator("#ledgerSearch").fill("＃" + ids[0].slice(-6));
   await expect(cards).toHaveCount(1);
+  await expect(page.locator(".ledger-match-summary")).toContainText("到账 ¥315");
+  await expect(page.locator(".ledger-match-summary")).toContainText("盈亏 +¥115");
+  await expect(page.locator(".ledger-statement")).toContainText("¥630");
+  await page.locator("[data-go=buyer-orders]").click();
+  await expect(page.locator("#activitySearch")).toHaveValue("＃" + ids[0].slice(-6));
+  await expect(cards).toHaveCount(1);
+  await page.locator("#activitySearch").fill("");
+  await expect(cards).toHaveCount(2);
+  await page.locator("#activitySearch").fill("小林 #" + ids[1].slice(-6));
+  await expect(cards).toHaveCount(1);
+  await cards.click();
+  await expect(page.locator("[data-buyer-detail]")).toHaveAttribute("data-buyer-detail", ids[1]);
+  await page.goBack();
+  await expect(page.locator("#activitySearch")).toHaveValue("小林 #" + ids[1].slice(-6));
+  await page.goBack();
+  await expect(page.locator("#ledgerSearch")).toHaveValue("＃" + ids[0].slice(-6));
   await cards.click();
   await expect(page.locator("[data-buyer-detail]")).toHaveAttribute("data-buyer-detail", ids[0]);
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 63000);
+});
+
+test("buyer status changes keep the toolbar and scroll position stable until the latest query completes", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:1440,height:730}, isMobile:false });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (let i = 0; i < 8; i++) {
+      await saveRecord(normalizeRecord({ id:crypto.randomUUID(), name:"测试订单" + i, buyer:"顾客" + i, cost:20000,
+        purchaseDate:"2026-01-02", sold:true, price:32000, channel:"xianyu", dealDate:"2026-02-01",
+        shippedDate:"2026-02-02", sellerPostage:0, mailMode:"collect", shippingBasis:"by-method" }));
+    }
+  });
+  await page.goto(origin + "/buyer/?workspace=1&view=web");
+  await expect(page.locator("#recordList .record-card")).toHaveCount(8);
+  for (const width of [1440,390]) {
+    await page.setViewportSize({width, height:730});
+    const frames = await page.evaluate(async () => {
+      const get = selector => document.querySelector(selector);
+      const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
+      window.scrollTo(0, 120);
+      await tick();
+      const positions = [];
+      const sample = () => {
+        const bar = get("#filters").getBoundingClientRect();
+        const stats = get(".overview-actions").getBoundingClientRect();
+        positions.push([scrollY, bar.y, stats.x, stats.width, !!get("#listCount").textContent, !!get("#recordList .loading")]);
+      };
+      sample();
+      for (const selector of [".overview-actions [data-filter=review]", "#filters [data-filter=confirm]", "#filters [data-filter=all]"]) {
+        get(selector).click();
+        sample();
+        do { await tick(); sample(); } while (get("#recordList").getAttribute("aria-busy") === "true");
+      }
+      for (const key of ["review", "all", "ship", "confirm"]) get("#filters [data-filter=" + key + "]").click();
+      return positions;
+    });
+    assert.ok(frames[0][0] > 0);
+    for (const frame of frames) assert.deepEqual(frame, frames[0]);
+    await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+    await expect(page.locator("#filters [data-filter=confirm]")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("#recordList .record-card")).toHaveCount(8);
+    assert.equal(await page.locator("#recordList").evaluate(list => list.inert), false);
+  }
+});
+
+test("month activity, all orders and detail agree on the partial payment", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:670} });
+  const buyer = await open(context, "buyer");
+  await buyer.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    await saveRecord(normalizeRecord({ id:crypto.randomUUID(), name:"预收测试", buyer:"小陈", cost:20000, purchaseDate:"2026-01-02",
+      sold:true, channel:"both", price:42000, expectedFee:500, dealDate:"2026-02-01", shippedDate:"2026-02-02", confirmedDate:"2026-02-03",
+      wechatDate:"2026-02-01", wechatAmount:10000, wechatState:"received", sellerPostage:0, mailMode:"collect", shippingBasis:"by-method" }));
+  });
+  const page = await open(context, "wanwu");
+  await buyer.reload();
+  await expect(buyer.locator("#recordList .card-suffix")).toHaveText(/^#.{6}$/);
+  await expect(buyer.locator("#recordList .card-finance")).toContainText("已收款¥100.00");
+  await expect(buyer.locator("#recordList .card-finance")).toContainText("预计待收¥315.00");
+  await page.goto(origin + "/mini%20program/workspace.html?workspace=1&view=mini#/buyer-orders?activity=2026-02");
+  await page.locator("#activitySearch").fill("小陈 微信收款");
+  for (const selector of ["[data-go=buyer-orders]", ".buyer-card-open"]) {
+    await expect(page.locator(".buyer-ledger-money")).toContainText("已收款¥100");
+    await expect(page.locator(".buyer-ledger-money")).toContainText("预计待收¥315");
+    await expect(page.locator(".buyer-ledger-money")).toContainText("预计收益+¥215");
+    await page.locator(selector).click();
+  }
+  await expect(page.locator("[data-buyer-detail]")).toContainText("预计待收¥315");
+  assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 10000);
 });
 
 test("pending view excludes settled siblings and nets early WeChat receipts without mutating the ledger", async t => {

@@ -257,6 +257,22 @@ test("buyer receivables subtract prepayments and fees, distinguish missing price
   assert.equal(B.pendingReceipt({ ...pending, confirmedDate: "" }), null);
 });
 
+test("buyer cards distinguish actual advances, estimated balances, and unverified receipts", () => {
+  const mixed = { ...purchase, ...sale, id:"adv", channel:"both", wechatDate:sale.dealDate, wechatAmount:10000,
+    wechatState:"received", expectedFee:500, payoutDate:"", payoutAmount:null };
+  const expected = { id:"adv", received:10000, remaining:31500, fee:500 };
+  assert.deepEqual(B.receiptProgress(mixed), expected);
+  assert.deepEqual(B.receiptProgress({ ...mixed, confirmedDate:"" }), expected);
+  assert.equal(B.receiptProgress({ ...mixed, price:null }).remaining, null);
+  assert.equal(B.receiptProgress({ ...mixed, wechatAmount:41500 }).remaining, null);
+  assert.equal(B.receiptProgress({ ...mixed, overlapPending:true }), null);
+  assert.equal(B.receiptProgress(create(snapshot())), null);
+  const paid = { ...mixed, payoutDate:sale.payoutDate, payoutAmount:41500 };
+  assert.equal(B.receiptProgress(paid), null);
+  assert.equal(B.receiptProgress({ ...paid, payoutBasis:"calculated", receiptPending:true }), null);
+  assert.deepEqual(B.receiptProgress({ ...paid, confirmedDate:"" }), { ...expected, received:41500, remaining:0 });
+});
+
 test("fully prepaid mixed sales move to review and verification never duplicates cash", () => {
   const mixed = { ...sale, channel:"both", wechatState:"received", wechatAmount:41500, wechatDate:sale.dealDate,
     expectedFee:500, payoutDate:"", payoutAmount:null };

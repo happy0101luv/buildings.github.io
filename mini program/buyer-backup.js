@@ -114,14 +114,19 @@
     return null;
   }
 
+  function receiptProgress(order, facts = summary(order)) {
+    if (!order.sold || facts.posted || pending(order, "sale") || facts.needsReceipt) return null;
+    const prepaid = order.channel === "both" && order.wechatDate ? order.wechatAmount ?? 0 : 0;
+    // A dated payout already includes the WeChat advance. Never count it twice.
+    const received = facts.receiptDate && facts.receipt != null ? facts.receipt : prepaid;
+    const expected = facts.receipt ?? facts.expectedIncome;
+    const remaining = expected == null || facts.status === "待核对" ? null : Math.max(0, expected - received);
+    return { id: order.id, remaining, received, fee: order.channel === "wechat" ? 0 : order.expectedFee ?? 0 };
+  }
+
   function pendingReceipt(order, facts = summary(order)) {
     if (order.archived || facts.status !== "待到账") return null;
-    const gross = order.price == null ? null : order.price + (order.postageQuote ?? 0)
-      - (order.channel === "wechat" ? 0 : order.expectedFee ?? 0);
-    const expected = facts.receipt ?? gross;
-    const prepaid = order.channel === "both" && order.wechatDate ? order.wechatAmount ?? 0 : 0;
-    return { id: order.id, remaining: expected == null ? null : Math.max(0, expected - prepaid),
-      received: prepaid, fee: order.channel === "wechat" ? 0 : order.expectedFee ?? 0 };
+    return receiptProgress(order, facts);
   }
 
   function summary(order) {
@@ -160,7 +165,7 @@
       && order.wechatAmount > 0 && (!receiptDate || receipt == null) && expectedIncome != null && order.wechatAmount >= expectedIncome);
     const status = needsOverlap || needsReceipt || prepaidReview || order.afterSale ? "待核对" : posted ? "已结算" : !order.sold ? (order.history.length ? "已取消" : "待卖出")
       : !order.shippedDate ? "待发货" : !order.confirmedDate ? "待确认" : receipt == null || !receiptDate ? "待到账" : "待核对";
-    return { expense, restoredCost, restoredDate, restorations, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, prepaidReview, posted, status, profit: posted ? netReceipt - expense : null };
+    return { expense, restoredCost, restoredDate, restorations, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, expectedIncome, estimatedProfit, needsReceipt, needsOverlap, prepaidReview, posted, status, profit: posted ? netReceipt - expense : null };
   }
 
   function taskCounts(orders) {
@@ -745,5 +750,5 @@
   }
 
   scope.MiniBuyerBackup = { isBuyer, hasOrders, isReceipt, validPhoto, receiptAsset, read, preview, apply, totals, summary, ledgerRows, paymentRows, channels, modes,
-    logFields, planReturns, returnHistory, receiptDateError, pendingReceipt, taskCounts, collectionOwners, batchStock, orderCapacity, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
+    logFields, planReturns, returnHistory, receiptDateError, receiptProgress, pendingReceipt, taskCounts, collectionOwners, batchStock, orderCapacity, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
 })(globalThis);

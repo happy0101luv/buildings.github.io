@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.15';
-import * as legacyRecords from './records.js?v=1.4.15';
+} from './records.js?v=1.4.16';
+import * as legacyRecords from './records.js?v=1.4.16';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.15') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.16') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -257,14 +257,20 @@ function renderCard(record) {
     ? `<span class="badge ${record.wechatState}">微信${paymentStates[record.wechatState]}</span>` : '';
   const afterSaleBadge = record.afterSale ? '<span class="badge review">售后待处理</span>' : '';
   const profitLabel = actual ? '净收益' : '预计收益';
-  const breakdown = profitBreakdownMarkup(record.breakdown ?? []);
+  const amounts = [...(record.breakdown ?? [])];
+  const progress = record.receiptProgress;
+  if (record.channel === 'both' && progress?.received > 0) {
+    amounts.push({ label: '已收款', amount: progress.received });
+    if (progress.remaining != null) amounts.push({ label: '预计待收', amount: progress.remaining });
+  }
+  const breakdown = profitBreakdownMarkup(amounts);
   const id = escapeHtml(record.id);
   return `<article class="record-card">
     <div class="card-heading"><div class="card-name">
     ${selectingOrders ? `<label class="card-checkbox"><input type="checkbox" data-select-order="${id}" aria-label="选择 ${escapeHtml(record.name)}"></label>` : ''}
     <h3><button class="card-title" type="button" data-record="${id}">${escapeHtml(record.name)}</button></h3></div>
     <div class="card-badges"><span class="badge ${status}">${statusLabels[status]}</span>${wechatBadge}${afterSaleBadge}</div></div>
-    <p class="card-meta">${escapeHtml(meta)}</p>
+    <p class="card-meta">${escapeHtml(meta)} · <span class="card-suffix">#${escapeHtml(record.id.slice(-6))}</span></p>
     ${record.reviewReason ? `<p class="review-reason">${escapeHtml(record.reviewReason)}</p>` : ''}
     <div class="card-bottom"><dl class="card-money">
       <div><dt>购入</dt><dd>${formatMoney(record.cost)}</dd></div>
@@ -334,6 +340,17 @@ function renderList() {
   renderEstimatedTotal('estimatedProfitValue', 'estimatedOrderCount', estimates?.estimatedProfit, estimates?.estimatedCount);
   const criteria = listCriteria();
   const view = dashboardKey === criteria.key ? dashboard : null;
+  // Keep the previous layout until the new query completes, but never let the
+  // previous result handle clicks, keyboard actions or bulk selection.
+  const switching = waitingForList && !view && dashboard && !readError;
+  list.setAttribute('aria-busy', String(waitingForList));
+  list.inert = Boolean(switching);
+  if (switching) {
+    byId('loadMoreRecords').disabled = true;
+    renderStorageNotice();
+    renderOrderSelection();
+    return;
+  }
   const visible = view?.items ?? [];
   byId('listCount').textContent = view ? `${view.overview.complete ? '' : '已整理 '}${view.total} 件商品` : '';
   let markup;
@@ -351,7 +368,6 @@ function renderList() {
     markup = '<div class="empty-state"><h3>没有符合条件的商品</h3><button class="text-button" type="button" data-reset>清除筛选</button></div>';
   }
   if (markup !== listMarkup) { listMarkup = markup; list.innerHTML = markup; }
-  list.setAttribute('aria-busy', String(waitingForList));
   byId('recordPagination').hidden = !view?.more || fromCache;
   byId('loadMoreRecords').disabled = waitingForList;
   byId('loadMoreRecords').textContent = waitingForList ? '正在加载…' : `加载更多（已显示 ${visible.length} 件）`;
@@ -497,12 +513,19 @@ async function refreshRecords() {
   }
 }
 
-function filterRecords() {
+function filterRecords(event) {
+  // A short result may otherwise clamp window.scrollY while the filter is in view.
+  const top = list.getBoundingClientRect().top;
+  list.style.minHeight = window.scrollY > 0 && top > 0 ? `max(0px, calc(100dvh - ${top}px - 24px))` : '';
   cancelBulkSelection();
   pageLimit = pageSize;
   readController?.abort();
   readController = undefined;
   clearTimeout(readTimer);
+  if (event?.type !== 'input') {
+    void refreshRecords();
+    return;
+  }
   waitingForList = true;
   readError = '';
   renderList();
@@ -512,9 +535,13 @@ function filterRecords() {
 function setFilter(value) {
   currentFilter = value;
   filterRecords();
-  const selected = byId('filters').querySelector('[aria-pressed="true"]');
-  if (selected && byId('filters').scrollWidth > byId('filters').clientWidth) {
-    selected.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const bar = byId('filters');
+  const selected = bar.querySelector('[aria-pressed="true"]');
+  if (selected && bar.scrollWidth > bar.clientWidth) {
+    const bounds = bar.getBoundingClientRect();
+    const item = selected.getBoundingClientRect();
+    if (item.left < bounds.left) bar.scrollLeft += item.left - bounds.left;
+    else if (item.right > bounds.right) bar.scrollLeft += item.right - bounds.right;
   }
 }
 
@@ -1684,6 +1711,9 @@ byId('periodRows').addEventListener('click', async event => {
   catch (error) { byId('periodSummary').textContent = error.message; }
 });
 periodBoard.addEventListener('close', () => { ++periodRead; byId('morePeriod').onclick = null; });
+window.addEventListener('scroll', () => {
+  if (window.scrollY <= 0 && list.style.minHeight) list.style.minHeight = '';
+}, { passive: true });
 search.addEventListener('input', filterRecords);
 channelFilter.addEventListener('change', filterRecords);
 newButton.addEventListener('click', () => openEditor());
@@ -1735,7 +1765,6 @@ list.addEventListener('click', async (event) => {
   if (!button) return;
   if (button.hasAttribute('data-new')) openEditor();
   if (button.hasAttribute('data-reset')) {
-    selectedPeriod = '';
     search.value = '';
     channelFilter.value = '';
     syncBuyerControls(byId('main'));
@@ -2674,6 +2703,11 @@ if (legacyBuyer) observeStorage((next) => {
 if (sharedBuyer && Object.hasOwn(statusLabels, workspaceParams.get('todo'))) {
   currentFilter = workspaceParams.get('todo');
   search.value = channelFilter.value = '';
+  // Apply the Home shortcut once. Reload should restore the user's later filters.
+  const url = new URL(location.href);
+  url.searchParams.delete('todo');
+  history.replaceState(history.state, '', url);
+  saveWorkspaceList();
 }
 newButton.disabled = false;
 byId('toggleOrderSelection').disabled = false;

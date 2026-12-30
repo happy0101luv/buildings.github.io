@@ -506,6 +506,7 @@ function projectCard(raw, accounting) {
     reviewReason: [accounting?.needsOverlap && '疑似重复收付', accounting?.needsReceipt && '实收待核对',
       accounting?.prepaidReview && '微信已收足，请核对整单到账',
       record.cost > 0 && !record.purchaseDate && !record.collectionId && '购入日期待补'].filter(Boolean).join(' · '),
+    receiptProgress: accounting?.receiptProgress,
     breakdown: profitBreakdown(record, actual), financeVersion: cardFinanceVersion, rank: statusOrder.indexOf(status), sortTime: -updatedAt };
 }
 
@@ -567,7 +568,7 @@ function matchesCard(card, filter, channel, words) {
 }
 
 function queryWords(query) {
-  return query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  return query.trim().toLocaleLowerCase().replace(/[＃#]\s+/g, '#').split(/\s+/).filter(Boolean);
 }
 
 export function indexOrderCards(records, revision, accounting) {
