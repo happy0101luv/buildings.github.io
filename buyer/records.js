@@ -568,6 +568,7 @@ function matchesCard(card, filter, channel, words, legacy = false) {
   // The standalone reader can still receive cached cards from older versions.
   const text = legacy ? searchKey(card.searchable) : card.searchable;
   return words.every(term => {
+    if (term.suffixes) return term.suffixes.some(suffix => id.endsWith(suffix));
     if (term.tracking && globalThis.MiniProgramData.trackingKey(card.tracking).includes(term.tracking)) return true;
     const word = typeof term === 'string' ? term : term.literal;
     if (!word) return false;

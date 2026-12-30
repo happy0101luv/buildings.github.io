@@ -320,6 +320,67 @@ test("short months select all matching years and spaced year-month phrases keep 
   assert.deepEqual(filterReceiptLines(collection(), lines, "", "2026-03"), [lines[1]]);
 });
 
+test("a complete sale date selects the deal day regardless of confirmation or receipt date", () => {
+  const { splitReceiptQuery, filterReceiptLines } = globalThis.MiniProgramData;
+  for (const text of ["２０２６ 年 ３ 月 ２ 日", "2026-03-02", "2026.3.2", "2026/3/2"]) {
+    assert.deepEqual(splitReceiptQuery(text + " 小王"), { month:"2026-03-02", search:"小王" });
+  }
+  assert.equal(splitReceiptQuery("2024年2月29日").month, "2024-02-29");
+  for (const text of ["2026-02-29", "2024-02-30", "RX-2026-03-02", "＃2026-03-02", "2026-03-02 2026-03-03"]) {
+    assert.deepEqual(splitReceiptQuery(text), { month:"", search:text });
+  }
+  const lines = [
+    { order:{ buyer:"小王", dealDate:"2026-03-02", confirmedDate:"2026-04-04" } },
+    { order:{ buyer:"小王", dealDate:"2026-03-01", confirmedDate:"2026-03-02" } },
+    { dealDate:"2026-03-02" }
+  ];
+  assert.deepEqual(filterReceiptLines(collection(), lines, "小王", "2026-03-02"), [lines[0]]);
+  assert.deepEqual(filterReceiptLines(collection(), lines, "", "2026-03-02"), [lines[0], lines[2]]);
+  assert.deepEqual(filterReceiptLines(collection(), lines, "", "2026-03"), lines);
+});
+
+test("multiple explicit order IDs match once per order and still intersect with buyer, date and channel", () => {
+  const { filterReceiptLines, soldOrderMatches, matchesLedgerRow } = globalThis.MiniProgramData;
+  const orders = [
+    { id:"ffc15884-e96f-49d1-a5cf-052f2fed4391", sold:true, buyer:"小林", channel:"both", dealDate:"2026-02-28" },
+    { id:"ac131664-e96f-49d1-a5cf-052fa4ed4391", sold:true, buyer:"小王", channel:"xianyu", dealDate:"2026-03-02" },
+    { id:"unrelated", sold:true, buyer:"小王", channel:"xianyu", dealDate:"2026-03-02" }
+  ];
+  const lines = orders.map(order => ({ order }));
+  for (const query of ["#2fed4391 #a4ed4391", "＃2fed4391，＃a4ed4391；#ed4391", orders[0].id + "、" + orders[1].id.toUpperCase(), orders[0].id + " #a4ed4391"]) {
+    assert.deepEqual(soldOrderMatches(collection(), orders, query), orders.slice(0, 2));
+    assert.deepEqual(filterReceiptLines(collection(), lines, query + " 小王", "2026-03-02", "xianyu"), [lines[1]]);
+    assert.deepEqual(filterReceiptLines(collection(), lines, query, "2026-03-02", "both"), []);
+    assert.deepEqual(orders.map(order => matchesLedgerRow({ sourceType:"buyer", sourceId:order.id }, query)), [true, true, false]);
+  }
+  assert.deepEqual(soldOrderMatches(collection(), orders, "#"), []);
+});
+
+test("pasted separators after an order, date or channel do not become part of the lookup", () => {
+  const { splitSalesQuery, splitReceiptQuery, matchesLedgerRow, soldOrderMatches } = globalThis.MiniProgramData;
+  const order = { id:"test-a4ed4391", buyer:"小王", sold:true };
+  assert.deepEqual(splitSalesQuery("2026-03-02， 小王", true), { month:"2026-03-02", search:"小王", channel:"" });
+  assert.deepEqual(splitReceiptQuery("2026年3月2日；小王"), { month:"2026-03-02", search:"小王" });
+  assert.deepEqual(splitSalesQuery("混合、全部月份，#a4ed4391，小王", true),
+    { month:"", search:"#a4ed4391 小王", channel:"both", clearMonth:true });
+  assert.deepEqual(soldOrderMatches(collection(), [order], "#a4ed4391， 小王"), [order]);
+  assert.ok(matchesLedgerRow({ sourceType:"buyer", sourceId:order.id, buyer:"小王" }, "＃a4ed4391,小王"));
+  assert.deepEqual(splitSalesQuery("RX,78 1,790 模型，限定", true),
+    { month:"", search:"RX,78 1,790 模型，限定", channel:"" });
+});
+
+test("only standalone reset commands remove their own sales filter", () => {
+  const { splitSalesQuery } = globalThis.MiniProgramData;
+  assert.deepEqual(splitSalesQuery("全部月份 全部渠道 小林", true),
+    { month:"", search:"小林", channel:"", clearMonth:true, clearChannel:true });
+  assert.deepEqual(splitSalesQuery("全部渠道 2026/3/2 小王", true),
+    { month:"2026-03-02", search:"小王", channel:"", clearChannel:true });
+  assert.deepEqual(splitSalesQuery("全部月份 混合", false),
+    { month:"", search:"", channel:"both", clearMonth:true });
+  assert.deepEqual(splitSalesQuery("#全部月份 全部渠道版", true),
+    { month:"", search:"#全部月份 全部渠道版", channel:"" });
+});
+
 test("clearing empty sales results preserves the current scope until all criteria are cleared", () => {
   const { resetCollectionFilters } = globalThis.MiniProgramData;
   const filters = { collectionStatus:"已卖出", collectionReceiptOnly:false, collectionCategory:"兵人", collectionSearch:"甲", collectionSearchDraft:"乙" };
