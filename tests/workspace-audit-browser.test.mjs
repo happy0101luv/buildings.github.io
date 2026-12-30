@@ -1902,7 +1902,7 @@ test("buyer text queries match both widths while archived results keep channel, 
     await input.fill(q);
     await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
   };
-  for (const q of ["ＲＸ－７８", "小m　Ｇｋ店", "ＳＦ１８００１２３４", "rx-78 小Ｍ"]) {
+  for (const q of ["ＲＸ－７８", "小m　Ｇｋ店", "ＳＦ１８００１２３４", "运单号：SF18001234", "SF-1800-1234", "rx-78 小Ｍ"]) {
     await search(q);
     await expect(page.locator(".card-title")).toHaveText("RX-78 模型");
     await expect(jump).toHaveCount(0);
@@ -2262,7 +2262,7 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await expect(page.locator(".receipt-entry")).not.toContainText("甲");
   const allOrders = await open(context, "wanwu");
   await allOrders.evaluate(() => navigate("buyer-orders"));
-  await allOrders.locator("#activitySearch").fill("ｓｆ１８００１２３４");
+  await allOrders.locator("#activitySearch").fill("快递单号：ｓｆ１８００－１２３４");
   await expect(allOrders.locator("#activityResults")).toContainText("匹配 1 单");
   await expect(allOrders.locator("#activityResults")).toContainText("丙");
   await allOrders.close();
@@ -2323,6 +2323,10 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await expect(page.locator(".showcase-order")).toHaveText("2 单");
   await search.fill("同日三笔");
   await search.press("Enter");
+  await page.locator("[data-receipt-filter=all]").click();
+  await expect(page.locator(".showcase-order")).toHaveText("3 单 · 2 待收");
+  await expect(page.locator(".showcase-receivable")).toHaveText("¥509");
+  await page.locator("[data-receipt-filter=pending]").click();
   await page.locator(".showcase-item").click();
   await expect(target).toHaveCount(2);
   await expect(target.filter({ hasText:"甲" })).toHaveCount(0);
@@ -2402,6 +2406,21 @@ test("receipt month narrows the same batch by deal day across views, reload and 
   await page.locator("#clearCollectionFilters").click();
   await expect(month).toHaveValue("");
   await expect(total).toHaveText("¥509");
+  await search.fill("３ 月 混合收款 乙");
+  await search.press("Enter");
+  await expect(total).toHaveText("¥0");
+  await page.locator("#showAllReceiptChannels").click();
+  await expect(month).toHaveValue("03");
+  await expect(search).toHaveValue("乙");
+  await expect(total).toHaveText("¥194");
+  await search.fill("仅闲鱼 甲");
+  await search.press("Enter");
+  await expect(total).toHaveText("¥0");
+  await page.locator("#relaxReceiptFilters").click();
+  await expect(search).toHaveValue("甲");
+  await expect(month).toHaveValue("");
+  await expect(total).toHaveText("¥315");
+  await page.locator("#clearCollectionSearch").click();
   await month.selectOption("2026-02");
   await page.locator("[data-receipt-filter=all]").click();
   await search.fill("查无此单");
@@ -2409,7 +2428,7 @@ test("receipt month narrows the same batch by deal day across views, reload and 
   await page.locator("#clearCollectionFilters").click();
   await expect(page.locator("[data-status=已卖出]")).toHaveClass("active");
   await expect(shortcut).toContainText("¥509");
-  await search.fill("２０２６年２月 闲鱼 + 微信 甲");
+  await search.fill("２０２６ 年 ２ 月 闲鱼 + 微信 甲");
   await search.press("Enter");
   await expect(shortcut).toContainText("¥315");
   await expect(page.locator("#collectionResultCount")).toHaveText("当前显示 1 件");

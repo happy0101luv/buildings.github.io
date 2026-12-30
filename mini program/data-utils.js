@@ -487,6 +487,30 @@
       (whole, space, left, right) => left === right ? whole : space + left + "+" + right);
   }
 
+  // Keep order IDs and product codes intact. Only a shipment field can
+  // match a stripped label or separators that differ from the typed text.
+  function trackingKey(value) {
+    return categoryKey(value).replace(/^(?:快递单号|物流单号|运单号|快递号|物流号)\s*:?\s*/, "")
+      .replace(/[\s‐‑‒–—−-]/g, "");
+  }
+
+  function orderSearchTerms(query) {
+    const words = categoryKey(query).replace(/#\s+/g, "#")
+      .replace(/(^|\s)(?:订单号|订单编号)\s*:\s*#?(?=[a-z0-9-]+)/g, "$1#")
+      .replace(/(^|\s)(?:(?:顺丰速运|顺丰快递|中通快递|圆通速递|京东物流|申通快递|韵达快递|极兔速递|邮政快递|ems)\s*)?(?:快递单号|物流单号|运单号|快递号|物流号)\s*:?\s*(?=[a-z0-9])/g, "$1运单号:")
+      .replace(/(^|\s)((?:运单号:(?:[a-z]{1,6}[-\s]?)?|[a-z]{1,6}[-\s]?)\d{3,}(?:\s+\d{3,})+)(?=\s|$)/g,
+        (_, space, code) => space + code.replace(/\s/g, ""))
+      .split(" ").filter(Boolean);
+    return words.map(word => {
+      if (word.startsWith("#")) return word;
+      const labelled = word.startsWith("运单号:");
+      const code = trackingKey(word);
+      if (labelled && code) return { tracking: code };
+      if (/^[a-z0-9]+$/.test(code) && /\d{6}/.test(code)) return { tracking: code, literal: word };
+      return word;
+    });
+  }
+
   function matchesLedgerRow(row, search) {
     const query = categoryKey(search);
     if (!query) return true;
@@ -501,7 +525,11 @@
       else if (row.channel === "xianyu") fields.push("仅闲鱼");
     }
     const text = categoryKey(fields.join(" "));
-    return (buyer ? joinChannelPair(query) : query).replace(/#\s+/g, "#").split(" ").every(word => {
+    const terms = buyer ? orderSearchTerms(joinChannelPair(query)) : query.split(" ");
+    return terms.every(term => {
+      if (term.tracking && trackingKey(row.tracking).includes(term.tracking)) return true;
+      const word = typeof term === "string" ? term : term.literal;
+      if (!word) return false;
       if (buyer && word.startsWith("#")) return word.length > 1 && id.endsWith(word.slice(1));
       return text.includes(word) || (buyer && (word === id || (word.length >= 4 && id.endsWith(word))));
     });
@@ -513,14 +541,26 @@
   }
 
   function receiptQueryMonth(query) {
-    const period = /^(\d{4})[-/.年](0?[1-9]|1[0-2])月?$/.exec(categoryKey(query));
+    const token = categoryKey(query);
+    const monthOnly = /^(0?[1-9]|1[0-2])月$/.exec(token);
+    if (monthOnly) return monthOnly[1].padStart(2, "0");
+    const period = /^(\d{4})[-/.年](0?[1-9]|1[0-2])月?$/.exec(token);
     return period ? period[1] + "-" + period[2].padStart(2, "0") : "";
+  }
+
+  function matchesReceiptMonth(line, month) {
+    if (!month) return true;
+    const key = receiptMonth(line);
+    return month.length === 2 ? key.endsWith("-" + month) : key === month;
   }
 
   // Only a separate month token sets the picker. Keep product codes and explicit IDs intact.
   function splitReceiptQuery(query) {
     const original = String(query ?? "").trim();
-    const terms = original.replace(/([#＃])\s+/g, "$1").split(/\s+/);
+    const terms = original.replace(/([#＃])\s+/g, "$1")
+      .replace(/(^|\s)([0-9０-９]{4})\s*([年./／．\-－])\s*([0-9０-９]{1,2})(?:\s*月)?(?=\s|$)/g, "$1$2$3$4")
+      .replace(/(^|\s)([0-9０-９]{1,2})\s+月(?=\s|$)/g, "$1$2月")
+      .split(/\s+/);
     const months = new Set(terms.map(receiptQueryMonth).filter(Boolean));
     if (months.size !== 1) return { month: "", search: original };
     return { month: [...months][0], search: terms.filter(term => !receiptQueryMonth(term)).join(" ") };
@@ -546,7 +586,7 @@
 
   function filterReceiptLines(record, lines, query, month = "", channel = "") {
     const needle = categoryKey(query);
-    const inScope = line => (!month || receiptMonth(line) === month)
+    const inScope = line => matchesReceiptMonth(line, month)
       && (!channel || (line.order?.channel || receiptChannel(line.platform) || "other") === channel);
     if (!needle || !lines.length) return month || channel ? lines.filter(inScope) : lines;
     const shared = collectionSearchText(record);
@@ -555,11 +595,13 @@
     // Use the whole batch to identify buyer terms. Changing month must not turn a
     // buyer name into a shared product keyword and bring back a different buyer.
     let hits = candidates.filter(({ line }) => inScope(line));
-    for (const word of needle.replace(/#\s+/g, "#").split(" ")) {
-      const explicit = word.startsWith("#");
+    for (const term of orderSearchTerms(needle)) {
+      const word = typeof term === "string" ? term : term.literal;
+      const explicit = word?.startsWith("#");
       const match = ({ id, buyer, tracking }) => explicit ? word.length > 1 && id.endsWith(word.slice(1))
-        : buyer.includes(word) || tracking.includes(word) || id === word || (word.length >= 4 && id.endsWith(word));
-      if (explicit || candidates.some(match)) hits = hits.filter(match);
+        : (term.tracking && trackingKey(tracking).includes(term.tracking))
+          || (word && (buyer.includes(word) || tracking.includes(word) || id === word || (word.length >= 4 && id.endsWith(word))));
+      if (!word || explicit || candidates.some(match)) hits = hits.filter(match);
       else if (!shared.includes(word)) hits = hits.filter(candidate => candidate.product.includes(word));
       if (!hits.length) break;
     }
@@ -930,6 +972,9 @@
     currencyCents,
     filterCollectionRecords,
     filterReceiptLines,
+    orderSearchTerms,
+    trackingKey,
+    matchesReceiptMonth,
     matchesLedgerRow,
     ledgerPartTypes,
     receiptMonth,

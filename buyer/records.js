@@ -504,7 +504,7 @@ function projectCard(raw, accounting) {
   const searchable = searchKey([name, buyer, store, record.tracking, ...record.history.map(entry => entry.buyer)].join(' '));
   const profit = !record.sold ? null : accounting ? (actual ? accounting.profit : accounting.estimatedProfit)
     : actual ? actualProfit(record) : estimatedProfit(record);
-  return { id, name, buyer, store, channel, mailMode, wechatState, units: record.collectionUnits ?? 1, returnedUnits: record.returnedUnits ?? 0, afterSale: record.afterSale, cost, price, receiptOnly, status, stage, actual, profit, searchable,
+  return { id, name, buyer, store, channel, mailMode, wechatState, tracking: record.tracking, units: record.collectionUnits ?? 1, returnedUnits: record.returnedUnits ?? 0, afterSale: record.afterSale, cost, price, receiptOnly, status, stage, actual, profit, searchable,
     reviewReason: [accounting?.needsOverlap && '疑似重复收付', accounting?.needsReceipt && '实收待核对',
       accounting?.prepaidReview && '微信已收足，请核对整单到账',
       record.cost > 0 && !record.purchaseDate && !record.collectionId && '购入日期待补'].filter(Boolean).join(' · '),
@@ -567,7 +567,10 @@ function matchesCard(card, filter, channel, words, legacy = false) {
   const id = searchKey(card.id);
   // The standalone reader can still receive cached cards from older versions.
   const text = legacy ? searchKey(card.searchable) : card.searchable;
-  return words.every(word => {
+  return words.every(term => {
+    if (term.tracking && globalThis.MiniProgramData.trackingKey(card.tracking).includes(term.tracking)) return true;
+    const word = typeof term === 'string' ? term : term.literal;
+    if (!word) return false;
     // An explicit order suffix must never match a product name or buyer nickname.
     if (word.startsWith('#')) return word.length > 1 && id.endsWith(word.slice(1));
     return text.includes(word) || word === id || (word.length >= 4 && id.endsWith(word));
@@ -575,6 +578,8 @@ function matchesCard(card, filter, channel, words, legacy = false) {
 }
 
 function queryWords(query) {
+  // Workspace search shares shipment parsing with the two journals.
+  if (globalThis.MiniProgramData?.orderSearchTerms) return globalThis.MiniProgramData.orderSearchTerms(query);
   return searchKey(query).trim().replace(/#\s+/g, '#').split(/\s+/).filter(Boolean);
 }
 
