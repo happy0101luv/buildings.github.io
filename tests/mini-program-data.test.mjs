@@ -46,6 +46,30 @@ test("ledger searches match a complete calendar day and keep order and tracking 
   assert.ok(!matchesLedgerRow(split, "2026.12.1", { includePartDates:false }));
 });
 
+test("explicit calendar months match the same records in activity, collection and ledger searches", () => {
+  const { matchesLedgerRow, matchesRecordTerms, normalizeSearchQuery } = globalThis.MiniProgramData;
+  const item = { name:"模型", purchaseDate:"2026-12-03", date:"2026-12-03" };
+  for (const month of ["2026-12", "2026.12", "2026 / 12", "２０２６年１２月", "2026 年 12 月"]) {
+    const search = month + " 模型";
+    assert.deepEqual(filterCollectionRecords([item], { search }), [item]);
+    assert.ok(matchesRecordTerms(item, normalizeSearchQuery(search).split(" "), item.date, true));
+    assert.ok(matchesLedgerRow(item, search));
+    assert.ok(!matchesLedgerRow(item, month + " 午餐"));
+  }
+  for (const search of ["2026-1", "2026-00", "2026-13", "2026-12-3号外", "2025-12", "202612"]) {
+    assert.deepEqual(filterCollectionRecords([item], { search }), []);
+    assert.ok(!matchesRecordTerms(item, [search], item.date, true));
+    assert.ok(!matchesLedgerRow(item, search));
+  }
+  const order = { sourceType:"buyer", sourceId:"order-4521", date:"2026-01-31",
+    tracking:"SF202612", parts:[{ kind:"到账", date:"2026-12-03" }] };
+  assert.ok(matchesLedgerRow(order, "2026-1 #4521"));
+  assert.ok(matchesLedgerRow(order, "2026-12 #4521"));
+  assert.ok(!matchesLedgerRow(order, "2026-12 #4522"));
+  assert.ok(!matchesLedgerRow(order, "2026-12", { includePartDates:false }));
+  assert.ok(matchesLedgerRow(order, "运单号:SF202612", { includePartDates:false }));
+});
+
 test("receipt searches normalize buyer names, respect explicit suffixes and retain distinct matching orders", () => {
   const rows = [{ order:{ id:"one-56a9ab", buyer:"小 Ａ" } }, { order:{ id:"two-56a9ab", buyer:"小乙" } },
     { order:{ id:"another-61a2dd", buyer:"甲" } }, { id:"direct" }];

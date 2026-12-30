@@ -718,6 +718,106 @@ test("month activity keeps the latest settled position and loaded pages on reloa
   await page.waitForFunction(() => content.scrollTop === 1000, null, { timeout: 5000 });
 });
 
+test("list add actions stay above amounts on tall phones and open the intended form", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const records = Array.from({ length: 20 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "r" + i, name: "模型" + i, category: "其他", price: 320, paid: 320, status: "已入库", date
+    }, null, date));
+    await persistAllData(records, records.map((_, i) => ({
+      id: "e" + i, name: "地铁" + i, amount: 5, date, category: "行"
+    })), "列表位置测试");
+    state.lifeYear = 2026;
+  });
+  const add = page.locator("#floatingAdd");
+  for (const route of ["life", "collection", "life?activity=2026-12", "collection?activity=2026-12"]) {
+    await page.evaluate(route => { location.hash = "#/" + route; }, route);
+    const life = route.startsWith("life");
+    await expect(page.locator(route.includes("?") ? "#activitySearch" : life ? "#lifeSearch" : "#collectionSearch")).toBeVisible();
+    await expect(add).toHaveAccessibleName(life ? "新增支出" : "新增收藏");
+    for (const [width, height] of [[320, 710], [390, 844], [430, 932]]) {
+      await page.setViewportSize({ width, height });
+      await page.evaluate(() => content.scrollTo({ top: 65, behavior: "instant" }));
+      assert.ok(await add.evaluate(el => {
+        const box = el.getBoundingClientRect();
+        return box.width >= 44 && box.height >= 44 && box.bottom <= document.querySelector("#pageContent").getBoundingClientRect().top
+          && el.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+      }), route + " at " + width);
+    }
+    await add.click();
+    await expect(page.locator(life ? "#lifeExpenseForm" : "#collectionForm")).toBeVisible();
+    await page.goBack();
+    await expect(add).toBeVisible();
+  }
+});
+
+test("category manager fits scrolled screens, keeps focus and disappears on navigation", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true, viewport: { width: 360, height: 690 } });
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-04-03";
+    const records = Array.from({ length: 31 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "m" + i, name: "模型" + i, category: "系列" + i, price: 10, paid: 10, status: "已入库", date
+    }, null, date));
+    await persistAllData(records, [], "分类测试", MiniProgramData.normalizeCategoryConfig([], records, DEFAULT_COLLECTION_CATEGORIES));
+    navigate("collection");
+    content.scrollTo({ top: 190, behavior: "instant" });
+  });
+  const manage = page.locator("#manageCategories");
+  const dialog = page.locator("#categoryManagerBackdrop");
+  const close = page.locator("#closeCategoryManager");
+  const done = page.locator("#finishCategoryManager");
+  await manage.tap();
+  await expect(close).toBeFocused();
+  await expect(close).toHaveCSS("outline-style", "none");
+  for (const button of [close, done]) await expect(button).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press("Shift+Tab");
+  await expect(done).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await expect(close).toHaveCSS("outline-style", "solid");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(manage).toBeFocused();
+  assert.equal(await page.evaluate(() => content.scrollTop), 190);
+
+  await manage.press("Enter");
+  const list = page.locator(".category-manager-list");
+  const tail = list.locator("[data-category-visibility]").last();
+  await tail.scrollIntoViewIfNeeded();
+  const top = await list.evaluate(el => el.scrollTop);
+  assert.ok(top > 0);
+  await tail.press("Enter");
+  await expect(tail).toHaveAttribute("aria-pressed", "true");
+  await expect(tail).toBeFocused();
+  assert.equal(await list.evaluate(el => el.scrollTop), top);
+  await list.locator('[data-category-move="-1"]').last().press("Enter");
+  await expect(page.getByRole("button", { name: "上移 系列30", exact: true })).toBeFocused();
+  await done.click();
+  await expect(page.locator('[data-category="系列30"]')).toHaveCount(0);
+  await manage.tap();
+  await page.goBack();
+  await expect(dialog).toBeHidden();
+  await page.locator("[data-route=collection]").click();
+  await expect(manage).toBeVisible();
+  await expect(dialog).toBeHidden();
+});
+
+test("profile collection entry opens by Enter or Space and still works by pointer", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "my");
+  const link = page.locator(".portrait-link");
+  await expect(link).toHaveAccessibleName("打开收藏库");
+  for (const key of ["Enter", "Space"]) {
+    await link.press(key);
+    await expect(page.locator("#collectionSearch")).toBeVisible();
+    await page.goBack();
+    await expect(link).toBeVisible();
+  }
+  await link.click();
+  await expect(page.locator("#collectionSearch")).toBeVisible();
+});
+
 test("month activity searches normalize full-width names and combine words across fields", async t => {
   const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
   await page.evaluate(async () => {
@@ -737,10 +837,10 @@ test("month activity searches normalize full-width names and combine words acros
   await expect(page.locator(".activity-summary")).toContainText("匹配 1 笔 · 支出 ¥28");
   await page.evaluate(() => { location.hash = "#/collection?activity=2026-04"; });
   await expect(page.locator(".archive-intro h2")).toContainText("新增收藏");
-  await search.fill("模型 rx-78");
+  await search.fill("2026-04 模型 rx-78");
   await expect(page.locator(".activity-summary")).toContainText("匹配 2 件 · 实付净额 ¥320");
   await page.locator("[data-go=collection]").click();
-  for (const query of ["模型 rx-78", "rx-78 模型", "rx-78 2026.04.01"]) {
+  for (const query of ["模型 rx-78", "rx-78 模型", "rx-78 2026.04.01", "2026-04 模型 rx-78", "2026 年 4 月 rx-78"]) {
     await page.locator("#collectionSearch").fill(query);
     await page.locator("#collectionSearchButton").click();
     await expect(page.locator("#collectionResultCount")).toContainText("当前显示 2 件");
@@ -750,7 +850,7 @@ test("month activity searches normalize full-width names and combine words acros
   await expect(page.locator(".activity-summary")).toContainText("匹配 1 笔 · 支出 ¥28");
   await page.evaluate(() => { Object.assign(state, { lifeYear: 2026, lifePeriod: "year", lifeCategory: "食" }); });
   await page.locator("[data-go=life]").click();
-  for (const query of ["2026-04-01 中山公园", "中山公园 2026.4.1", "cafe12 2026/4/1"]) {
+  for (const query of ["2026-04-01 中山公园", "中山公园 2026.4.1", "cafe12 2026/4/1", "2026-04 中山公园", "２０２６年４月 cafe12"]) {
     await page.locator("#lifeSearch").fill(query);
     await expect(page.locator("#lifeExpenseResults .list-meta")).toContainText("匹配 1 笔 · 支出 ¥28");
   }

@@ -470,20 +470,31 @@
     return categoryKey(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
   }
 
-  // Treat a full calendar date as one term. A number inside a product code
-  // should never match just because it appears in the year or month.
-  function matchesSearchDay(word, date, parts) {
+  function joinSearchDates(text) {
+    return text
+      .replace(/(^|\s)([0-9０-９]{4})\s*[年./／．\-－]\s*([0-9０-９]{1,2})\s*[月./／．\-－]\s*([0-9０-９]{1,2})(?:\s*[日号])?(?=\s|$)/g, "$1$2-$3-$4")
+      .replace(/(^|\s)([0-9０-９]{4})\s*([年./／．\-－])\s*([0-9０-９]{1,2})(?:\s*月)?(?=\s|$)/g, "$1$2$3$4");
+  }
+
+  function normalizeSearchQuery(search) {
+    return joinSearchDates(categoryKey(search));
+  }
+
+  // Match only a delimited year-month or a complete date. Bare numbers are
+  // still names or identifiers, and January must not match October.
+  function matchesSearchDate(word, date, parts) {
     if (!/^\d{4}[-/.年]/.test(word)) return false;
     const key = receiptDateKey(word);
-    return key?.length === 10 && (key === date || Boolean(parts?.some(part => part.date === key)));
+    if (!key) return false;
+    const matches = value => value === key || (key.length === 7 && value?.startsWith(key + "-"));
+    return Boolean(matches(date) || parts?.some(part => matches(part.date)));
   }
 
   function matchesRecordTerms(row, terms, date, activity = false) {
     const fields = [row.name, row.category, row.note, row.series, row.preorderShop, row.store, row.shop];
-    // Preserve partial date and identifier lookups in the monthly list.
-    if (activity) fields.push(row.buyer, row.id, date);
+    if (activity) fields.push(row.buyer, row.id);
     const text = categoryKey(fields.join(" "));
-    return terms.every(term => text.includes(term) || matchesSearchDay(term, date));
+    return terms.every(term => text.includes(term) || matchesSearchDate(term, date));
   }
 
   function ledgerPartTypes(row) {
@@ -545,7 +556,7 @@
       const labelled = word.startsWith("运单号:");
       const code = trackingKey(word);
       if (labelled && code) terms.push({ tracking: code });
-      else if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(word)) terms.push(word);
+      else if (/^\d{4}-\d{1,2}(?:-\d{1,2})?$/.test(word)) terms.push(word);
       else if (/^[a-z0-9]+$/.test(code) && /\d{6}/.test(code)) terms.push({ tracking: code, literal: word });
       else terms.push(word);
     }
@@ -554,7 +565,7 @@
   }
 
   function matchesLedgerRow(row, search, { includePartDates = true } = {}) {
-    const query = categoryKey(search);
+    const query = normalizeSearchQuery(search);
     if (!query) return true;
     const buyer = row.sourceType === "buyer";
     const id = buyer ? categoryKey(row.sourceId) : "";
@@ -573,7 +584,7 @@
       if (term.tracking && trackingKey(row.tracking).includes(term.tracking)) return true;
       const word = typeof term === "string" ? term : term.literal;
       if (!word) return false;
-      return text.includes(word) || matchesSearchDay(word, row.date, includePartDates ? row.parts : null)
+      return text.includes(word) || matchesSearchDate(word, row.date, includePartDates ? row.parts : null)
         || (buyer && (word === id || (word.length >= 4 && id.endsWith(word))));
     });
   }
@@ -623,9 +634,7 @@
   // components and let the user choose if either date would be lost.
   function parseReceiptQuery(query) {
     const original = String(query ?? "").trim();
-    const terms = separateSearchFields(original, true).trim().replace(/([#＃])\s+/g, "$1")
-      .replace(/(^|\s)([0-9０-９]{4})\s*[年./／．\-－]\s*([0-9０-９]{1,2})\s*[月./／．\-－]\s*([0-9０-９]{1,2})(?:\s*[日号])?(?=\s|$)/g, "$1$2-$3-$4")
-      .replace(/(^|\s)([0-9０-９]{4})\s*([年./／．\-－])\s*([0-9０-９]{1,2})(?:\s*月)?(?=\s|$)/g, "$1$2$3$4")
+    const terms = joinSearchDates(separateSearchFields(original, true).trim().replace(/([#＃])\s+/g, "$1"))
       .replace(/(^|\s)([0-9０-９]{1,2})\s*月\s*([0-9０-９]{1,2})\s*[日号](?=\s|$)/g, "$1$2月$3日")
       .replace(/(^|\s)([0-9０-９]{1,2})\s+月(?=\s|$)/g, "$1$2月")
       .split(/\s+/);
@@ -747,7 +756,7 @@
   function filterCollectionRecords(records, options = {}) {
     const statuses = Array.isArray(options.statuses) ? options.statuses : [];
     const categories = Array.isArray(options.categories) ? options.categories.map(categoryKey) : [];
-    const terms = categoryKey(options.search).split(" ").filter(Boolean);
+    const terms = normalizeSearchQuery(options.search).split(" ").filter(Boolean);
     return (Array.isArray(records) ? records : []).filter((record) => {
       const matchesStatus = matchesCollectionStatus(record, statuses);
       const matchesCategory = categories.length === 0 || categories.includes(categoryKey(record?.category));
@@ -1075,6 +1084,7 @@
     trackingKey,
     matchesReceiptMonth,
     matchesLedgerRow,
+    normalizeSearchQuery,
     matchesRecordTerms,
     ledgerPartTypes,
     receiptMonth,

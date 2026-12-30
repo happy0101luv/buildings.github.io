@@ -123,7 +123,6 @@ const state = {
   dashboardTrendExpanded: false,
   ...initialCollectionFilters(),
   collectionCategories: [],
-  categoryManagerOpen: false,
   collectionView: "list",
   editingId: "",
   editingExpenseId: "",
@@ -1098,7 +1097,7 @@ function filterBuyerOrders(orders, search, journal) {
     return MiniProgramData.matchesLedgerRow({
       ...row, sourceType: "buyer", sourceId: order.id, date: order.dealDate, name: order.name, buyer: order.buyer, tracking: order.tracking, channel: order.channel,
       orderStatus: row?.orderStatus || MiniBuyerBackup.summary(order).status,
-      note: [row?.note, order.note, order.store, order.dealDate, MiniBuyerBackup.channels[order.channel], order.archived && "已归档"].filter(Boolean).join(" ")
+      note: [row?.note, order.note, order.store, MiniBuyerBackup.channels[order.channel], order.archived && "已归档"].filter(Boolean).join(" ")
     }, search, { includePartDates: false });
   });
 }
@@ -1147,7 +1146,7 @@ function activityView(month, journal) {
   }[state.route];
   rows.sort((a, b) => date(b).localeCompare(date(a)));
   const search = history.state?.activitySearch || "";
-  const needle = MiniProgramData.categoryKey(search);
+  const needle = MiniProgramData.normalizeSearchQuery(search);
   const terms = needle.split(" ");
   const filtered = state.route === "buyer-orders" ? filterBuyerOrders(rows, search, journal)
     : needle ? rows.filter(row => MiniProgramData.matchesRecordTerms(row, terms, date(row), true)) : rows;
@@ -2487,27 +2486,97 @@ function collectionView() {
     <div class="list-meta"><span id="collectionResultCount" aria-live="polite">${dateIssue ? "请先确认成交日期" : "当前显示 " + totalCount + " 件"}</span><div class="view-switch"><button type="button" data-list-view="list" class="${state.collectionView === "list" ? "active" : ""}">清单</button><button type="button" data-list-view="grid" class="${state.collectionView === "grid" ? "active" : ""}">展柜</button></div></div>
     ${coverAudit ? `<p class="collection-cover-status" id="collectionCoverStatus" role="status">${collectionCoverProgress()}</p>` : ""}
     ${dateIssue ? "" : filtered.length ? `<div class="record-list ${state.collectionView}">${filtered.map(renderRecord).join("")}</div>` : `<div class="empty-state collection-empty"><p>${emptyMessage}${alternatives}</p></div>`}
-    ${state.categoryManagerOpen ? categoryManagerView() : ""}
   </section>`;
 }
 
+function categoryManagerRows() {
+  return state.collectionCategories.map((category, index) => `<div class="category-manager-row ${category.hidden ? "is-hidden" : ""}">
+    <div><strong>${escapeHtml(category.name)}</strong>${category.hidden ? "<small>已隐藏</small>" : ""}</div>
+    <div class="category-manager-actions">
+      <button type="button" data-category-move="-1" data-category-index="${index}" aria-label="上移 ${escapeHtml(category.name)}" ${index === 0 ? "disabled" : ""}><i data-lucide="arrow-up"></i></button>
+      <button type="button" data-category-move="1" data-category-index="${index}" aria-label="下移 ${escapeHtml(category.name)}" ${index === state.collectionCategories.length - 1 ? "disabled" : ""}><i data-lucide="arrow-down"></i></button>
+      <button class="category-visibility" type="button" data-category-visibility="${index}" aria-pressed="${category.hidden}" aria-label="${category.hidden ? "显示" : "隐藏"}分类 ${escapeHtml(category.name)}">${category.hidden ? "显示" : "隐藏"}</button>
+    </div>
+  </div>`).join("");
+}
+
 function categoryManagerView() {
-  return `<div class="category-manager-backdrop" id="categoryManagerBackdrop" tabindex="-1">
-    <section class="category-manager-sheet" role="dialog" aria-modal="true" aria-labelledby="categoryManagerTitle">
+  return `<dialog class="category-manager-backdrop" id="categoryManagerBackdrop" aria-labelledby="categoryManagerTitle">
+    <section class="category-manager-sheet">
       <header class="category-manager-head"><div><h2 id="categoryManagerTitle">分类标签</h2><p>调整展示顺序，隐藏不常用分类</p></div><button id="closeCategoryManager" type="button" aria-label="关闭分类管理"><i data-lucide="x"></i></button></header>
-      <div class="category-manager-list">
-        ${state.collectionCategories.map((category, index) => `<div class="category-manager-row ${category.hidden ? "is-hidden" : ""}">
-          <div><strong>${escapeHtml(category.name)}</strong>${category.hidden ? "<small>已隐藏</small>" : ""}</div>
-          <div class="category-manager-actions">
-            <button type="button" data-category-move="-1" data-category-index="${index}" aria-label="上移 ${escapeHtml(category.name)}" ${index === 0 ? "disabled" : ""}><i data-lucide="arrow-up"></i></button>
-            <button type="button" data-category-move="1" data-category-index="${index}" aria-label="下移 ${escapeHtml(category.name)}" ${index === state.collectionCategories.length - 1 ? "disabled" : ""}><i data-lucide="arrow-down"></i></button>
-            <button class="category-visibility" type="button" data-category-visibility="${index}" aria-pressed="${category.hidden}" aria-label="${category.hidden ? "显示" : "隐藏"}分类 ${escapeHtml(category.name)}">${category.hidden ? "显示" : "隐藏"}</button>
-          </div>
-        </div>`).join("")}
-      </div>
+      <div class="category-manager-list">${categoryManagerRows()}</div>
       <footer class="category-manager-foot"><button class="category-reset" id="resetCategories" type="button">恢复默认</button><button class="category-done" id="finishCategoryManager" type="button">完成</button></footer>
     </section>
-  </div>`;
+  </dialog>`;
+}
+
+// Keep the sheet out of the scrolling list. Its lifetime ends with this view,
+// even if history navigation removes the dialog without a close event.
+function openCategoryManager(trigger) {
+  content.insertAdjacentHTML("beforeend", categoryManagerView());
+  const dialog = content.querySelector("#categoryManagerBackdrop");
+  const list = dialog.querySelector(".category-manager-list");
+  const first = dialog.querySelector("#closeCategoryManager");
+  const last = dialog.querySelector("#finishCategoryManager");
+  // WebKit may apply :focus-visible to focus assigned by showModal() after a tap.
+  dialog.toggleAttribute("data-pointer", trigger.detail > 0);
+  dialog.addEventListener("pointerdown", () => dialog.setAttribute("data-pointer", ""));
+  const close = () => {
+    dialog.close();
+    refreshCollectionFilters();
+    if (!dialog.hasAttribute("data-pointer")) content.querySelector("#manageCategories")?.focus({ preventScroll: true });
+  };
+  first.addEventListener("click", close);
+  last.addEventListener("click", close);
+  dialog.addEventListener("cancel", event => { event.preventDefault(); close(); });
+  dialog.addEventListener("click", event => { if (event.target === dialog) close(); });
+  dialog.addEventListener("keydown", event => {
+    dialog.removeAttribute("data-pointer");
+    if (event.key !== "Tab") return;
+    const boundary = event.shiftKey ? first : last;
+    if (event.target !== boundary) return;
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus({ preventScroll: true });
+  });
+
+  async function update(reason, selector) {
+    const saved = await saveCollectionCategories(reason);
+    if (!dialog.isConnected) return;
+    if (!saved) return close();
+    const top = list.scrollTop;
+    list.innerHTML = categoryManagerRows();
+    window.lucide?.createIcons?.();
+    list.scrollTop = top;
+    const target = dialog.querySelector(selector);
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }
+  list.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    if (button.hasAttribute("data-category-move")) {
+      const from = Number(button.dataset.categoryIndex);
+      const delta = Number(button.dataset.categoryMove);
+      const to = from + delta;
+      state.collectionCategories = MiniProgramData.moveCategoryConfig(state.collectionCategories, from, delta);
+      const direction = state.collectionCategories[to + delta] ? delta : -delta;
+      return update("调整分类顺序", `[data-category-index="${to}"][data-category-move="${direction}"]`);
+    }
+    const index = Number(button.dataset.categoryVisibility);
+    const result = MiniProgramData.toggleCategoryVisibility(state.collectionCategories, index);
+    if (!result.category) return;
+    state.collectionCategories = result.categories;
+    if (result.hidden && state.collectionCategory === result.category.name) state.collectionCategory = "全部分类";
+    return update(result.hidden ? "隐藏分类" : "显示分类", `[data-category-visibility="${index}"]`);
+  });
+  dialog.querySelector("#resetCategories").addEventListener("click", () => {
+    state.collectionCategories = MiniProgramData.normalizeCategoryConfig([], state.records, DEFAULT_COLLECTION_CATEGORIES);
+    state.collectionCategory = "全部分类";
+    list.scrollTop = 0;
+    return update("恢复默认分类", "#resetCategories");
+  });
+  window.lucide?.createIcons?.();
+  dialog.showModal();
 }
 
 function upcomingPayments(days = 30) {
@@ -2853,7 +2922,7 @@ function profileView() {
     ${profileVersionMarkup()}
     ${profileSavingsCard()}
     <p class="profile-section-title">收藏画像</p>
-    <div class="collection-portrait"><p class="eyebrow">MY COLLECTION</p><h3>${escapeHtml(count ? `${favorite}收藏者` : "等待第一件收藏")}</h3><p>${count ? `最常收藏 ${favorite}` : "从第一件藏品开始生成收藏画像"}</p><div class="portrait-stats"><div><strong>${count}</strong><span>件收藏</span></div><div><strong>${yearCount}</strong><span>今年新增</span></div><div><strong>${preorders}</strong><span>仍在预定</span></div></div><div class="portrait-actions"><div class="portrait-link" data-go="collection" role="button" tabindex="0">打开收藏库 <b>›</b></div><button type="button" data-go="collection-wall">生成收藏墙</button></div></div>
+    <div class="collection-portrait"><p class="eyebrow">MY COLLECTION</p><h3>${escapeHtml(count ? `${favorite}收藏者` : "等待第一件收藏")}</h3><p>${count ? `最常收藏 ${favorite}` : "从第一件藏品开始生成收藏画像"}</p><div class="portrait-stats"><div><strong>${count}</strong><span>件收藏</span></div><div><strong>${yearCount}</strong><span>今年新增</span></div><div><strong>${preorders}</strong><span>仍在预定</span></div></div><div class="portrait-actions"><button type="button" class="portrait-link" data-go="collection">打开收藏库 <b aria-hidden="true">›</b></button><button type="button" data-go="collection-wall">生成收藏墙</button></div></div>
     <button type="button" class="profile-ledger-link" data-go="collection-ledger"><i data-lucide="receipt-text"></i><span>收藏账单</span><i data-lucide="chevron-right"></i></button>
     ${state.buyerOrders?.length ? `<button type="button" class="profile-ledger-link" data-go="buyer-orders"><i data-lucide="package"></i><span>买手订单 · ${state.buyerOrders.length} 单</span><i data-lucide="chevron-right"></i></button>` : ""}
     <p class="profile-section-title">购买计划</p>
@@ -3244,7 +3313,6 @@ function render({ keepScroll = false } = {}) {
       : Boolean(state.editingId) && !state.records.some(record => String(record.id) === state.editingId);
   }
   floatingAdd.hidden = !["life", "dashboard", "collection"].includes(state.route);
-  floatingAdd.classList.toggle("receipts-add", state.route === "collection" && state.collectionStatus === "已卖出");
   floatingAdd.setAttribute("aria-label", state.route === "life" ? "新增支出" : "新增收藏");
   const activeTab = activeNavigationRoute();
   tabbar.querySelectorAll("button").forEach((button) => { button.classList.toggle("active", button.dataset.route === activeTab); if (button.dataset.route === activeTab) button.setAttribute("aria-current", "page"); else button.removeAttribute("aria-current"); });
@@ -3544,47 +3612,7 @@ function bindCollectionEvents() {
     Object.assign(state, MiniProgramData.resetCollectionFilters(state));
     refreshCollectionFilters();
   });
-  content.querySelector("#manageCategories")?.addEventListener("click", () => {
-    state.categoryManagerOpen = true;
-    refreshCollectionFilters();
-  });
-  const closeManager = () => {
-    state.categoryManagerOpen = false;
-    refreshCollectionFilters("#manageCategories");
-  };
-  content.querySelector("#closeCategoryManager")?.addEventListener("click", closeManager);
-  content.querySelector("#finishCategoryManager")?.addEventListener("click", closeManager);
-  const managerBackdrop = content.querySelector("#categoryManagerBackdrop");
-  managerBackdrop?.addEventListener("click", (event) => {
-    if (event.target.id === "categoryManagerBackdrop") closeManager();
-  });
-  managerBackdrop?.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeManager();
-  });
-  content.querySelector("#closeCategoryManager")?.focus({ preventScroll: true });
-  content.querySelectorAll("[data-category-move]").forEach((button) => button.addEventListener("click", async () => {
-    const from = Number(button.dataset.categoryIndex);
-    const next = MiniProgramData.moveCategoryConfig(state.collectionCategories, from, Number(button.dataset.categoryMove));
-    if (next.every((category, index) => category.name === state.collectionCategories[index]?.name)) return;
-    state.collectionCategories = next;
-    await saveCollectionCategories("调整分类顺序");
-    refreshCollectionFilters();
-  }));
-  content.querySelectorAll("[data-category-visibility]").forEach((button) => button.addEventListener("click", async () => {
-    const index = Number(button.dataset.categoryVisibility);
-    const result = MiniProgramData.toggleCategoryVisibility(state.collectionCategories, index);
-    if (!result.category) return;
-    state.collectionCategories = result.categories;
-    if (result.hidden && state.collectionCategory === result.category.name) state.collectionCategory = "全部分类";
-    await saveCollectionCategories(result.hidden ? "隐藏分类" : "显示分类");
-    refreshCollectionFilters();
-  }));
-  content.querySelector("#resetCategories")?.addEventListener("click", async () => {
-    state.collectionCategories = MiniProgramData.normalizeCategoryConfig([], state.records, DEFAULT_COLLECTION_CATEGORIES);
-    state.collectionCategory = "全部分类";
-    await saveCollectionCategories("恢复默认分类");
-    refreshCollectionFilters();
-  });
+  content.querySelector("#manageCategories")?.addEventListener("click", openCategoryManager);
   observeCollectionCovers();
   scheduleCoverWarmup();
   if (pendingCoverAuditResult) {
