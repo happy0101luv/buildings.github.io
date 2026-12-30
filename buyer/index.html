@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.4.16">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.16">
-  <link rel="modulepreload" href="./records.js?v=1.4.16">
-  <link rel="modulepreload" href="./app.js?v=1.4.16">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.16"></script>
-  <script defer src="./start.js?v=1.4.16"></script>
+  <link rel="stylesheet" href="./styles.css?v=1.4.17">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.17">
+  <link rel="modulepreload" href="./records.js?v=1.4.17">
+  <link rel="modulepreload" href="./app.js?v=1.4.17">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.17"></script>
+  <script defer src="./start.js?v=1.4.17"></script>
 </head>
 <body>
   <header class="site-header">
@@ -62,8 +62,15 @@
         <button data-filter="all" type="button" aria-pressed="true" title="不含已取消和已归档订单">全部在用</button><button data-filter="unsold" type="button">待卖出</button><button data-filter="ship" type="button">待发货</button><button data-filter="confirm" type="button">待确认</button><button data-filter="payout" type="button">待到账</button><button data-filter="review" type="button">待核对</button><button data-filter="settled" type="button">已结算</button><button data-filter="cancelled" type="button">已取消</button><button data-filter="archived" type="button">已归档</button>
       </nav>
       <div class="storage-notice" id="storageNotice" hidden><span id="storageNoticeText" role="status"></span><button class="text-button" id="retryRecords" type="button" hidden>重试读取</button></div>
+      <div class="filter-context" id="filterContext" hidden>
+        <span id="filterExplanation"></span>
+        <button class="text-button" type="button" id="showFilterGroup"></button>
+      </div>
       <div class="order-selection-bar" id="orderSelectionBar" hidden>
-        <p id="selectedOrderCount" role="status">已选 0 单</p>
+        <div class="selection-status">
+          <p id="selectedOrderCount" role="status">已选 0 单</p>
+          <button class="text-button" type="button" id="keepMatchingOrders" hidden>只保留当前</button>
+        </div>
         <div class="order-selection-actions">
           <button class="button button-light" type="button" id="selectMatchingOrders">全选当前结果</button>
           <button class="text-button" type="button" id="clearOrderSelection">清空</button>

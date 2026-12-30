@@ -1329,6 +1329,111 @@ test("identical same-day payments remain distinct in both journals and open the 
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 63000);
 });
 
+test("buyer filters distinguish selected matches, other orders and all orders in a task", async t => {
+  const context = await contextFor(t, {serviceWorkers:"block", viewport:{width:320,height:690}});
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (let i=1; i<=4; i++) {
+      const settled = i < 3;
+      await saveRecord(normalizeRecord({ id:crypto.randomUUID(), name:"商品" + i, buyer:"顾客" + i, cost:20000,
+        purchaseDate:"2026-01-01", sold:true, price:32000, channel:"xianyu", dealDate:"2026-02-01",
+        shippedDate:"2026-02-02", sellerPostage:0, mailMode:"collect", shippingBasis:"by-method",
+        confirmedDate:settled ? "2026-02-03" : "", payoutDate:settled ? "2026-02-04" : "", payoutAmount:settled ? 31500 : null }));
+    }
+  });
+  await page.reload();
+  await page.locator("#profitPeriod").selectOption("2026-02");
+  const count = page.locator("#selectedOrderCount");
+  const search = page.locator('.buyer-control input[placeholder="搜商品、买家、店铺或单号"]');
+  await page.locator("#filters [data-filter=settled]").click();
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await expect(count).toContainText("已选 2 单 · 当前 2 单");
+  await search.fill("商品1");
+  await page.locator(".overview-actions [data-filter=confirm]").click();
+  await expect(page.locator("#filterExplanation")).toContainText("关键词筛选，匹配 0 单");
+  await expect(page.locator("#showFilterGroup")).toHaveText("查看全部待确认（2 单）");
+  await expect(count).toContainText("当前 0 单 · 其他 2 单");
+  await expect(page.locator("#keepMatchingOrders")).toBeHidden();
+  await page.locator("#showFilterGroup").click();
+  await expect(page.locator("#recordList .record-card")).toHaveCount(2);
+  await expect(page.locator("#profitPeriod")).toHaveValue("2026-02");
+  await expect(page.locator("#filters [data-filter=confirm]")).toHaveAttribute("aria-pressed","true");
+  await expect(search).toHaveValue("");
+  await page.locator("#selectMatchingOrders").click();
+  await expect(count).toHaveText("已选 4 单 · 当前 2 单 · 其他 2 单");
+  await page.locator("#openProfitBoard").click();
+  await expect(page.locator("#profitBoardSummary")).toContainText("含其他结果 2 单");
+  await expect(page.locator("#selectedProfitTotal")).toHaveText("+¥230.00");
+  await page.locator("[data-close=profitBoard]").click();
+  await page.locator("[data-select-order]").first().uncheck();
+  await page.locator("#keepMatchingOrders").click();
+  await expect(count).toHaveText("已选 1 单 · 当前 1 单 · 其他 0 单");
+  await expect(page.locator("[data-select-order]:checked")).toHaveCount(1);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+});
+
+test("bulk selection counts matching orders beyond the visible page", async t => {
+  const context = await contextFor(t, {serviceWorkers:"block"});
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (let i=1; i<=32; i++) await saveRecord(normalizeRecord({id:crypto.randomUUID(),
+      name:"样品"+i, purchaseDate:"2026-01-01", cost:1000}));
+  });
+  await page.reload();
+  await expect(page.locator("#recordList .record-card")).toHaveCount(30);
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await expect(page.locator("#selectedOrderCount")).toHaveText("已选 32 单 · 当前 32 单 · 其他 0 单");
+  await expect(page.locator("[data-select-order]:checked")).toHaveCount(30);
+  await page.locator('.buyer-control input[placeholder="搜商品、买家、店铺或单号"]').fill("样品3");
+  await expect(page.locator("#selectedOrderCount")).toContainText("当前 4 单 · 其他 28 单");
+  await page.locator("#keepMatchingOrders").click();
+  await expect(page.locator("#selectedOrderCount")).toContainText("已选 4 单 · 当前 4 单");
+  await page.locator("#clearOrderSelection").click();
+  await expect(page.locator("#openProfitBoard")).toBeDisabled();
+});
+
+test("identical profit rows show the right suffix and preserve the board after viewing the original purchase", async t => {
+  const context = await contextFor(t, {serviceWorkers:"block"});
+  const mini = await open(context, "wanwu");
+  await mini.evaluate(async () => {
+    await persistAllData([MiniInvestment.prepareRecord({ id:"toy-0", name:"同款", quantity:2, price:400, paid:400,
+      status:"已入库", category:"其他", date:"2026-01-01" }, null, todayValue())], [], "多选测试");
+  });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    for (let i=0; i<2; i++) await saveRecord(normalizeRecord({ id:crypto.randomUUID(), collectionId:"toy-0",
+      collectionUnits:1, name:"同款", buyer:"小林", cost:20000, purchaseDate:"2026-01-01", sold:true,
+      price:32000, channel:"xianyu", dealDate:"2026-02-01", shippedDate:"2026-02-02", confirmedDate:"2026-02-03",
+      payoutDate:"2026-02-04", payoutAmount:31500, sellerPostage:0, mailMode:"collect", shippingBasis:"by-method" }));
+  });
+  await page.reload();
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#openProfitBoard").click();
+  const rows = page.locator("[data-profit-record]");
+  await expect(rows).toHaveCount(2);
+  const id = await rows.last().getAttribute("data-profit-record");
+  await expect(rows.last()).toContainText("小林 · #" + id.slice(-6));
+  await rows.last().click();
+  await expect(page.locator("#orderDetail .dialog-kicker")).toContainText("#" + id.slice(-6));
+  await page.locator("[data-original-item]").click();
+  await page.waitForSelector(".inv-detail");
+  await page.goBack();
+  await expect(page.locator("#orderDetail[open] .dialog-kicker")).toContainText("#" + id.slice(-6));
+  await page.locator("[data-close=orderDetail]").click();
+  await expect(page.locator("#profitBoard[open] [data-profit-record]")).toHaveCount(2);
+  await page.locator("[data-close=profitBoard]").click();
+  await expect(page.locator("[data-select-order]:checked")).toHaveCount(2);
+});
+
 test("buyer status changes keep the toolbar and scroll position stable until the latest query completes", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:1440,height:730}, isMobile:false });
   const page = await open(context, "buyer");

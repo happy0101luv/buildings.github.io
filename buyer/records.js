@@ -612,14 +612,15 @@ export function searchOrderCards(cards, { filter = 'all', channel = '', query = 
   return cards.filter(card => matchesCard(card, filter, channel, words));
 }
 
-export function getDashboard({ filter = 'all', channel = '', query = '', limit = 30, signal } = {}) {
+export function getDashboard({ filter = 'all', channel = '', query = '', limit = 30, signal, includeMatchingIds = false } = {}) {
   return useStores(['state', 'cards'], 'readonly', (transaction, result) => {
     const snapshot = transaction.objectStore('state').get('current');
     const words = queryWords(query);
     snapshot.onsuccess = () => {
       const overview = snapshot.result;
       const count = filter === 'all' ? overview.total - overview.counts.cancelled - overview.counts.archived : overview.counts[filter];
-      const knownCount = !channel && !words.length ? count : null;
+      const knownCount = !channel && !words.length && !includeMatchingIds ? count : null;
+      const matchingIds = includeMatchingIds ? new Set() : undefined;
       const items = [];
       let matched = 0;
       const request = transaction.objectStore('cards').index('order').openCursor();
@@ -627,11 +628,12 @@ export function getDashboard({ filter = 'all', channel = '', query = '', limit =
         const cursor = request.result;
         if (!cursor || (knownCount != null && items.length >= Math.min(knownCount, limit))) {
           const total = knownCount ?? matched;
-          result({ overview, items, total, more: total > items.length });
+          result({ overview, items, total, more: total > items.length, matchingIds });
           return;
         }
         if (matchesCard(cursor.value, filter, channel, words)) {
           matched += 1;
+          matchingIds?.add(cursor.value.id);
           if (items.length < limit) items.push(cursor.value);
         }
         cursor.continue();

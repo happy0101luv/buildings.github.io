@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.16';
-import * as legacyRecords from './records.js?v=1.4.16';
+} from './records.js?v=1.4.17';
+import * as legacyRecords from './records.js?v=1.4.17';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,8 +37,8 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.16') : legacyRecords;
-const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.17') : legacyRecords;
+const { getDashboard, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
 const workspaceListKey = 'buyer-workspace-list';
@@ -102,7 +102,6 @@ let dashboardKey = dashboard ? JSON.stringify(['all', '', '']) : '';
 let fromCache = Boolean(dashboard);
 const selectedOrderIds = new Set();
 let selectingOrders = false;
-let bulkSelection;
 let profitBoardRead;
 let profitBoardMarkup = '';
 
@@ -267,7 +266,7 @@ function renderCard(record) {
   const id = escapeHtml(record.id);
   return `<article class="record-card">
     <div class="card-heading"><div class="card-name">
-    ${selectingOrders ? `<label class="card-checkbox"><input type="checkbox" data-select-order="${id}" aria-label="选择 ${escapeHtml(record.name)}"></label>` : ''}
+    ${selectingOrders ? `<label class="card-checkbox"><input type="checkbox" data-select-order="${id}" aria-label="选择 ${escapeHtml(record.name)} · ${escapeHtml(record.buyer || '未填买家')} · #${escapeHtml(record.id.slice(-6))}"></label>` : ''}
     <h3><button class="card-title" type="button" data-record="${id}">${escapeHtml(record.name)}</button></h3></div>
     <div class="card-badges"><span class="badge ${status}">${statusLabels[status]}</span>${wechatBadge}${afterSaleBadge}</div></div>
     <p class="card-meta">${escapeHtml(meta)} · <span class="card-suffix">#${escapeHtml(record.id.slice(-6))}</span></p>
@@ -303,6 +302,19 @@ function renderEstimatedTotal(amountId, countId, amount, count) {
   if (total.textContent !== formatted) total.textContent = formatted;
   if (description.textContent !== countLabel) description.textContent = countLabel;
   total.className = moneyClass(amount);
+}
+
+function renderFilterContext(criteria, view) {
+  const notice = byId('filterContext');
+  const active = [criteria.query && '关键词', criteria.channel && (channels[criteria.channel] || '渠道')].filter(Boolean);
+  const counts = view?.overview.counts;
+  const total = criteria.filter === 'all' && counts
+    ? view.overview.total - counts.cancelled - counts.archived : counts?.[criteria.filter];
+  notice.hidden = !active.length || !view?.overview.complete || !total || total <= view.total;
+  if (notice.hidden) return;
+  const label = statusLabels[criteria.filter] || '在用订单';
+  byId('filterExplanation').textContent = `已按${active.join('和')}筛选，匹配 ${view.total} 单`;
+  byId('showFilterGroup').textContent = `查看全部${label}（${total} 单）`;
 }
 
 function renderList() {
@@ -345,12 +357,14 @@ function renderList() {
   const switching = waitingForList && !view && dashboard && !readError;
   list.setAttribute('aria-busy', String(waitingForList));
   list.inert = Boolean(switching);
+  byId('filterContext').inert = Boolean(switching);
   if (switching) {
     byId('loadMoreRecords').disabled = true;
     renderStorageNotice();
     renderOrderSelection();
     return;
   }
+  renderFilterContext(criteria, view);
   const visible = view?.items ?? [];
   byId('listCount').textContent = view ? `${view.overview.complete ? '' : '已整理 '}${view.total} 件商品` : '';
   let markup;
@@ -375,19 +389,33 @@ function renderList() {
   renderOrderSelection();
 }
 
+// Count the entire filtered set, even when only the first page has been rendered.
+function selectionScope() {
+  if (!selectingOrders || fromCache || waitingForList || readError ||
+      dashboardKey !== listCriteria().key || !dashboard?.overview.complete) return null;
+  if (dashboard.matchingIds) return dashboard.matchingIds;
+  return dashboard.more ? null : new Set(dashboard.items.map(row => row.id));
+}
+
 function renderOrderSelection() {
   const toggle = byId('toggleOrderSelection');
   toggle.textContent = selectingOrders ? '结束多选' : '多选订单';
   toggle.setAttribute('aria-pressed', String(selectingOrders));
   byId('orderSelectionBar').hidden = !selectingOrders;
   if (!selectingOrders) return;
+  const ids = selectionScope();
   const count = selectedOrderIds.size;
-  byId('selectedOrderCount').textContent = `已选 ${count} 单`;
-  byId('selectMatchingOrders').textContent = bulkSelection ? '正在全选…' : '全选当前结果';
-  byId('selectMatchingOrders').disabled = Boolean(bulkSelection) || fromCache || waitingForList
-    || dashboardKey !== listCriteria().key || !dashboard?.overview.complete || !dashboard.total;
-  byId('clearOrderSelection').disabled = !count && !bulkSelection;
-  byId('openProfitBoard').disabled = !count || Boolean(bulkSelection);
+  let current = 0;
+  if (ids) for (const id of selectedOrderIds) if (ids.has(id)) current++;
+  const other = count - current;
+  const scope = ids ? `当前 ${current} 单 · 其他 ${other} 单` : waitingForList ? '正在筛选…' : '范围待核对';
+  byId('selectedOrderCount').textContent = `已选 ${count} 单` + (count ? ' · ' + scope : '');
+  const keep = byId('keepMatchingOrders');
+  keep.hidden = !ids || !current || !other;
+  keep.setAttribute('aria-label', `只保留当前结果中已选的 ${current} 单`);
+  byId('selectMatchingOrders').disabled = !ids?.size || current === ids.size;
+  byId('clearOrderSelection').disabled = !count;
+  byId('openProfitBoard').disabled = !count || !ids;
   for (const checkbox of list.querySelectorAll('[data-select-order]')) {
     const checked = selectedOrderIds.has(checkbox.dataset.selectOrder);
     checkbox.checked = checked;
@@ -395,37 +423,27 @@ function renderOrderSelection() {
   }
 }
 
-function cancelBulkSelection() {
-  bulkSelection?.abort();
-  bulkSelection = undefined;
+function selectMatchingOrders() {
+  const ids = selectionScope();
+  if (!ids) return;
+  for (const id of ids) selectedOrderIds.add(id);
+  renderOrderSelection();
 }
 
-async function selectMatchingOrders() {
-  const controller = new AbortController();
-  cancelBulkSelection();
-  bulkSelection = controller;
-  const criteria = listCriteria();
+function keepMatchingOrders() {
+  const ids = selectionScope();
+  if (!ids || ![...selectedOrderIds].some(id => ids.has(id))) return;
+  for (const id of selectedOrderIds) if (!ids.has(id)) selectedOrderIds.delete(id);
   renderOrderSelection();
-  try {
-    const ids = await getMatchingOrderIds({ ...criteria, signal: controller.signal });
-    if (bulkSelection !== controller || criteria.key !== listCriteria().key || !selectingOrders) return;
-    for (const id of ids) selectedOrderIds.add(id);
-  } catch (error) {
-    if (bulkSelection === controller && error.name !== 'AbortError') notify(error.message);
-  } finally {
-    if (bulkSelection === controller) {
-      bulkSelection = undefined;
-      renderOrderSelection();
-    }
-  }
 }
 
 function orderProfitRow(record) {
   const settled = record.actual && record.profit != null;
   const label = settled ? '净收益' : record.profit != null ? '预计收益' : '收益待定';
   const details = [statusLabels[record.status], channels[record.channel]].filter(Boolean).join(' · ');
+  const identity = `${record.buyer || '未填买家'} · #${record.id.slice(-6)}`;
   return `<li><button class="profit-order" type="button" data-profit-record="${escapeHtml(record.id)}">
-    <span class="profit-order-name"><strong>${escapeHtml(record.name)}</strong><small>${escapeHtml(details)}</small></span>
+    <span class="profit-order-name"><strong>${escapeHtml(record.name)}</strong><small class="profit-order-meta">${escapeHtml(identity)}</small><small>${escapeHtml(details)}</small></span>
     <span class="profit-order-amount"><strong class="${moneyClass(record.profit)}">${formatMoney(record.profit, true)}</strong><small>${label}</small></span>
     <span class="op-chevron" aria-hidden="true">›</span></button></li>`;
 }
@@ -456,7 +474,9 @@ async function renderProfitBoard() {
     total.textContent = formatMoney(settled.length ? profit : null, true);
     total.className = moneyClass(profit);
     const pending = rows.length - settled.length - estimated.length;
-    summary.textContent = `已选 ${ids.length} 单 · ${settled.length} 单已结算${pending ? ` · ${pending} 单收益待定` : ''}`;
+    const matches = selectionScope();
+    const other = matches && ids.filter(id => !matches.has(id)).length;
+    summary.textContent = `已选 ${ids.length} 单${other ? `（含其他结果 ${other} 单）` : ''} · ${settled.length} 单已结算${pending ? ` · ${pending} 单收益待定` : ''}`;
     const markup = rows.map(orderProfitRow).join('');
     if (profitBoardMarkup !== markup) {
       orderList.innerHTML = markup;
@@ -483,7 +503,7 @@ async function refreshRecords() {
   const slowTimer = setTimeout(() => { if (controller === readController) { slowRead = true; renderStorageNotice(); } }, 550);
   let deadline;
   try {
-    const loading = getDashboard({ ...criteria, limit: pageLimit, signal: controller.signal });
+    const loading = getDashboard({ ...criteria, limit: pageLimit, includeMatchingIds: selectingOrders, signal: controller.signal });
     const waitLimit = new Promise((_, reject) => {
       deadline = setTimeout(() => {
         reject(new Error('本机记录读取超时，请重试。'));
@@ -515,9 +535,8 @@ async function refreshRecords() {
 
 function filterRecords(event) {
   // A short result may otherwise clamp window.scrollY while the filter is in view.
-  const top = list.getBoundingClientRect().top;
+  const top = byId('filters').getBoundingClientRect().bottom + parseFloat(getComputedStyle(byId('filters')).marginBottom);
   list.style.minHeight = window.scrollY > 0 && top > 0 ? `max(0px, calc(100dvh - ${top}px - 24px))` : '';
-  cancelBulkSelection();
   pageLimit = pageSize;
   readController?.abort();
   readController = undefined;
@@ -1236,6 +1255,7 @@ function renderOrderDetail(record, section) {
   openedDetail = view;
   detailPhotoUrls.forEach((url) => URL.revokeObjectURL(url));
   detailPhotoUrls = [];
+  orderDetail.querySelector('.dialog-kicker').textContent = '商品详情 · #' + record.id.slice(-6);
   byId('orderDetailTitle').textContent = record.name;
   const stage = statusOf(record);
   const status = record.archived ? 'archived' : stage;
@@ -1639,6 +1659,8 @@ orderDetailBody.addEventListener('click', event => {
     id: openedDetail.record.id, period: periodBoard.open ? selectedPeriod : '',
     shown: list.children.length, scroll: list.parentElement.scrollTop, detail: orderDetailBody.scrollTop,
     page: window.scrollY, limit: pageLimit,
+    selected: selectingOrders ? [...selectedOrderIds] : undefined,
+    profitScroll: profitBoard.open ? byId('profitBoardBody').scrollTop : undefined,
   };
   // WebKit can restore the URL without its history state on cross-document back.
   try { sessionStorage.setItem(returnKey, JSON.stringify({ href: location.href, target })); } catch {}
@@ -1664,6 +1686,11 @@ async function restoreBuyerReturn(target) {
   if (target.period && byId('profitPeriod').value === target.period) {
     await showPeriodOrders(target.shown);
     byId('periodRows').parentElement.scrollTop = target.scroll;
+  }
+  if (Number.isFinite(target.profitScroll) && selectedOrderIds.size) {
+    await openSelectedProfitBoard();
+    if (!profitBoard.open) return;
+    byId('profitBoardBody').scrollTop = target.profitScroll;
   }
   if (await openStoredRecord(target.id)) orderDetailBody.scrollTop = target.detail;
 }
@@ -1714,20 +1741,25 @@ periodBoard.addEventListener('close', () => { ++periodRead; byId('morePeriod').o
 window.addEventListener('scroll', () => {
   if (window.scrollY <= 0 && list.style.minHeight) list.style.minHeight = '';
 }, { passive: true });
+function clearListConditions(filter) {
+  search.value = '';
+  channelFilter.value = '';
+  syncBuyerControls(byId('main'));
+  setFilter(filter);
+}
+byId('showFilterGroup').addEventListener('click', () => clearListConditions(currentFilter));
 search.addEventListener('input', filterRecords);
 channelFilter.addEventListener('change', filterRecords);
 newButton.addEventListener('click', () => openEditor());
 byId('toggleOrderSelection').addEventListener('click', () => {
   selectingOrders = !selectingOrders;
-  if (!selectingOrders) {
-    cancelBulkSelection();
-    selectedOrderIds.clear();
-  }
-  renderList();
+  if (!selectingOrders) selectedOrderIds.clear();
+  if (selectingOrders && (dashboard?.more || waitingForList || fromCache)) void refreshRecords();
+  else renderList();
 });
 byId('selectMatchingOrders').addEventListener('click', selectMatchingOrders);
+byId('keepMatchingOrders').addEventListener('click', keepMatchingOrders);
 byId('clearOrderSelection').addEventListener('click', () => {
-  cancelBulkSelection();
   selectedOrderIds.clear();
   renderOrderSelection();
 });
@@ -1738,7 +1770,7 @@ list.addEventListener('change', (event) => {
   else selectedOrderIds.delete(id);
   renderOrderSelection();
 });
-byId('openProfitBoard').addEventListener('click', () => {
+async function openSelectedProfitBoard() {
   if (!selectedOrderIds.size) return;
   byId('selectedProfitTotal').textContent = '—';
   byId('selectedProfitTotal').className = '';
@@ -1748,8 +1780,9 @@ byId('openProfitBoard').addEventListener('click', () => {
   profitBoardMarkup = '';
   profitBoard.showModal();
   byId('profitBoardBody').scrollTop = 0;
-  void renderProfitBoard();
-});
+  await renderProfitBoard();
+}
+byId('openProfitBoard').addEventListener('click', openSelectedProfitBoard);
 byId('retryProfitBoard').addEventListener('click', renderProfitBoard);
 profitBoard.addEventListener('close', () => { if (!profitBoard.open) profitBoardRead?.abort(); });
 byId('profitOrderList').addEventListener('click', async (event) => {
@@ -1764,12 +1797,7 @@ list.addEventListener('click', async (event) => {
   const button = event.target.closest('button');
   if (!button) return;
   if (button.hasAttribute('data-new')) openEditor();
-  if (button.hasAttribute('data-reset')) {
-    search.value = '';
-    channelFilter.value = '';
-    syncBuyerControls(byId('main'));
-    setFilter('all');
-  }
+  if (button.hasAttribute('data-reset')) clearListConditions('all');
   if (button.dataset.record) {
     button.disabled = true;
     try { await openStoredRecord(button.dataset.record, button.dataset.section); }
@@ -2717,6 +2745,10 @@ const buyerReturn = sharedBuyer && consumeBuyerReturn();
 if (buyerReturn) {
   pageLimit = buyerReturn.limit;
   if (buyerReturn.period) selectedPeriod = buyerReturn.period;
+  if (Array.isArray(buyerReturn.selected)) {
+    selectingOrders = true;
+    for (const id of buyerReturn.selected) if (typeof id === 'string') selectedOrderIds.add(id);
+  }
 }
 const firstRefresh = refreshRecords();
 requestAnimationFrame(() => { setTimeout(mountBuyerControls, 0); });

@@ -1,10 +1,10 @@
 import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
-import '../mini%20program/data-utils.js?v=1.4.16';
+import '../mini%20program/data-utils.js?v=1.4.17';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.16';
+import '../mini%20program/buyer-backup.js?v=1.4.17';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.16';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.17';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -110,10 +110,11 @@ async function orderIndex(signal) {
   return version === generation ? index : orderIndex(signal);
 }
 
-export async function getDashboard({ limit = 30, signal, ...filter } = {}) {
+export async function getDashboard({ limit = 30, signal, includeMatchingIds = false, ...filter } = {}) {
   const { overview, cards } = await orderIndex(signal);
   const matches = searchOrderCards(cards, filter);
-  return { overview, items: matches.slice(0, limit), total: matches.length, more: matches.length > limit };
+  return { overview, items: matches.slice(0, limit), total: matches.length, more: matches.length > limit,
+    matchingIds: includeMatchingIds ? new Set(matches.map(card => card.id)) : undefined };
 }
 
 export async function getPeriodOrders(period) {
