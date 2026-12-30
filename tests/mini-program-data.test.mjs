@@ -13,6 +13,39 @@ test("collection name and series search accepts both widths without changing the
   assert.deepEqual(filterCollectionRecords([item], { search:"rx-77" }), []);
 });
 
+test("ordinary collection search requires all words on the same item and keeps other filters", () => {
+  const kit = { id:"378", name:"ＲＸ－７８", series:"模型", category:"高达", note:"限定", preorderShop:"东店", purchaseDate:"2026-12-03" };
+  const rows = [kit, { ...kit, series:"玩具", purchaseDate:"2026-12-04" }, { ...kit, name:"RX-77" }];
+  for (const search of ["模型　rx-78", " RX-78  模型 限定 东店", "rx-78 2026年12月3日"]) {
+    assert.deepEqual(filterCollectionRecords(rows, { search }), [kit]);
+    assert.deepEqual(filterCollectionRecords(rows, { search, categories:["机娘"] }), []);
+  }
+  assert.deepEqual(filterCollectionRecords(rows, { search:"378" }), []);
+  assert.deepEqual(filterCollectionRecords(rows, { search:"rx-77 玩具" }), []);
+});
+
+test("ledger searches match a complete calendar day and keep order and tracking constraints", () => {
+  const { matchesLedgerRow } = globalThis.MiniProgramData;
+  const row = { name:"午餐", date:"2026-12-03", note:"中山公园" };
+  for (const day of ["2026-12-03", "2026.12.03", "2026/12/3", "２０２６年１２月３日"]) {
+    assert.ok(matchesLedgerRow(row, day + " 午餐"));
+    assert.ok(!matchesLedgerRow(row, day + " 晚饭"));
+  }
+  for (const term of ["2026", "1203", "2026-12-04", "2026-02-29"]) assert.ok(!matchesLedgerRow(row, term));
+  assert.ok(!matchesLedgerRow({ ...row, date:"2026-02-29" }, "2026-02-29"));
+  assert.ok(matchesLedgerRow({ ...row, date:"2024-02-29" }, "2024.2.29"));
+  const order = { date:row.date, sourceType:"buyer", sourceId:"order-4521", tracking:"SF20261203" };
+  assert.ok(matchesLedgerRow(order, "#4521 2026-12-03"));
+  assert.ok(!matchesLedgerRow(order, "#4522 2026-12-03"));
+  assert.ok(!matchesLedgerRow({ ...order, date:"2026-12-02" }, "2026-12-03"));
+  assert.ok(matchesLedgerRow(order, "运单号:SF20261203"));
+  const split = { ...order, parts: [{ kind:"购入", date:"2026-12-01" }, { kind:"到账", date:order.date }] };
+  assert.ok(matchesLedgerRow(split, "2026.12.1 #4521"));
+  assert.ok(matchesLedgerRow(split, "2026.12.3 #4521"));
+  assert.ok(!matchesLedgerRow(split, "2026.12.2"));
+  assert.ok(!matchesLedgerRow(split, "2026.12.1", { includePartDates:false }));
+});
+
 test("receipt searches normalize buyer names, respect explicit suffixes and retain distinct matching orders", () => {
   const rows = [{ order:{ id:"one-56a9ab", buyer:"小 Ａ" } }, { order:{ id:"two-56a9ab", buyer:"小乙" } },
     { order:{ id:"another-61a2dd", buyer:"甲" } }, { id:"direct" }];

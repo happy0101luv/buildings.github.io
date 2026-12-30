@@ -1083,10 +1083,10 @@ function filterBuyerOrders(orders, search, journal) {
   return orders.filter(order => {
     const row = journal.get(order.id);
     return MiniProgramData.matchesLedgerRow({
-      ...row, sourceType: "buyer", sourceId: order.id, name: order.name, buyer: order.buyer, tracking: order.tracking, channel: order.channel,
+      ...row, sourceType: "buyer", sourceId: order.id, date: order.dealDate, name: order.name, buyer: order.buyer, tracking: order.tracking, channel: order.channel,
       orderStatus: row?.orderStatus || MiniBuyerBackup.summary(order).status,
       note: [row?.note, order.note, order.store, order.dealDate, MiniBuyerBackup.channels[order.channel], order.archived && "已归档"].filter(Boolean).join(" ")
-    }, search);
+    }, search, { includePartDates: false });
   });
 }
 
@@ -1128,19 +1128,16 @@ function activityView(month, journal) {
   const life = state.route === "life";
   const visible = life && new Map(allLifeExpenses().filter(row => row.sourceType === "life").map(row => [String(row.id), row]));
   const [title, unit, date, card, more, placeholder] = {
-    life: ["生活记账", "笔", row => row.date, life && manualActivityCard(visible), "查看全部生活账单", "搜名称、分类、备注"],
-    collection: ["新增收藏", "件", MiniInvestment.purchaseDateOf, (row, i) => recordCard(row, i, { showPurchase: true }), "查看收藏库", "搜藏品、系列、店铺"],
+    life: ["生活记账", "笔", row => row.date, life && manualActivityCard(visible), "查看全部生活账单", "搜名称、分类、备注或日期"],
+    collection: ["新增收藏", "件", MiniInvestment.purchaseDateOf, (row, i) => recordCard(row, i, { showPurchase: true }), "查看收藏库", "搜藏品、系列、店铺或购买日期"],
     "buyer-orders": ["买手成交", "单", order => order.dealDate, order => buyerOrderCard(order, true), "查看全部买手订单", "搜商品、买家、订单尾号"],
   }[state.route];
   rows.sort((a, b) => date(b).localeCompare(date(a)));
   const search = history.state?.activitySearch || "";
   const needle = MiniProgramData.categoryKey(search);
   const terms = needle.split(" ");
-  const filtered = state.route === "buyer-orders" ? filterBuyerOrders(rows, search, journal) : needle ? rows.filter(row => {
-    const text = MiniProgramData.categoryKey([row.name, row.category, row.note, row.series,
-      row.preorderShop, row.store, row.shop, row.buyer, row.id, date(row)].join(" "));
-    return terms.every(term => text.includes(term));
-  }) : rows;
+  const filtered = state.route === "buyer-orders" ? filterBuyerOrders(rows, search, journal)
+    : needle ? rows.filter(row => MiniProgramData.matchesRecordTerms(row, terms, date(row), true)) : rows;
   const limit = Math.max(40, Number(history.state?.activityLimit) || 40);
   const collection = state.route === "collection";
   const matches = collection ? filtered.reduce((n, row) => n + quantity(row), 0) : filtered.length;
@@ -1402,7 +1399,7 @@ function lifeView() {
   return `<section class="page">
     <div class="life-topbar"><div class="archive-intro life-intro"><h2>生活记账 <small>${periodExpenses.length} 笔</small></h2></div><select class="year-select" id="lifeYearSelect" aria-label="选择生活账本年份">${yearOptions(expenses.concat(expenses.filter(row => row.profitDate).map(row => ({ date: row.profitDate }))), period.year ?? state.lifeYear, state.lifePeriod === "year")}</select></div>
     <div id="lifeSummary">${lifeSummary(view)}</div>
-    <label class="search-box life-search"><i data-lucide="search"></i><input id="lifeSearch" value="${escapeHtml(state.lifeSearch)}" aria-label="搜索生活记账" placeholder="搜名称、买家、单号或流水类型" /></label>
+    <label class="search-box life-search"><i data-lucide="search"></i><input id="lifeSearch" value="${escapeHtml(state.lifeSearch)}" aria-label="搜索生活记账" placeholder="搜名称、买家、单号、日期或流水类型" /></label>
     <div class="segment life-segment" id="lifeSegment">${LIFE_CATEGORIES.map((category) => `<button type="button" data-life-category="${category}" aria-pressed="${state.lifeCategory === category}" class="${state.lifeCategory === category ? "active" : ""}">${category}</button>`).join("")}</div>
     <div id="lifeExpenseResults">${lifeExpenseResults(view)}</div>
   </section>`;
@@ -1513,6 +1510,7 @@ function ledgerMatchSummary(rows) {
         : row.profitCents != null && collectionLedger.forPeriod(row.profitDate, key));
       if (hasProfit) items.push("盈亏 " + signedMoney(totals.profit / 100));
     }
+    if (search.trim() && rows.some(row => buyerCashParts(row).length > 1)) items.push("买手按整单汇总本期收支");
   }
   return `<div class="ledger-match-summary" role="status">${items.map(text => `<span>${text}</span>`).join("")}</div>`;
 }
@@ -2459,7 +2457,7 @@ function collectionView() {
     ${orderNote}
     <form class="search-box collection-search" id="collectionSearchForm">
       <i data-lucide="search"></i>
-      <input id="collectionSearch" ${dateIssue ? 'aria-invalid="true" aria-describedby="receiptDateWarning"' : ""} value="${escapeHtml(state.collectionSearchDraft)}" placeholder="${soldOnly ? "藏品 / 买家 / 单号 / 成交日期" : "搜索藏品 / 厂牌 / 分类 / 备注"}" aria-label="${receiptOnly ? "搜索待到账藏品、买家、订单号、运单号或成交日期" : soldOnly ? "搜索售出藏品、买家、订单号、运单号或成交日期" : "搜索藏品"}" enterkeyhint="search" autocapitalize="none" spellcheck="false" />
+      <input id="collectionSearch" ${dateIssue ? 'aria-invalid="true" aria-describedby="receiptDateWarning"' : ""} value="${escapeHtml(state.collectionSearchDraft)}" placeholder="${soldOnly ? "藏品 / 买家 / 单号 / 成交日期" : "搜藏品、厂牌、分类、备注或购买日期"}" aria-label="${receiptOnly ? "搜索待到账藏品、买家、订单号、运单号或成交日期" : soldOnly ? "搜索售出藏品、买家、订单号、运单号或成交日期" : "搜索藏品"}" enterkeyhint="search" autocapitalize="none" spellcheck="false" />
       <button type="button" id="clearCollectionSearch" aria-label="清除搜索" ${state.collectionSearch || state.collectionSearchDraft ? "" : "hidden"}><i data-lucide="x"></i></button>
       <button id="collectionSearchButton" type="submit" aria-label="执行搜索"><i data-lucide="search"></i></button>
     </form>
@@ -3188,7 +3186,8 @@ function mountDatePickers() {
   document.head.append(script);
 }
 
-function render() {
+function render({ keepScroll = false } = {}) {
+  const categoryLeft = keepScroll ? content.querySelector("[data-category]")?.parentElement.scrollLeft : 0;
   clearTimeout(savingsMonthTimer);
   rememberFormDraft();
   collectionCoverObserver?.disconnect();
@@ -3273,8 +3272,9 @@ function render() {
     if (record) content.querySelector(".inv-detail")?.insertAdjacentHTML("beforeend", collectionTimeline(record));
   }
   mountDatePickers();
-  content.scrollTop = 0;
+  if (!keepScroll) content.scrollTop = 0;
   bindViewEvents();
+  if (state.route === "collection" && !showActivity) revealCollectionCategory(categoryLeft);
   if (form) {
     for (const [name, value] of Object.entries(formValues(form))) {
       if (!Object.hasOwn(form.restoredDraft || {}, name)) form.draftBaseline[name] = value;
@@ -3367,6 +3367,38 @@ function renderDashboardInPlace(focusSelector = "") {
   rememberRouteState();
 }
 
+function revealCollectionCategory(left = 0) {
+  const bar = content.querySelector("[data-category]").parentElement;
+  bar.scrollLeft = left;
+  const selected = bar.querySelector(".active")?.getBoundingClientRect();
+  const bounds = bar.getBoundingClientRect();
+  if (selected && (selected.left < bounds.left || selected.right > bounds.right)) {
+    bar.scrollLeft += selected.left < bounds.left ? selected.left - bounds.left : selected.right - bounds.right;
+  }
+}
+
+function refreshCollectionFilters(focusSelector = "") {
+  // An asynchronous category save may finish after leaving the archive.
+  if (!content.querySelector("#statusSegment") || currentRoute() !== "collection") return;
+  const top = content.scrollTop;
+  const anchor = () => content.querySelector("#statusSegment").getBoundingClientRect().top;
+  const before = anchor();
+  const keyboard = document.activeElement?.matches(":focus-visible");
+  render({ keepScroll: true });
+  // A filtered summary can wrap differently. Anchor the controls, even when
+  // an empty result would otherwise clamp the scroll position to zero.
+  const warning = content.querySelector("#receiptDateWarning");
+  const target = top > 0 && !warning ? Math.max(0, content.scrollTop + anchor() - before) : 0;
+  if (target > content.scrollHeight - content.clientHeight) {
+    content.querySelector(".page").style.minHeight = Math.ceil(content.clientHeight + target) + "px";
+  }
+  content.scrollTo({ top: target, behavior: "instant" });
+  if (focusSelector && (keyboard || focusSelector === "#collectionSearch")) {
+    content.querySelector(focusSelector)?.focus({ preventScroll: true });
+  }
+  rememberRouteState();
+}
+
 function bindCollectionEvents() {
   // The monthly activity list shares the collection route, but uses its own search.
   const search = content.querySelector("#collectionSearch");
@@ -3387,8 +3419,7 @@ function bindCollectionEvents() {
   const clearSearch = content.querySelector("#clearCollectionSearch");
   clearSearch.addEventListener("click", () => {
     state.collectionSearch = state.collectionSearchDraft = "";
-    render();
-    rememberRouteState();
+    refreshCollectionFilters();
   });
   const count = content.querySelector("#collectionResultCount");
   const previousCount = count.textContent;
@@ -3398,20 +3429,14 @@ function bindCollectionEvents() {
     count.textContent = search.value.trim() === state.collectionSearch ? previousCount : "点搜索更新结果";
     if (event.isComposing || search.value || !state.collectionSearch) return;
     // Backspace should clear the applied filter without interrupting Chinese input.
-    const top = content.scrollTop;
-    const focused = document.activeElement === search;
-    render();
-    content.scrollTop = top;
-    if (focused) content.querySelector("#collectionSearch").focus({ preventScroll: true });
-    rememberRouteState();
+    refreshCollectionFilters(document.activeElement === search ? "#collectionSearch" : "");
   };
   search.addEventListener("input", updateDraft);
   search.addEventListener("compositionend", updateDraft);
   content.querySelector("#collectionSearchForm")?.addEventListener("submit", (event) => {
     event.preventDefault();
     search.blur();
-    render();
-    rememberRouteState();
+    refreshCollectionFilters();
   });
   const setReceiptFilter = (only, leavingSales = false, shortcut = false) => {
     applyCollectionSearch();
@@ -3429,14 +3454,11 @@ function bindCollectionEvents() {
     const leavingSales = state.collectionStatus === "已卖出" && button.dataset.status !== "已卖出";
     state.collectionStatus = button.dataset.status;
     setReceiptFilter(false, leavingSales);
-    render();
-    rememberRouteState();
+    refreshCollectionFilters("[data-status].active");
   }));
   const filterReceipts = (only, shortcut = false) => {
     setReceiptFilter(only, false, shortcut);
-    render();
-    content.querySelector(`[data-receipt-filter="${only ? "pending" : "all"}"]`)?.focus({ preventScroll: true });
-    rememberRouteState();
+    refreshCollectionFilters("[data-receipt-filter].active");
   };
   content.querySelector("#receiptMonth")?.addEventListener("change", event => {
     if (!event.target.isConnected || !state.collectionReceiptOnly) return;
@@ -3445,57 +3467,56 @@ function bindCollectionEvents() {
     const parsed = MiniProgramData.parseReceiptQuery(state.collectionSearch);
     if (parsed.issue) state.collectionSearchDraft = parsed.search;
     state.collectionReceiptMonth = event.target.value;
-    render();
-    rememberRouteState();
+    refreshCollectionFilters("#receiptMonth");
   });
   content.querySelector("#receiptChannel")?.addEventListener("change", event => {
     if (!event.target.isConnected || state.collectionStatus !== "已卖出") return;
     applyCollectionSearch("channel");
     state.collectionChannel = event.target.value;
-    render();
-    rememberRouteState();
+    refreshCollectionFilters("#receiptChannel");
   });
   content.querySelector("#collectionReceiptShortcut")?.addEventListener("click", () => filterReceipts(!state.collectionReceiptOnly, true));
   content.querySelectorAll("[data-receipt-filter]").forEach(button =>
     button.addEventListener("click", () => filterReceipts(button.dataset.receiptFilter === "pending")));
-  content.querySelectorAll("[data-category]").forEach((button) => button.addEventListener("click", () => { state.collectionCategory = button.dataset.category; render(); rememberRouteState(); }));
-  content.querySelectorAll("[data-list-view]").forEach((button) => button.addEventListener("click", () => { state.collectionView = button.dataset.listView; render(); rememberRouteState(); }));
+  content.querySelectorAll("[data-category]").forEach(button => button.addEventListener("click", () => {
+    state.collectionCategory = button.dataset.category;
+    refreshCollectionFilters("[data-category].active");
+  }));
+  content.querySelectorAll("[data-list-view]").forEach(button => button.addEventListener("click", () => {
+    state.collectionView = button.dataset.listView;
+    refreshCollectionFilters("[data-list-view].active");
+  }));
   content.querySelectorAll("[data-deal-month]").forEach(button => button.addEventListener("click", () => {
     const month = button.dataset.dealMonth;
     const { search } = MiniProgramData.parseReceiptQuery(state.collectionSearchDraft);
     state.collectionReceiptMonth = state.collectionReceiptOnly ? month : "";
     const token = month.length === 2 || month.length === 5 ? receiptMonthLabel(month) : month;
     state.collectionSearchDraft = state.collectionReceiptOnly ? search : (token + " " + search).trim();
-    render();
-    rememberRouteState();
+    refreshCollectionFilters();
   }));
   content.querySelector("#relaxReceiptFilters")?.addEventListener("click", () => {
     state.collectionChannel = state.collectionReceiptMonth = "";
-    render();
-    rememberRouteState();
+    refreshCollectionFilters();
   });
   content.querySelector("#showAllReceiptChannels")?.addEventListener("click", () => {
     state.collectionChannel = "";
-    render();
-    rememberRouteState();
+    refreshCollectionFilters();
   });
   content.querySelector("#showAllReceiptMonths")?.addEventListener("click", () => {
     state.collectionReceiptMonth = "";
-    render();
-    rememberRouteState();
+    refreshCollectionFilters();
   });
   content.querySelector("#clearCollectionFilters")?.addEventListener("click", () => {
     Object.assign(state, MiniProgramData.resetCollectionFilters(state));
-    render();
-    rememberRouteState();
+    refreshCollectionFilters();
   });
   content.querySelector("#manageCategories")?.addEventListener("click", () => {
     state.categoryManagerOpen = true;
-    render();
+    refreshCollectionFilters();
   });
   const closeManager = () => {
     state.categoryManagerOpen = false;
-    render();
+    refreshCollectionFilters("#manageCategories");
   };
   content.querySelector("#closeCategoryManager")?.addEventListener("click", closeManager);
   content.querySelector("#finishCategoryManager")?.addEventListener("click", closeManager);
@@ -3506,14 +3527,14 @@ function bindCollectionEvents() {
   managerBackdrop?.addEventListener("keydown", (event) => {
     if (event.key === "Escape") closeManager();
   });
-  content.querySelector("#closeCategoryManager")?.focus();
+  content.querySelector("#closeCategoryManager")?.focus({ preventScroll: true });
   content.querySelectorAll("[data-category-move]").forEach((button) => button.addEventListener("click", async () => {
     const from = Number(button.dataset.categoryIndex);
     const next = MiniProgramData.moveCategoryConfig(state.collectionCategories, from, Number(button.dataset.categoryMove));
     if (next.every((category, index) => category.name === state.collectionCategories[index]?.name)) return;
     state.collectionCategories = next;
     await saveCollectionCategories("调整分类顺序");
-    render();
+    refreshCollectionFilters();
   }));
   content.querySelectorAll("[data-category-visibility]").forEach((button) => button.addEventListener("click", async () => {
     const index = Number(button.dataset.categoryVisibility);
@@ -3522,13 +3543,13 @@ function bindCollectionEvents() {
     state.collectionCategories = result.categories;
     if (result.hidden && state.collectionCategory === result.category.name) state.collectionCategory = "全部分类";
     await saveCollectionCategories(result.hidden ? "隐藏分类" : "显示分类");
-    render();
+    refreshCollectionFilters();
   }));
   content.querySelector("#resetCategories")?.addEventListener("click", async () => {
     state.collectionCategories = MiniProgramData.normalizeCategoryConfig([], state.records, DEFAULT_COLLECTION_CATEGORIES);
     state.collectionCategory = "全部分类";
     await saveCollectionCategories("恢复默认分类");
-    render();
+    refreshCollectionFilters();
   });
   observeCollectionCovers();
   scheduleCoverWarmup();
@@ -5857,7 +5878,16 @@ window.addEventListener("online", () => {
 content.addEventListener("scroll", () => {
   content.classList.add("is-scrolling");
   window.clearTimeout(scrollIndicatorTimer);
-  scrollIndicatorTimer = window.setTimeout(() => content.classList.remove("is-scrolling"), 550);
+  const route = location.hash;
+  scrollIndicatorTimer = window.setTimeout(() => {
+    content.classList.remove("is-scrolling");
+    // Chromium can snapshot reload state before pagehide. Write the settled
+    // list position once, without overwriting newer search or pagination state.
+    if (route === location.hash && ["life", "collection", "collection-ledger", "buyer-orders"].includes(state.route)
+        && history.state?.scrollTop !== content.scrollTop) {
+      history.replaceState({ ...history.state, scrollTop: content.scrollTop }, "");
+    }
+  }, 550);
 }, { passive: true });
 
 document.addEventListener('submit', event => { if (operationSaving) { event.preventDefault(); event.stopImmediatePropagation(); } }, true);

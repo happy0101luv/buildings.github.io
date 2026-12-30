@@ -470,6 +470,22 @@
     return categoryKey(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
   }
 
+  // Treat a full calendar date as one term. A number inside a product code
+  // should never match just because it appears in the year or month.
+  function matchesSearchDay(word, date, parts) {
+    if (!/^\d{4}[-/.年]/.test(word)) return false;
+    const key = receiptDateKey(word);
+    return key?.length === 10 && (key === date || Boolean(parts?.some(part => part.date === key)));
+  }
+
+  function matchesRecordTerms(row, terms, date, activity = false) {
+    const fields = [row.name, row.category, row.note, row.series, row.preorderShop, row.store, row.shop];
+    // Preserve partial date and identifier lookups in the monthly list.
+    if (activity) fields.push(row.buyer, row.id, date);
+    const text = categoryKey(fields.join(" "));
+    return terms.every(term => text.includes(term) || matchesSearchDay(term, date));
+  }
+
   function ledgerPartTypes(row) {
     const types = new Set();
     for (const part of row.parts || []) {
@@ -529,6 +545,7 @@
       const labelled = word.startsWith("运单号:");
       const code = trackingKey(word);
       if (labelled && code) terms.push({ tracking: code });
+      else if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(word)) terms.push(word);
       else if (/^[a-z0-9]+$/.test(code) && /\d{6}/.test(code)) terms.push({ tracking: code, literal: word });
       else terms.push(word);
     }
@@ -536,7 +553,7 @@
     return terms;
   }
 
-  function matchesLedgerRow(row, search) {
+  function matchesLedgerRow(row, search, { includePartDates = true } = {}) {
     const query = categoryKey(search);
     if (!query) return true;
     const buyer = row.sourceType === "buyer";
@@ -556,7 +573,8 @@
       if (term.tracking && trackingKey(row.tracking).includes(term.tracking)) return true;
       const word = typeof term === "string" ? term : term.literal;
       if (!word) return false;
-      return text.includes(word) || (buyer && (word === id || (word.length >= 4 && id.endsWith(word))));
+      return text.includes(word) || matchesSearchDay(word, row.date, includePartDates ? row.parts : null)
+        || (buyer && (word === id || (word.length >= 4 && id.endsWith(word))));
     });
   }
 
@@ -729,12 +747,12 @@
   function filterCollectionRecords(records, options = {}) {
     const statuses = Array.isArray(options.statuses) ? options.statuses : [];
     const categories = Array.isArray(options.categories) ? options.categories.map(categoryKey) : [];
-    const search = categoryKey(options.search);
+    const terms = categoryKey(options.search).split(" ").filter(Boolean);
     return (Array.isArray(records) ? records : []).filter((record) => {
       const matchesStatus = matchesCollectionStatus(record, statuses);
       const matchesCategory = categories.length === 0 || categories.includes(categoryKey(record?.category));
-      const haystack = collectionSearchText(record);
-      return matchesStatus && matchesCategory && (!search || haystack.includes(search));
+      if (!matchesStatus || !matchesCategory) return false;
+      return !terms.length || matchesRecordTerms(record, terms, globalScope.MiniInvestment?.purchaseDateOf(record) ?? record.purchaseDate);
     });
   }
 
@@ -1057,6 +1075,7 @@
     trackingKey,
     matchesReceiptMonth,
     matchesLedgerRow,
+    matchesRecordTerms,
     ledgerPartTypes,
     receiptMonth,
     parseReceiptQuery,

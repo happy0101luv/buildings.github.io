@@ -535,6 +535,64 @@ test("a long life ledger paginates the view while search and category totals cov
   await expect(meta.locator(".life-progress")).toHaveCount(0);
 });
 
+test("collection controls hold their screen position through category, status, view and empty results", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-03-01";
+    const records = Array.from({ length: 32 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "item-" + i, name: "模型" + i, date, category: i % 2 ? "高达模型" : "机娘", price: 20, paid: 20, status: "已入库"
+    }, null, date));
+    await persistAllData(records, [], "位置测试");
+    navigate("collection");
+  });
+  const segment = page.locator("#statusSegment");
+  await expect(segment).toBeVisible();
+  await page.evaluate(() => content.scrollTo({ top: 180, behavior: "instant" }));
+  const y = () => segment.evaluate(element => element.getBoundingClientRect().top);
+  const initial = await y();
+  for (const [selector, count] of [['[data-category="高达模型"]', 16], ['[data-status="已入库"]', 16],
+    ['[data-list-view="grid"]', 16], ['[data-status="待补款"]', 0], ['[data-status="全部"]', 16]]) {
+    await page.locator(selector).click();
+    await expect(page.locator("#collectionResultCount")).toContainText("当前显示 " + count + " 件");
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    assert.ok(Math.abs(await y() - initial) <= 1, selector);
+  }
+  const last = page.locator("[data-category]").last();
+  await last.scrollIntoViewIfNeeded();
+  await last.click();
+  await expect(last).toHaveClass(/active/);
+  assert.ok(await last.evaluate(el => {
+    const button = el.getBoundingClientRect(), bar = el.parentElement.getBoundingClientRect();
+    return bar.left <= button.left + 1 && bar.right >= button.right - 1;
+  }));
+  const top = await page.evaluate(() => content.scrollTop);
+  await page.locator("#manageCategories").click();
+  await page.locator("#finishCategoryManager").click();
+  assert.equal(await page.evaluate(() => content.scrollTop), top);
+  await page.reload();
+  await expect(last).toHaveClass(/active/);
+  await expect(last).toBeInViewport({ ratio: 0.95 });
+});
+
+test("month activity keeps the latest settled position and loaded pages on reload", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(async () => {
+    await persistAllData([], Array.from({ length: 47 }, (_, i) => ({
+      id: "metro-" + i, name: "地铁" + i, amount: 5, date: "2026-04-01", category: "行"
+    })), "滚动测试");
+    location.hash = "#/life?activity=2026-04";
+  });
+  await page.locator("#activitySearch").fill("地铁");
+  await page.locator("[data-load-rows=activity]").click();
+  await expect(page.locator(".expense-card")).toHaveCount(47);
+  await page.evaluate(() => content.scrollTo({ top: 1000, behavior: "instant" }));
+  await page.waitForFunction(() => history.state?.scrollTop === 1000, null, { timeout: 5000 });
+  await page.reload();
+  await expect(page.locator("#activitySearch")).toHaveValue("地铁");
+  await expect(page.locator(".expense-card")).toHaveCount(47);
+  await page.waitForFunction(() => content.scrollTop === 1000, null, { timeout: 5000 });
+});
+
 test("month activity searches normalize full-width names and combine words across fields", async t => {
   const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
   await page.evaluate(async () => {
@@ -556,6 +614,23 @@ test("month activity searches normalize full-width names and combine words acros
   await expect(page.locator(".archive-intro h2")).toContainText("新增收藏");
   await search.fill("模型 rx-78");
   await expect(page.locator(".activity-summary")).toContainText("匹配 2 件 · 实付净额 ¥320");
+  await page.locator("[data-go=collection]").click();
+  for (const query of ["模型 rx-78", "rx-78 模型", "rx-78 2026.04.01"]) {
+    await page.locator("#collectionSearch").fill(query);
+    await page.locator("#collectionSearchButton").click();
+    await expect(page.locator("#collectionResultCount")).toContainText("当前显示 2 件");
+  }
+  await page.evaluate(() => { location.hash = "#/life?activity=2026-04"; });
+  await search.fill("2026年4月1日 中山公园");
+  await expect(page.locator(".activity-summary")).toContainText("匹配 1 笔 · 支出 ¥28");
+  await page.evaluate(() => { Object.assign(state, { lifeYear: 2026, lifePeriod: "year", lifeCategory: "食" }); });
+  await page.locator("[data-go=life]").click();
+  for (const query of ["2026-04-01 中山公园", "中山公园 2026.4.1", "cafe12 2026/4/1"]) {
+    await page.locator("#lifeSearch").fill(query);
+    await expect(page.locator("#lifeExpenseResults .list-meta")).toContainText("匹配 1 笔 · 支出 ¥28");
+  }
+  await page.locator("#lifeSearch").fill("2026-04-02");
+  await expect(page.locator("#lifeExpenseResults .list-meta")).toContainText("匹配 0 笔");
 });
 
 test("life search and a subsequent period change both survive a reload", async t => {
