@@ -18,6 +18,24 @@ test("receipt searches normalize buyer names, respect explicit suffixes and reta
   assert.deepEqual(find(""), rows);
 });
 
+test("receipt months use deal dates, keep undated rows apart and intersect buyer searches", () => {
+  const { filterReceiptLines, receiptQueryMonth } = globalThis.MiniProgramData;
+  const rows = [
+    { order:{ buyer:"甲", id:"first", dealDate:"2026-03-31", confirmedDate:"2026-04-02" } },
+    { order:{ buyer:"甲", id:"second", dealDate:"2025-03-31" } },
+    { dealDate:"2026-03-12" }, { dealDate:"" },
+  ];
+  const find = (query, month) => filterReceiptLines(collection(), rows, query, month);
+  assert.deepEqual(find("甲", "2026-03"), [rows[0]]);
+  assert.deepEqual(find("", "2026-03"), [rows[0], rows[2]]);
+  assert.deepEqual(find("#first", "2026-04"), []);
+  assert.deepEqual(find("", "unknown"), [rows[3]]);
+  assert.equal(receiptQueryMonth(" ２０２６-３ "), "2026-03");
+  assert.equal(receiptQueryMonth("2026年03月"), "2026-03");
+  assert.equal(receiptQueryMonth("2026-13"), "");
+  assert.equal(receiptQueryMonth("#2026-03"), "");
+});
+
 function collection(overrides = {}) {
   return {
     id: "same-id",
@@ -142,9 +160,10 @@ test("investment pill follows default, single-row, and combined selections", () 
 test("empty collection resets both filters, while empty receipt searches stay scoped until cleared", () => {
   const { resetCollectionFilters } = globalThis.MiniProgramData;
   const filters = { collectionStatus:"已卖出", collectionReceiptOnly:false, collectionCategory:"兵人", collectionSearch:"甲", collectionSearchDraft:"乙" };
-  const cleared = { collectionStatus:"全部", collectionReceiptOnly:false, collectionCategory:"全部分类", collectionSearch:"", collectionSearchDraft:"" };
+  const cleared = { collectionStatus:"全部", collectionReceiptOnly:false, collectionReceiptMonth:"", collectionCategory:"全部分类", collectionSearch:"", collectionSearchDraft:"" };
   assert.deepEqual(resetCollectionFilters(filters), cleared);
   const receipts = resetCollectionFilters({ ...filters, collectionReceiptOnly:true });
   assert.deepEqual(receipts, { ...cleared, collectionStatus:"已卖出", collectionReceiptOnly:true });
+  assert.deepEqual(resetCollectionFilters({ ...receipts, collectionReceiptMonth:"2026-03" }), receipts);
   assert.deepEqual(resetCollectionFilters(receipts), { ...cleared, collectionStatus:"已卖出" });
 });

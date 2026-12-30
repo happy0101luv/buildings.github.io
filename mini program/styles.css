@@ -359,6 +359,9 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .receipt-entry .linked-order:last-child { border-radius: 0 0 10px 10px; }
 .ledger-timeline .linked-order { margin: 8px 0; border: 1px solid var(--line); border-radius: 10px; }
 .ledger-timeline .linked-order.is-pending { border-color: #ead2ca; background: #fffaf6; }
+.ledger-timeline .linked-order.receipt-target { background: #fff4df; box-shadow: inset 3px 0 #bc7629; }
+.receipt-match { display: inline-block; color: #825014; font-size: 11px; margin-bottom: 3px; font-weight: 750; }
+.receipt-payment { display: block; margin-top: 3px; font-size: 12px; line-height: 1.35; color: #584736; font-weight: 600; }
 .linked-order-info { min-width: 0; }
 .linked-order-info strong { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .linked-order-info small { display: block; margin-top: 4px; line-height: 1.5; color: #71685e; overflow-wrap: anywhere; font-size: 11px; }
@@ -443,6 +446,19 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .category-filter-scroll { min-width: 0; flex: 1 1 auto; display: flex; gap: 7px; overflow-x: auto; scrollbar-width: none; }
 .category-filter-scroll::-webkit-scrollbar { display: none; }
 .filter-label { flex: 0 0 auto; color: var(--muted); font-size: 12px; font-weight: 800; }
+.receipt-month {
+  position: relative; display: inline-flex; align-items: center; gap: 4px; height: 32px;
+  padding: 0 9px; border: 1px solid var(--line); border-radius: 8px; background: #fff;
+  color: var(--muted); font-size: 12px; font-weight: 650; white-space: nowrap;
+}
+.receipt-month svg { width: 14px; height: 14px; }
+.receipt-month select { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; font-size: 16px; cursor: pointer; }
+.receipt-month.active { background: #fff3f2; color: #ae2024; border-color: #eeaaa8; }
+.receipt-month:has(select:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+@media (max-width: 355px) {
+  .receipt-filters .chip { padding: 0 8px; }
+  .receipt-month { padding: 0 6px; }
+}
 .chip { flex: 0 0 auto; height: 30px; padding: 0 12px; border: 1px solid var(--line); border-radius: 16px; background: #fff; color: var(--muted); font-size: 11px; }
 .chip.active { border-color: #eeaaa8; background: #fff3f2; color: var(--red); font-weight: 800; }
 .manage-chip { flex: 0 0 auto; border-radius: 6px; font-weight: 800; }

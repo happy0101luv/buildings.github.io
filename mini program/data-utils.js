@@ -470,7 +470,18 @@
     return normalizedText(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
   }
 
-  function filterReceiptLines(record, lines, query) {
+  function receiptMonth(line) {
+    const date = line.order?.dealDate || line.dealDate || "";
+    return /^\d{4}-(0[1-9]|1[0-2])(?:-\d{2})?$/.test(date) ? date.slice(0, 7) : "unknown";
+  }
+
+  function receiptQueryMonth(query) {
+    const period = /^(\d{4})[-/.年](0?[1-9]|1[0-2])月?$/.exec(categoryKey(query));
+    return period ? period[1] + "-" + period[2].padStart(2, "0") : "";
+  }
+
+  function filterReceiptLines(record, lines, query, month = "") {
+    if (month) lines = lines.filter(line => receiptMonth(line) === month);
     const needle = categoryKey(query);
     if (!needle) return lines;
     const explicitId = needle.startsWith("#");
@@ -488,9 +499,9 @@
 
   function resetCollectionFilters(filters) {
     const receipts = filters.collectionStatus === "已卖出" && filters.collectionReceiptOnly;
-    const narrowed = Boolean(filters.collectionSearch || filters.collectionCategory !== "全部分类");
+    const narrowed = Boolean(filters.collectionSearch || filters.collectionReceiptMonth || filters.collectionCategory !== "全部分类");
     return {
-      collectionSearch: "", collectionSearchDraft: "", collectionCategory: "全部分类",
+      collectionSearch: "", collectionSearchDraft: "", collectionReceiptMonth: "", collectionCategory: "全部分类",
       collectionStatus: receipts ? "已卖出" : "全部", collectionReceiptOnly: Boolean(receipts && narrowed),
     };
   }
@@ -803,6 +814,8 @@
     currencyCents,
     filterCollectionRecords,
     filterReceiptLines,
+    receiptMonth,
+    receiptQueryMonth,
     resetCollectionFilters,
     hasCollectionEditTimes,
     collectionPreorderStage,

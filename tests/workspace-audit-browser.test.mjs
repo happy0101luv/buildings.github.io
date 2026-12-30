@@ -1294,6 +1294,8 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await expect(page.locator(".receipt-entry")).not.toContainText("甲");
   await expect(choices.filter({ hasText:"乙" })).toContainText("¥315");
   await expect(choices.filter({ hasText:"丙" })).toContainText("¥194");
+  await expect(choices.filter({ hasText:"乙" })).toContainText("闲鱼＋微信 · 微信已收 ¥100");
+  await expect(choices.filter({ hasText:"丙" }).locator(".receipt-payment")).toHaveText("微信");
   const selected = choices.filter({ hasText:"丙" });
   const id = new URL(await selected.getAttribute("href")).searchParams.get("edit");
   await selected.click();
@@ -1319,6 +1321,14 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await expect(page.locator(".showcase-name")).toBeVisible();
   await expect(page.locator(".showcase-name")).toHaveText("同日三笔");
   await expect(page.locator(".showcase-receivable")).toHaveText("¥194");
+  await page.locator(".showcase-item").click();
+  const target = page.locator("#collectionTimeline .receipt-target");
+  await expect(target).toHaveCount(1);
+  await expect(target).toBeInViewport({ ratio:1 });
+  await expect(target).toContainText("本次查找");
+  assert.equal(new URL(await target.getAttribute("href")).searchParams.get("edit"), id);
+  await page.goBack();
+  await expect(total).toHaveText("¥194");
   await search.fill("乙");
   await expect(page.locator("#collectionResultCount")).toContainText("点搜索更新结果");
   await page.locator("[data-list-view=list]").click();
@@ -1338,11 +1348,61 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await page.locator(".showcase-item").click();
   const links = page.locator("#collectionTimeline .linked-order");
   await expect(links).toHaveCount(3);
+  await expect(target).toHaveCount(0);
   await expect(links.last()).toContainText("已结算");
   await expect(links.first()).toContainText("成本 ¥200");
   await links.filter({ hasText:"丙" }).click();
   await expect(page.locator("#wechatPanel")).toBeVisible();
   await expect(page.locator('[name=buyer]')).toHaveValue("丙");
+});
+
+test("receipt month narrows the same batch by deal day across views, reload and reset", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{ width:320, height:740 } });
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => persistAllData([MiniInvestment.prepareRecord({ id:"batch", name:"跨月", category:"其他",
+    quantity:2, price:200, paid:200, status:"已入库", date:"2026-01-01" })], [], "跨月"));
+  const buyer = await open(context, "buyer");
+  await buyer.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const common = { name:"跨月", collectionId:"batch", collectionUnits:1, cost:10000, purchaseDate:"2026-01-01",
+      sold:true, shippedDate:"2026-03-31", confirmedDate:"2026-04-02", mailMode:"collect", shippingBasis:"by-method" };
+    for (const sale of [
+      { buyer:"甲", channel:"both", price:42000, dealDate:"2026-02-28", expectedFee:500,
+        wechatState:"received", wechatDate:"2026-03-01", wechatAmount:10000 },
+      { buyer:"乙", channel:"xianyu", price:19500, dealDate:"2026-03-31", expectedFee:100 },
+    ]) await saveRecord(normalizeRecord({ ...common, ...sale, id:crypto.randomUUID() }));
+  });
+  await page.reload();
+  await page.waitForFunction(() => Boolean(window.wanwuReady));
+  await page.evaluate(async () => { await window.wanwuReady; navigate("collection", { review:"receipts" }); });
+  const total = page.locator(".receivables-card .big-money");
+  const month = page.locator("#receiptMonth");
+  const search = page.locator("#collectionSearch");
+  await expect(total).toHaveText("¥509");
+  await month.selectOption("2026-02");
+  await expect(total).toHaveText("¥315");
+  await expect(page.locator(".receivables-card")).toContainText(/已收部分\s*¥100\s*预计手续费\s*¥5/);
+  await search.fill("2026-03");
+  await search.press("Enter");
+  await expect(month).toHaveValue("2026-03");
+  await expect(total).toHaveText("¥194");
+  await expect(page.locator(".receivables-card")).toContainText(/已收部分\s*¥0\s*预计手续费\s*¥1/);
+  await page.locator("[data-list-view=grid]").click();
+  await page.reload();
+  await expect(page.locator(".showcase-receivable")).toHaveText("¥194");
+  await expect(month).toHaveValue("2026-03");
+  await search.fill("甲");
+  await search.press("Enter");
+  await expect(total).toHaveText("¥0");
+  await page.locator("#clearCollectionFilters").click();
+  await expect(month).toHaveValue("");
+  await expect(total).toHaveText("¥509");
+  await month.selectOption("2026-02");
+  await page.locator("[data-receipt-filter=all]").click();
+  await page.locator("[data-receipt-filter=pending]").click();
+  await expect(month).toHaveValue("");
+  assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 10000);
 });
 
 test("clearing an actual deposit followed by a note edit preserves blank versus explicit zero", async t => {
