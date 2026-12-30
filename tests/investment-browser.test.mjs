@@ -2407,7 +2407,7 @@ test("life explains a later profit period without duplicating the original recei
   const year = page.locator("#lifeYearSelect");
   const results = page.locator("#lifeExpenseResults");
   await year.selectOption("2026");
-  await expect(results.locator(".list-meta")).toHaveText("当前显示 1 笔 · 1 条跨期盈亏");
+  await expect(results.locator(".list-meta")).toHaveText("共 1 笔 · 1 条跨期盈亏");
   await expect(results).toContainText("跨期售出盈亏");
   const profit = results.locator(".expense-card").filter({ hasText: "盈亏归 2026.01.02" });
   await expect(profit.locator(".expense-amount strong")).toHaveText("+¥50");

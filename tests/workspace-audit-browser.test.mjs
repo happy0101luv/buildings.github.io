@@ -518,13 +518,97 @@ test("a long life ledger paginates the view while search and category totals cov
     navigate("life");
   });
   await expect(page.locator("#lifeExpenseResults .expense-card")).toHaveCount(40);
-  await expect(page.locator("#lifeExpenseResults")).toContainText("食类合计 ¥36,000");
+  const meta = page.locator("#lifeExpenseResults .list-meta");
+  await expect(meta).toContainText("食类合计 ¥36,000");
+  await expect(meta).toContainText("共 3000 笔");
+  await expect(meta).toContainText("已加载 40 笔");
   await page.locator("[data-load-rows]").click();
   await expect(page.locator("#lifeExpenseResults .expense-card")).toHaveCount(80);
+  await expect(meta).toContainText("已加载 80 笔");
+  await page.locator("#lifeSearch").fill("午饭");
+  await expect(meta).toContainText("匹配 2999 笔");
+  await expect(meta).toContainText("已加载 40 笔");
   await page.locator("#lifeSearch").fill("最后一笔");
   await expect(page.locator("#lifeExpenseResults .expense-card")).toHaveCount(1);
   await expect(page.locator("#lifeExpenseResults")).toContainText("匹配 1 笔 · 支出 ¥12");
   await expect(page.locator("#lifeExpenseResults")).toContainText("最后一笔");
+  await expect(meta.locator(".life-progress")).toHaveCount(0);
+});
+
+test("month activity searches normalize full-width names and combine words across fields", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-04-01";
+    const record = MiniInvestment.prepareRecord({ id: "c1", name: "ＲＸ－７８", quantity: 2, series: "模型",
+      category: "其他", status: "已入库", date, price: 320, paid: 320 }, null, date);
+    await persistAllData([record], [
+      { id: "e1", date, name: "ＣＡＦＥ１２ 午餐", amount: 28, category: "食", note: "中山公园" },
+      { id: "e2", date, name: "午餐", amount: 9, category: "食", note: "车站" },
+    ], "隔离测试");
+  });
+  await page.evaluate(() => { location.hash = "#/life?activity=2026-04"; });
+  const search = page.locator("#activitySearch");
+  await search.fill("cafe12");
+  await expect(page.locator(".activity-summary")).toContainText("匹配 1 笔 · 支出 ¥28");
+  await search.fill("中山公园　午餐");
+  await expect(page.locator(".activity-summary")).toContainText("匹配 1 笔 · 支出 ¥28");
+  await page.evaluate(() => { location.hash = "#/collection?activity=2026-04"; });
+  await expect(page.locator(".archive-intro h2")).toContainText("新增收藏");
+  await search.fill("模型 rx-78");
+  await expect(page.locator(".activity-summary")).toContainText("匹配 2 件 · 实付净额 ¥320");
+});
+
+test("life search and a subsequent period change both survive a reload", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(async () => {
+    const rows = ["2025-01-08", "2026-01-08", "2026-04-02"].map((date, i) =>
+      ({ id: "search-" + i, name: "午饭", category: "食", date, amount: 10 }));
+    await persistAllData([], rows, "搜索测试");
+    Object.assign(state, { lifeYear: 2026, lifePeriod: "year", lifeCategory: "食" });
+    navigate("life");
+  });
+  const search = page.locator("#lifeSearch");
+  const results = page.locator("#lifeExpenseResults .list-meta");
+  await search.fill("午饭");
+  await expect(results).toContainText("匹配 2 笔");
+  await page.reload();
+  await page.evaluate(() => window.wanwuReady);
+  await expect(search).toHaveValue("午饭");
+  await expect(results).toContainText("匹配 2 笔");
+  await page.locator('[data-life-period="month"]').click();
+  await page.locator("#lifeMonthSelect").selectOption("1");
+  await page.locator("#lifeYearSelect").selectOption("2025");
+  await page.reload();
+  await page.evaluate(() => window.wanwuReady);
+  await expect(page.locator(".life-card-title")).toContainText("2025 年 01 月");
+  await expect(search).toHaveValue("午饭");
+  await expect(results).toContainText("匹配 1 笔");
+});
+
+test("life filters clear independently while keeping the year, month and keyword", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block", viewport: { width: 320, height: 700 } }), "wanwu");
+  await page.evaluate(() => {
+    state.lifeRecords = [{ id: "alone", date: "2026-04-01", category: "食", name: "咖啡", amount: 12 }];
+    Object.assign(state, { lifeYear: 2026, lifePeriod: "month", lifeMonth: 4, lifeCategory: "住" });
+    navigate("life");
+  });
+  const results = page.locator("#lifeExpenseResults");
+  const search = page.locator("#lifeSearch");
+  await expect(results).toContainText("所选期间没有「住」类流水");
+  const showAll = results.getByRole("button", { name: "查看全部分类" });
+  assert.ok(await showAll.evaluate(button => button.getBoundingClientRect().bottom <= content.getBoundingClientRect().bottom));
+  await search.fill("咖啡");
+  await expect(results).toContainText("「住」分类中没有匹配的流水");
+  await results.getByRole("button", { name: "查看全部分类" }).click();
+  await expect(search).toHaveValue("咖啡");
+  await expect(results.locator(".expense-card")).toHaveCount(1);
+  await page.locator('[data-life-category="住"]').click();
+  await results.getByRole("button", { name: "清除搜索" }).click();
+  await expect(search).toHaveValue("");
+  await expect(results).toContainText("所选期间没有「住」类流水");
+  await expect(page.locator('#lifeSegment .active')).toHaveText("住");
+  await expect(page.locator(".life-card-title")).toContainText("2026 年 04 月");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth || content.scrollWidth > content.clientWidth), false);
 });
 
 test("mobile overview keeps navigation at the bottom and opens real monthly cash entries", async t => {
@@ -575,6 +659,33 @@ test("mobile overview keeps navigation at the bottom and opens real monthly cash
   await rows.last().click();
   await expect(page.locator("#lifeExpenseForm")).toBeVisible();
   assert.equal(await page.evaluate(() => state.editingExpenseId), "manual1");
+});
+
+test("home counts and all drill-down links roll over at Shanghai month boundaries without writes", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", timezoneId: "America/Los_Angeles" });
+  await context.clock.setFixedTime(new Date("2026-12-31T15:59:35Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const life = ["2026-12-31", "2027-01-01", "2027-01-01"].map((date, i) =>
+      ({ id: "month-" + i, name: "咖啡", category: "食", amount: 10, date }));
+    await persistAllData([], life, "跨年记录");
+    navigate("workspace-home");
+  });
+  const revision = await page.evaluate(() => operationStore.revision);
+  const standalone = await open(context);
+  for (const tab of [page, standalone]) await expect(tab.locator(".home-activity b")).toHaveText(["1", "0", "0"]);
+  await context.clock.setFixedTime(new Date("2026-12-31T16:00:05Z"));
+  for (const tab of [page, standalone]) {
+    await tab.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(tab.locator(".home-activity b")).toHaveText(["2", "0", "0"]);
+    for (const section of ["life", "collection", "buyer-orders"]) {
+      await expect(tab.locator('[data-activity="' + section + '"]')).toHaveAttribute("href", /activity=2027-01$/);
+    }
+  }
+  assert.equal(await page.evaluate(() => operationStore.revision), revision);
+  await context.clock.setFixedTime(new Date("2027-01-31T16:01:00Z"));
+  await page.locator("[data-activity=life]").click();
+  await expect(page.locator(".archive-intro h2")).toContainText("2027 年 02 月生活记账");
 });
 
 test("Home activity shows an empty month, counts quantities and links only to that month's entries", async t => {

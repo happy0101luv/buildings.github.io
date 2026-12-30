@@ -445,6 +445,11 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .receipt-date-warning > div { display: flex; flex-wrap: wrap; gap: 7px; }
 .receipt-date-warning .chip { min-height: 38px; background: #fff; }
 .life-search { margin-top: 9px; }
+#lifeExpenseResults .list-meta { flex-wrap: wrap; gap: 4px 12px; line-height: 1.5; }
+.life-progress { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.empty-state.life-empty { min-height: 0; padding: 18px 0 12px; }
+.life-empty p { margin: 0 0 4px; }
+.life-empty button { min-height: 44px; padding: 0 12px; border: 0; background: transparent; color: #a22427; font-weight: 700; font-size: 13px; }
 .life-search + .segment { margin-top: 11px; }
 .segment { display: grid; grid-template-columns: repeat(5, 1fr); margin: 8px 0 12px; padding: 3px; border: 1px solid #d5d1cb; border-radius: 7px; background: #edeae4; }
 .segment button { height: 35px; border: 0; border-radius: 4px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 800; }
@@ -572,6 +577,11 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .clear-collection-filters { display: block; min-width: 184px; height: 35px; margin: 14px auto 0; border: 1px solid #efa9a7; border-radius: 6px; background: #fff6f5; color: var(--red); font-size: 12px; font-weight: 850; }
 
 .life-intro h2 { font-size: 25px; }
+.life-intro h2 small { display: inline-block; white-space: nowrap; }
+@media (max-width: 360px) {
+  .life-intro h2 { font-size: 22px; }
+  .life-intro h2 small { margin-left: 1px; font-size: 12px; }
+}
 .life-topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 11px; }
 .life-topbar .archive-intro { margin-bottom: 0; }
 .life-topbar .year-select { flex: 0 0 auto; margin-top: 3px; }

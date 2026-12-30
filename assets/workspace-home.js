@@ -32,6 +32,7 @@
     if (!panel) return;
     const month = MiniInvestment.today().slice(0, 7);
     const activity = monthActivity(snapshot, month);
+    panel.dataset.month = month;
     for (const link of panel.querySelectorAll("[data-activity]")) {
       const route = link.dataset.activity;
       link.href = target(route + "?activity=" + month);
@@ -169,7 +170,46 @@
     const label = home.querySelector("#currentView");
     const entries = { buyer: home.querySelector("#buyerEntry"), wanwu: home.querySelector("#wanwuEntry") };
 
+    const panel = home.querySelector(".home-activity");
+    let rolloverTimer;
+    function scheduleRollover() {
+      clearTimeout(rolloverTimer);
+      if (!panel?.isConnected || document.hidden || !window.MiniInvestment) return;
+      // Month boundaries follow the ledger's Shanghai calendar, even when travelling.
+      const [year, month] = MiniInvestment.today().split("-").map(Number);
+      const next = Date.UTC(year, month, 1) - 8 * 3600000;
+      // Cap the wait to avoid overflowing the browser's 32-bit timer in long months.
+      rolloverTimer = setTimeout(checkMonth, Math.min(86400000, Math.max(100, next - Date.now())));
+    }
+    function checkMonth() {
+      if (!panel?.isConnected || document.hidden || !window.MiniInvestment) return;
+      if (panel.dataset.month !== MiniInvestment.today().slice(0, 7)) {
+        if (updateLayout) {
+          const snapshot = window.workspaceTaskSnapshot?.();
+          if (snapshot) showActivity(home, snapshot);
+        } else readTasks(home);
+      }
+      scheduleRollover();
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) clearTimeout(rolloverTimer);
+      else if (updateLayout) checkMonth(); // The standalone home already reloads on return.
+    });
+    window.addEventListener("pageshow", event => { if (event.persisted) checkMonth(); });
+    window.addEventListener("focus", checkMonth);
+    panel?.addEventListener("click", event => {
+      const link = event.target.closest("[data-activity][href]");
+      if (!link || !window.MiniInvestment) return;
+      const month = MiniInvestment.today().slice(0, 7);
+      if (month === panel.dataset.month) return;
+      // A suspended tab can receive a tap before its timer or IndexedDB read finishes.
+      link.href = target(link.dataset.activity + "?activity=" + month);
+      checkMonth();
+    }, true);
+
     function refresh() {
+      scheduleRollover();
+      if (!home.isConnected) return;
       for (const link of home.querySelectorAll("[data-quick]")) link.href = target(link.dataset.quick);
       if (updateLayout) showTasks(home, window.workspaceTaskSnapshot?.());
       else readTasks(home);

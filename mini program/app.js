@@ -1134,10 +1134,13 @@ function activityView(month, journal) {
   }[state.route];
   rows.sort((a, b) => date(b).localeCompare(date(a)));
   const search = history.state?.activitySearch || "";
-  const needle = search.trim().toLowerCase();
-  const filtered = state.route === "buyer-orders" ? filterBuyerOrders(rows, search, journal) : needle ? rows.filter(row =>
-    [row.name, row.category, row.note, row.series, row.preorderShop, row.store,
-      row.buyer, row.id, date(row)].join(" ").toLowerCase().includes(needle)) : rows;
+  const needle = MiniProgramData.categoryKey(search);
+  const terms = needle.split(" ");
+  const filtered = state.route === "buyer-orders" ? filterBuyerOrders(rows, search, journal) : needle ? rows.filter(row => {
+    const text = MiniProgramData.categoryKey([row.name, row.category, row.note, row.series,
+      row.preorderShop, row.store, row.shop, row.buyer, row.id, date(row)].join(" "));
+    return terms.every(term => text.includes(term));
+  }) : rows;
   const limit = Math.max(40, Number(history.state?.activityLimit) || 40);
   const collection = state.route === "collection";
   const matches = collection ? filtered.reduce((n, row) => n + quantity(row), 0) : filtered.length;
@@ -1338,16 +1341,30 @@ function lifeExpenseResults({ periodExpenses, profitDetails, period }) {
   const profitCard = row => expenseCard({ ...row, profitOnly: true, label: "售出盈亏",
     note: [`${row.type === "sale" ? "实际到账" : row.label} ${ledgerDate(row.date)} · ${ledgerCash(row)}`, row.note].filter(Boolean).join(" · "),
     periodLabel: `盈亏归 ${ledgerDate(row.profitDate)}` });
-  return search ? `<div class="list-meta"><span><strong>${searchSummary}</strong>${subtotal ? `<br>${escapeHtml(state.lifeCategory)}类合计 ${subtotal}` : ""}</span></div>` + cards()
-    : `<div class="list-meta"><span>${subtotal ? `${escapeHtml(state.lifeCategory)}类合计 ${subtotal} · ` : ""}当前显示 ${filtered.length} 笔${relatedProfit.length ? ` · ${relatedProfit.length} 条跨期盈亏` : ""}</span></div>` + cards();
-  function cards() {
-    return filtered.length || relatedProfit.length ? `<div class="expense-list">
-      ${dated.map(expenseCard).join("")}
-      ${undated.length ? `<h3 class="ledger-undated">日期未补全</h3>${undated.map(expenseCard).join("")}` : ""}
-      ${relatedProfit.length && limit > filtered.length ? `<h3 class="ledger-undated">跨期售出盈亏</h3>${relatedProfit.slice(0,limit-filtered.length).map(profitCard).join("")}` : ""}
-      ${moreRows("life", filtered.length + relatedProfit.length, limit)}
-    </div>` : `<div class="empty-state"><p>${search ? "没有匹配的流水" : "这个期间还没有流水"}</p></div>`;
+  const category = state.lifeCategory === "全部" ? "" : escapeHtml(state.lifeCategory);
+  const count = filtered.length + relatedProfit.length;
+  const profits = relatedProfit.slice(0, Math.max(0, limit - filtered.length));
+  const loaded = dated.length + undated.length + profits.length;
+  const summary = search
+    ? `<strong>${searchSummary}</strong>${subtotal ? `<br>${category}类合计 ${subtotal}` : ""}`
+    : `${subtotal ? `${category}类合计 ${subtotal} · ` : ""}共 ${filtered.length} 笔${relatedProfit.length ? ` · ${relatedProfit.length} 条跨期盈亏` : ""}`;
+  const progress = count > 40
+    ? `<span class="life-progress">已加载 ${loaded}${relatedProfit.length ? ` / ${count} 条` : " 笔"}</span>` : "";
+  const meta = `<div class="list-meta" role="status"><span>${summary}</span>${progress}</div>`;
+  if (!count) {
+    const message = search ? (category ? `「${category}」分类中没有匹配的流水` : "没有匹配的流水")
+      : category ? `所选期间没有「${category}」类流水` : "这个期间还没有流水";
+    return meta + `<div class="empty-state life-empty"><div><p>${message}</p>
+      ${search ? '<button type="button" data-clear-life-search>清除搜索</button>' : ""}
+      ${category ? '<button type="button" data-all-life-categories>查看全部分类</button>' : ""}
+    </div></div>`;
   }
+  return meta + `<div class="expense-list">
+    ${dated.map(expenseCard).join("")}
+    ${undated.length ? `<h3 class="ledger-undated">日期未补全</h3>${undated.map(expenseCard).join("")}` : ""}
+    ${profits.length ? `<h3 class="ledger-undated">跨期售出盈亏</h3>${profits.map(profitCard).join("")}` : ""}
+    ${moreRows("life", count, limit)}
+  </div>`;
 }
 
 function historicalSummary(rows, link = false) {
@@ -3755,20 +3772,25 @@ async function checkAllCollectionCovers() {
   }
 }
 
+function changeLifePeriod(changes) {
+  Object.assign(state, changes, { lifeLimit: 40 });
+  if (state.lifePeriod === "month" && state.lifeYear === "all") state.lifeYear = businessYear();
+  render();
+  rememberRouteState();
+}
+
 function bindLifePeriod(root) {
-  root.querySelectorAll("[data-life-period]").forEach((button) => button.addEventListener("click", () => {
-    state.lifePeriod = button.dataset.lifePeriod;
-    if (state.lifePeriod === "month" && state.lifeYear === "all") state.lifeYear = businessYear();
-    render();
+  root.querySelectorAll("[data-life-period]").forEach(button => button.addEventListener("click", () => {
+    changeLifePeriod({ lifePeriod: button.dataset.lifePeriod });
   }));
-  root.querySelector("#lifeMonthSelect")?.addEventListener("change", event => { state.lifeMonth = Number(event.target.value); render(); });
+  root.querySelector("#lifeMonthSelect")?.addEventListener("change", event => {
+    changeLifePeriod({ lifeMonth: Number(event.target.value) });
+  });
 }
 
 function bindLifeEvents() {
-  content.querySelector("#lifeYearSelect")?.addEventListener("change", (event) => {
-    state.lifeYear = selectedYearValue(event.target.value);
-    state.lifeLimit = 40;
-    render();
+  content.querySelector("#lifeYearSelect")?.addEventListener("change", event => {
+    changeLifePeriod({ lifeYear: selectedYearValue(event.target.value) });
   });
   const summary = content.querySelector("#lifeSummary");
   // The home activity drill-down has the same cards but no category toolbar.
@@ -3801,10 +3823,29 @@ function bindLifeEvents() {
     state.lifeSearch = event.target.value;
     state.lifeLimit = 40;
     clearTimeout(bindLifeEvents.searchTimer);
-    if (!event.isComposing) bindLifeEvents.searchTimer = setTimeout(updateResults, 160);
+    if (!event.isComposing) bindLifeEvents.searchTimer = setTimeout(() => {
+      if (!results.isConnected) return;
+      updateResults();
+      // The browser may already have captured reload state by the time pagehide fires.
+      rememberRouteState();
+    }, 160);
   };
   search.addEventListener("input", updateSearch);
   search.addEventListener("compositionend", updateSearch);
+  results.addEventListener("click", event => {
+    if (event.target.closest("[data-all-life-categories]")) {
+      const all = segment.querySelector('[data-life-category="全部"]');
+      all.click();
+      all.focus({ preventScroll: true });
+    } else if (event.target.closest("[data-clear-life-search]")) {
+      clearTimeout(bindLifeEvents.searchTimer);
+      search.value = state.lifeSearch = "";
+      state.lifeLimit = 40;
+      updateResults();
+      rememberRouteState();
+      search.focus({ preventScroll: true });
+    }
+  });
   categories.forEach(button => button.addEventListener("click", () => {
     const next = button.dataset.lifeCategory;
     if (state.lifeCategory === next) return;
