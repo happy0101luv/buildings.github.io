@@ -908,6 +908,44 @@ test("quarter, undated and overpaid records retain their payment-stage preview p
     assert.deepEqual(I.previewPreorders(records.map((record) => record.id === target.id ? paid : record)).map((record) => record.id), before);
   }
 });
+test("investment search folds width and whitespace, requires every word and preserves model separators", () => {
+  const item = { id: "a", name: "ＲＸ－７８ 初版", series: "星际系列", category: "ＧＫ  模型",
+    status: "已入库", date: "2026-12-01", price: 10, paid: 10 };
+  const items = [item, { ...item, id: "b", name: "RX-79 初版" }, { ...item, id: "c", series: "其他" }];
+  const original = structuredClone(items);
+  const search = (query, category) => I.monthEvents(items, "2026-12", { search: query, category })
+    .map(event => event.recordId);
+  for (const query of ["rx-78 星际", "  星际　初版  rX-78  ", "Ｒｘ-７８\t星际"]) {
+    assert.deepEqual(search(query, "gk 模型"), ["a"]);
+    assert.deepEqual(globalThis.MiniProgramData.filterCollectionRecords(items, { search: query })
+      .map(row => row.id), ["a"]);
+  }
+  assert.deepEqual(search("rx78"), []);
+  assert.deepEqual(search("初版 不存在"), []);
+  assert.deepEqual(search("rx-78 星际", "其他"), []);
+  assert.deepEqual(search("　 ", "全部分类"), ["a", "b", "c"]);
+  assert.deepEqual(items, original);
+});
+
+test("investment payment terms stay scoped to the matching dated event, including the first deposit", () => {
+  const item = { id: "split", name: "ＲＸ－７８", series: "星际", price: 90, status: "已入库",
+    purchaseDate: "2026-12-01", paymentLedgerVersion: 1, payments: [
+      { id: "a", type: "deposit", date: "2026-12-01", amount: 10, explanation: "首笔Ａ" },
+      { id: "b", type: "balance", date: "2026-12-03", amount: 20, explanation: "补邮Ｂ" },
+      { id: "c", type: "balance", date: "2026-12-03", amount: 30, explanation: "包装Ｃ" },
+      { id: "d", type: "balance", date: "2027-01-01", amount: 30, explanation: "跨月Ｄ" }
+    ] };
+  const search = (search, eventType) => I.monthEvents([item], "2026-12", { search, eventType }).map(e => e.cents);
+  assert.deepEqual(search("首笔a RX-78", "purchase"), [1000]);
+  assert.deepEqual(search("补邮b 星际", "balance"), [2000]);
+  assert.deepEqual(search("包装C rx-78", "balance"), [3000]);
+  assert.deepEqual(search("首笔a", "balance"), []);
+  assert.deepEqual(search("包装 补邮"), []);
+  assert.deepEqual(search("跨月D"), []);
+  assert.deepEqual(search("星际"), [1000, 2000, 3000]);
+  assert.equal(I.monthSummary([item], "2026-12").paidCents, 6000);
+});
+
 test("monthly event query retains separate payments, searches explanations and rejects invalid month keys", () => {
   const records = fixture();
   assert.equal(I.monthEvents(records, "2026-12").length, 12);

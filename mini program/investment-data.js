@@ -636,7 +636,9 @@
         const recorded = initial.length ? initial.reduce((sum, entry) => sum + cents(entry.amount), 0) : null;
         const remainder = legacyExpense(record).cents - (record.legacyPayment?.parts || []).reduce((sum, entry) => sum + entry.amountCents, 0);
         if (recorded != null || remainder > 0 || !record.legacyPayment?.parts?.length) {
+          const explanation = initial.map(entry => entry.explanation).filter(Boolean).join(" ");
           events.push({ id: `purchase-${record.id}`, recordId: record.id, date: purchaseDate, eventType: "purchase", cents: recorded ?? (remainder > 0 ? null : 0),
+            ...(explanation ? { explanation } : {}),
             ...(remainder > 0 ? { legacyPendingCents: remainder } : {}), name: record.name, category: record.category });
         }
       }
@@ -651,17 +653,41 @@
       return events;
     }).sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
   }
+  // The standalone investment library also works without the workspace scripts.
+  function investmentKey(value) {
+    if (scope.MiniProgramData) return scope.MiniProgramData.categoryKey(value);
+    return String(value ?? "").normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase("zh-CN");
+  }
+  function investmentTerms(search) {
+    return [...new Set(investmentKey(search).split(" ").filter(Boolean))];
+  }
+  function investmentFilter({ search, category } = {}) {
+    const terms = investmentTerms(search);
+    const categoryFilter = category && category !== "全部分类" ? investmentKey(category) : "";
+    return (record, extraText) => {
+      if (categoryFilter && investmentKey(record.category) !== categoryFilter) return false;
+      if (!terms.length) return true;
+      const text = investmentKey([record.name, record.series, record.category, record.note,
+        record.preorderShop, record.store, record.shop, extraText].join(" "));
+      return terms.every(term => text.includes(term));
+    };
+  }
+  function filterInvestmentEvents(records, events, options = {}) {
+    const filterType = options.eventType && options.eventType !== "all";
+    const filterRecord = options.search || (options.category && options.category !== "全部分类");
+    if (!filterRecord) return filterType ? events.filter(event => event.eventType === options.eventType) : events;
+    const matches = investmentFilter(options);
+    const recordById = new Map(records.map(record => [String(record.id), record]));
+    return events.filter(event => {
+      if (filterType && event.eventType !== options.eventType) return false;
+      // A payment description belongs to one event, never to its siblings.
+      return matches(recordById.get(String(event.recordId)) || event, event.explanation);
+    });
+  }
   function monthEvents(records, month, options = {}) {
     if (!dateValue(`${month}-01`)) return [];
-    const search = String(options.search || "").trim().toLocaleLowerCase();
-    const recordById = new Map(records.map((record) => [String(record.id), record]));
-    return calendarEvents(records).filter((entry) => {
-      if (!entry.date.startsWith(month)) return false;
-      if (options.eventType && options.eventType !== "all" && entry.eventType !== options.eventType) return false;
-      const record = recordById.get(String(entry.recordId));
-      if (options.category && options.category !== "全部分类" && record?.category !== options.category) return false;
-      return !search || `${entry.name || ""} ${record?.series || ""} ${record?.note || ""} ${entry.explanation || ""}`.toLocaleLowerCase().includes(search);
-    });
+    const events = calendarEvents(records).filter(entry => entry.date.startsWith(month));
+    return filterInvestmentEvents(records, events, options);
   }
   function monthSummary(records, month) {
     const events = monthEvents(records, month);
@@ -895,5 +921,5 @@
     } catch { return false; }
   }
   scope.MiniInvestment = { MAX_QUANTITY, PREORDER_CHANNELS, businessTimeZone, today, dateValue, shiftDate, shiftMonth, cents, moneyInput, totalCents, paidCents, netPaidCents, purchaseDateOf, refundCents, refundableCents, canRecordPreorderRefund, pendingPreorderRefund, merchantDeliveryOpen, canCompleteArrival, legacyExpense, isPreorder, latestPreorderSale, pendingPreorderSale, settlementEntry, settlementDifferenceCents, orderSettlementDifferenceCents, dueCents, excessCents, costCents, explainedExcessCents, stage, schedule, quarterValue, normalizeRecord, ensureLedger, prepareRecord, canCorrectPurchasePrice, repairInitialPaymentDate, paymentCompletionDate, repairPaymentCompletionDate, paymentTimelineProblem, refundLedgerProblem, recordPayment, completeArrival, updateSale, beginPreorderSale, finishPreorderSale, correctPreorderSale, cancelPreorder, recordPreorderRefund, activePreorders, previewPreorders, activeSales, cashEvents, paidInPeriodCents, calendarEvents, monthEvents, monthSummary, scheduleSummary, mergeRecordDetails, calendarCells, validImportedRecord };
-  Object.assign(scope.MiniInvestment, { preorderBuyerConfirmationProblem, preorderSaleNeedsPaymentReview, correctPreorderRefund });
+  Object.assign(scope.MiniInvestment, { investmentTerms, investmentFilter, filterInvestmentEvents, preorderBuyerConfirmationProblem, preorderSaleNeedsPaymentReview, correctPreorderRefund });
 })(typeof window === "undefined" ? globalThis : window);

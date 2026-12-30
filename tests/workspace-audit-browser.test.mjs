@@ -3182,6 +3182,77 @@ test("clearing an actual deposit followed by a note edit preserves blank versus 
     state.savings.transactions.map(row => row.amount)]), [0,0,[200,-200]]);
 });
 
+test("investment and notes find mixed-width terms in any order without changing names or totals", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = ["ＲＸ－７８ 初版", "RX-79 初版", "RX-78 初版"].map((name, i) => MiniInvestment.prepareRecord({
+      id: "search-" + i, name, series: i === 2 ? "其他" : "星际系列", category: i === 0 ? "ＧＫ" : "GK",
+      price: 320, paid: 20, status: "预定中", preorderChannel: "淘宝", date, dueDate: "2026-12-25"
+    }, null, date));
+    await persistAllData(rows, [], "搜索一致性");
+    location.hash = "#/investment-records?month=2026-12&view=list&date=2026-12-03&category=gk";
+  });
+  const input = page.locator("[data-monthly-search] [name=search]");
+  const list = page.locator(".monthly-list [data-event-id]");
+  await expect(list).toHaveCount(6);
+  const before = await page.locator(".monthly-summary strong").allTextContents();
+  await input.fill("星际　rx-78 初版");
+  await input.press("Enter");
+  await expect(list).toHaveCount(2);
+  await expect(list.first()).toContainText("ＲＸ－７８ 初版");
+  const purchase = await list.first().getAttribute("data-event-id");
+  await page.locator("[data-records-view=calendar]").tap();
+  const daily = page.locator(".inv-day-events [data-event-id]");
+  await expect(daily).toHaveCount(1);
+  await expect(daily).toHaveAttribute("data-event-id", purchase);
+  await expect(page.locator(".inv-schedule .inv-note")).toHaveCount(1);
+  await page.reload();
+  await expect(input).toHaveValue("星际　rx-78 初版");
+  await expect(page.locator(".monthly-summary strong")).toHaveText(before);
+  await page.locator('[data-inv-date="2026-12-25"]').tap();
+  await expect(daily).toHaveAttribute("data-inv-detail", "search-0");
+  await page.locator("[data-records-view=list]").tap();
+  await expect(list).toHaveCount(2);
+  await page.locator("[data-monthly-reset]").tap();
+  await expect(list).toHaveCount(6);
+  await page.evaluate(() => navigate("preorder-notes"));
+  const field = page.locator("[data-inv-filter] [name=search]");
+  await field.fill("初版 rx-78 星际");
+  await field.press("Enter");
+  await expect(page.locator(".inv-notes-list .inv-note")).toHaveCount(1);
+  await expect(page.locator(".inv-notes-list .inv-note")).toContainText("ＲＸ－７８ 初版");
+});
+
+test("investment repeat searches preserve paging for equivalent terms, but changed terms restart it", async t => {
+  const page = await openInvestmentList(t);
+  const input = page.locator("[data-monthly-search] [name=search]");
+  const rows = page.locator(".monthly-list .trend-detail-row");
+  await input.fill("模 型");
+  await input.press("Enter");
+  await page.locator("[data-monthly-load]").tap();
+  await expect(rows).toHaveCount(40);
+  await input.fill("型　模 模");
+  await input.press("Enter");
+  await expect(rows).toHaveCount(40);
+  await page.locator("[data-records-view=calendar]").tap();
+  await page.locator('[data-inv-date="2026-12-03"]').tap();
+  const daily = page.locator(".inv-day-events [data-event-id]");
+  await page.locator("[data-records-day-load]").tap();
+  await input.press("Enter");
+  await expect(daily).toHaveCount(40);
+  await page.locator("[data-records-view=list]").tap();
+  await expect(rows).toHaveCount(40);
+  await input.fill("模型１");
+  await input.press("Enter");
+  await expect(rows).toHaveCount(11);
+  await input.fill("模 型");
+  await input.press("Enter");
+  await expect(rows).toHaveCount(20);
+});
+
 async function openInvestmentList(t) {
   const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
   await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
@@ -3197,6 +3268,38 @@ async function openInvestmentList(t) {
   await page.locator("[data-monthly-load]").waitFor();
   return page;
 }
+
+test("investment day details show the first row on small phones and keep a revisited day's expanded list", async t => {
+  const page = await openInvestmentList(t);
+  await page.setViewportSize({ width: 375, height: 667 });
+  const calendar = page.locator("[data-records-view=calendar]");
+  const day = page.locator("[data-records-day-details]");
+  const rows = page.locator(".monthly-list .trend-detail-row");
+  await calendar.tap();
+  await page.locator('[data-inv-date="2026-12-03"]').tap();
+  await day.tap();
+  await expect(rows).toHaveCount(20);
+  const visible = node => {
+    const box = node.getBoundingClientRect();
+    const viewport = content.getBoundingClientRect();
+    return box.top >= viewport.top && box.bottom <= viewport.bottom;
+  };
+  assert.ok(await rows.first().evaluate(visible));
+  assert.ok(await page.locator(".records-range").evaluate(visible));
+  await page.locator("[data-monthly-load]").tap();
+  await expect(rows).toHaveCount(40);
+  const top = await page.evaluate(() => content.scrollTop);
+  await calendar.tap();
+  await day.tap();
+  await expect(rows).toHaveCount(40);
+  assert.equal(await page.evaluate(() => content.scrollTop), top);
+  await page.locator("[data-records-whole-month]").press("Enter");
+  await expect(page.locator(".monthly-list-heading h3")).toBeFocused();
+  await expect(page.locator(".records-range")).toHaveCount(0);
+  await page.keyboard.press("Tab");
+  await expect(rows.first()).toBeFocused();
+  assert.ok(await rows.first().evaluate(visible));
+});
 
 test("investment back restores the keyboard event in a paged list without forcing touch focus", async t => {
   const page = await openInvestmentList(t);
@@ -3313,6 +3416,12 @@ test("investment notes preserve pending filters across paging and only apply on 
   await expect(input).toBeFocused();
   await expect(input).toHaveValue("");
   await expect(rows).toHaveCount(20);
+  await input.fill("模 型");
+  await input.press("Enter");
+  await page.locator("[data-inv-load=notes]").tap();
+  await input.fill("型　模");
+  await input.press("Enter");
+  await expect(rows).toHaveCount(24);
 });
 
 test("investment schedule paging finds the first new undated item and keeps an active tab expanded", async t => {

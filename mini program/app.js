@@ -3414,7 +3414,9 @@ function render({ keepScroll = false } = {}) {
     if (record) content.querySelector(".inv-detail")?.insertAdjacentHTML("beforeend", collectionTimeline(record));
   }
   mountDatePickers();
-  if (!keepScroll) content.scrollTop = 0;
+  // Finish the route reset now. A smooth scroll can outlive the page and
+  // move the previous list after Back has already restored its position.
+  if (!keepScroll) content.scrollTo({ top: 0, behavior: "instant" });
   bindViewEvents();
   if (state.route === "collection" && !showActivity) revealCollectionCategory(categoryLeft);
   if (form) {
