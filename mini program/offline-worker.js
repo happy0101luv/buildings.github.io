@@ -184,6 +184,8 @@ async function pruneShellBuilds() {
   }
 }
 
+class ShellAssetMismatch extends Error {}
+
 async function stageShell(force, expectedVersion, report) {
   await pruneAbandonedShellBuilds().catch(() => {});
   const build = Date.now() + "-" + crypto.randomUUID();
@@ -243,14 +245,15 @@ async function stageShell(force, expectedVersion, report) {
         try {
           const asset = await fetch(url, { cache: "no-cache", signal: controller.signal })
             .catch(() => { throw new Error("网络请求失败"); });
-          if (!asset.ok) throw new Error(`下载失败（HTTP ${asset.status}）`);
-          if (asset.headers.get("content-type")?.includes("text/html")) throw new Error("服务器返回的文件类型有误");
-          if (hash && await shellHash(await asset.clone().text()) !== hash) throw new Error("文件校验失败，请稍后重试");
+          if (!asset.ok) throw new ShellAssetMismatch(`下载失败（HTTP ${asset.status}）`);
+          if (asset.headers.get("content-type")?.includes("text/html")) throw new ShellAssetMismatch("服务器返回的文件类型有误");
+          if (hash && await shellHash(await asset.clone().text()) !== hash) throw new ShellAssetMismatch("文件校验失败，请稍后重试");
           await cache.put(key, asset).catch(() => { throw new Error("写入手机缓存失败"); });
           setFile(file, "ready");
         } catch (error) {
           const reason = controller.signal.aborted ? "下载超时" : error.message;
           setFile(file, "failed", reason);
+          if (error instanceof ShellAssetMismatch) throw error;
           throw new Error(reason);
         } finally {
           clearTimeout(timeout);
@@ -295,9 +298,19 @@ async function stageShell(force, expectedVersion, report) {
   return version;
 }
 
-self.addEventListener("install", event => {
-  event.waitUntil(refreshShell().then(() => self.skipWaiting()));
-});
+async function installShell() {
+  try {
+    await refreshShell();
+  } catch (error) {
+    // A deployment can change the assets between reading the entry and fetching
+    // its scripts. Start once more with a fresh entry, never reuse a partial build.
+    if (!(error instanceof ShellAssetMismatch)) throw error;
+    await shellRefreshTask(true).promise;
+  }
+  await self.skipWaiting();
+}
+
+self.addEventListener("install", event => event.waitUntil(installShell()));
 
 self.addEventListener("activate", event => {
   event.waitUntil(self.clients.claim());

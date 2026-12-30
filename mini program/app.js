@@ -764,7 +764,7 @@ function currentRoute() {
 
 function navigate(route, options = {}) {
   if (!ROUTES.includes(route)) return;
-  rememberRouteState();
+  rememberRouteState(options);
   // Explicit full-list links start a new history entry. Ordinary tab changes
   // and Back still use the previous search, scroll position and selection.
   const collection = route === "collection" && options.fullList
@@ -822,10 +822,10 @@ function activeNavigationRoute() {
   return "investment";
 }
 
-function rememberRouteState() {
+function rememberRouteState({ listFocus = null } = {}) {
   const life = Object.fromEntries(["lifeYear", "lifePeriod", "lifeMonth", "lifeCategory", "lifeSearch", "lifeLimit"].map(key => [key, state[key]]));
   const collection = Object.fromEntries(collectionRouteFields.map(key => [key, state[key]]));
-  history.replaceState({ ...history.state, activeTab: activeNavigationRoute(), scrollTop: content.scrollTop, investment: structuredClone(state.investment), editingId: state.editingId, editingExpenseId: state.editingExpenseId, addReturnRoute: state.addReturnRoute, dashboard: dashboardRouteState(), life, collection, ledger: state.ledger, savingsMonth: state.savingsMonth }, "", location.href);
+  history.replaceState({ ...history.state, listFocus, activeTab: activeNavigationRoute(), scrollTop: content.scrollTop, investment: structuredClone(state.investment), editingId: state.editingId, editingExpenseId: state.editingExpenseId, addReturnRoute: state.addReturnRoute, dashboard: dashboardRouteState(), life, collection, ledger: state.ledger, savingsMonth: state.savingsMonth }, "", location.href);
   MiniInvestmentUI.persistView();
 }
 
@@ -852,6 +852,7 @@ function restoreRouteState() {
   if (history.state?.addReturnRoute) state.addReturnRoute = history.state.addReturnRoute;
   render();
   if (history.state?.scrollTop != null) content.scrollTo({ top: history.state.scrollTop, behavior: "instant" });
+  if (history.state?.listFocus) restoreListFocus(history.state.listFocus);
 }
 
 function fromBuyerDetail() {
@@ -1149,7 +1150,7 @@ function activityView(month, journal) {
   const needle = MiniProgramData.normalizeSearchQuery(search);
   const terms = needle.split(" ");
   const filtered = state.route === "buyer-orders" ? filterBuyerOrders(rows, search, journal)
-    : needle ? rows.filter(row => MiniProgramData.matchesRecordTerms(row, terms, date(row), true)) : rows;
+    : needle ? rows.filter(row => MiniProgramData.matchesRecordTerms(row, terms, date(row))) : rows;
   const limit = Math.max(40, Number(history.state?.activityLimit) || 40);
   const collection = state.route === "collection";
   const matches = collection ? filtered.reduce((n, row) => n + quantity(row), 0) : filtered.length;
@@ -3368,23 +3369,55 @@ function render({ keepScroll = false } = {}) {
   if (pendingWorkspaceRefresh && !workspaceRefreshBlocked()) void refreshWorkspaceData().catch(() => {});
 }
 
+const listRowSelector = "[data-record-id], [data-expense-id]";
+const listRowAction = row => row.querySelector(".buyer-card-open") || row;
+
+function bindListRow(row, open) {
+  const action = listRowAction(row);
+  const activate = event => {
+    // Keyboard and assistive clicks have no pointer click count.
+    if (event.detail) return open(null);
+    const index = Array.from(content.querySelectorAll(listRowSelector)).indexOf(row);
+    open({ index, recordId: row.dataset.recordId, expenseId: row.dataset.expenseId });
+  };
+  action.addEventListener("click", activate);
+  if (action.tagName !== "BUTTON") action.addEventListener("keydown", event => {
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    activate(event);
+  });
+}
+
+function restoreListFocus({ index, recordId, expenseId }) {
+  const rows = Array.from(content.querySelectorAll(listRowSelector));
+  const row = rows.find(el => el.dataset.recordId === recordId && el.dataset.expenseId === expenseId)
+    || rows[Math.min(index, rows.length - 1)];
+  const target = row ? listRowAction(row) : content.querySelector("#activitySearch, #lifeSearch, #collectionSearch, #ledgerSearch");
+  target?.focus({ preventScroll: true });
+}
+
+function focusNextPage(list, offset) {
+  const row = list.querySelectorAll(listRowSelector)[offset];
+  if (!row) return;
+  listRowAction(row).focus({ preventScroll: true });
+  row.scrollIntoView({ block: "nearest", behavior: "instant" });
+}
+
 function bindRecordCards(root = content) {
-  root.querySelectorAll("[data-record-id]").forEach((card) => {
-    const open = () => navigate("record-detail", {
-      id: card.dataset.recordId, kind: "collection",
+  root.querySelectorAll("[data-record-id]").forEach(card => {
+    bindListRow(card, listFocus => navigate("record-detail", {
+      id: card.dataset.recordId, kind: "collection", listFocus,
       receiptTarget: card.dataset.receiptTargets ? JSON.parse(card.dataset.receiptTargets) : undefined,
-    });
-    card.addEventListener("click", open);
-    card.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") open(); });
+    }));
   });
 }
 
 function bindActivityRows(root) {
-  root.querySelector("[data-load-rows=activity]")?.addEventListener("click", () => {
-    const top = content.scrollTop;
-    history.replaceState({ ...history.state, activityLimit: (history.state?.activityLimit || 40) + 40 }, "", location.href);
-    render();
-    content.scrollTop = top;
+  root.querySelector("[data-load-rows=activity]")?.addEventListener("click", event => {
+    const limit = history.state?.activityLimit || 40;
+    history.replaceState({ ...history.state, activityLimit: limit + 40 }, "", location.href);
+    render({ keepScroll: true });
+    if (!event.detail) focusNextPage(content.querySelector("#activityResults"), limit);
   });
   root.querySelectorAll("[data-voucher-target]").forEach(button => button.addEventListener("click", () => {
     const { voucherTarget, original: id, ref: focus } = button.dataset;
@@ -3953,25 +3986,24 @@ function bindExpenseCards(results) {
     else state.ledger.limit = (state.ledger.limit || 40) + 40;
     const list = content.querySelector(life ? "#lifeExpenseResults" : "#ledgerRows");
     const top = content.scrollTop;
+    const offset = list.querySelectorAll(listRowSelector).length;
     list.innerHTML = life ? lifeExpenseResults(lifeExpensePeriods()) : collectionLedgerRows(collectionLedgerPeriod().rows);
     bindExpenseCards(list);
     window.lucide?.createIcons?.({ root: list });
-    content.scrollTop = top;
+    content.scrollTo({ top, behavior: "instant" });
+    if (!event.detail) focusNextPage(list, offset);
     rememberRouteState();
   });
   results.querySelectorAll("[data-expense-id]").forEach((card) => {
-    const open = () => {
+    bindListRow(card, listFocus => {
       if (card.dataset.expenseSource === "buyer") {
-        navigate("buyer-order-detail", { id: card.dataset.sourceId });
+        navigate("buyer-order-detail", { listFocus, id: card.dataset.sourceId });
       } else if (card.dataset.expenseSource === "collection") {
-        navigate("record-detail", { id: card.dataset.sourceId, kind: "collection", focus: card.dataset.expenseId });
+        navigate("record-detail", { listFocus, id: card.dataset.sourceId, kind: "collection", focus: card.dataset.expenseId });
       } else {
-        navigate("life-add", { editingId: card.dataset.expenseId });
+        navigate("life-add", { listFocus, editingId: card.dataset.expenseId });
       }
-    };
-    const action = card.querySelector(".buyer-card-open") || card;
-    action.addEventListener("click", open);
-    if (action.tagName !== "BUTTON") action.addEventListener("keydown", (event) => { if (event.key === "Enter" || event.key === " ") open(); });
+    });
     const jump = card.querySelector("[data-profit-month]");
     jump?.addEventListener("click", event => {
       const key = jump.dataset.profitMonth;
@@ -5252,13 +5284,16 @@ function checkProfileVersion({ automatic = false, retry = false } = {}) {
   return profileVersion.request;
 }
 
-function prepareProfileUpdate(serviceWorker, version) {
+function prepareProfileUpdate(serviceWorker, version, registration) {
   return new Promise((resolve, reject) => {
+    const worker = registration?.installing || registration?.waiting || registration?.active;
+    const workerPath = new URL("./offline-worker.js", location.href).pathname;
     let channel;
     let timeout;
     const finish = (error, version) => {
       window.clearTimeout(timeout);
       serviceWorker.removeEventListener("controllerchange", requestUpdate);
+      worker?.removeEventListener("statechange", checkInstallation);
       channel?.port1.close();
       if (error) reject(error);
       else resolve(version);
@@ -5267,9 +5302,17 @@ function prepareProfileUpdate(serviceWorker, version) {
       window.clearTimeout(timeout);
       timeout = window.setTimeout(() => finish(new Error("等待更新响应超时")), 60000);
     };
+    const controlsPage = () => serviceWorker.controller && new URL(serviceWorker.controller.scriptURL).pathname === workerPath;
+    const checkInstallation = () => {
+      // A failed install never dispatches controllerchange. The workspace
+      // worker may still control this page but cannot prepare a mini update.
+      if (registration && (!worker || worker.state === "redundant") && !controlsPage()) {
+        finish(new Error("离线资源安装失败，请重试更新"));
+      }
+    };
     const requestUpdate = () => {
-      if (!serviceWorker.controller) return;
-      if (new URL(serviceWorker.controller.scriptURL).pathname !== new URL("./offline-worker.js", location.href).pathname) return;
+      if (!controlsPage()) return;
+      worker?.removeEventListener("statechange", checkInstallation);
       channel?.port1.close();
       channel = new MessageChannel();
       channel.port1.onmessage = event => {
@@ -5291,6 +5334,8 @@ function prepareProfileUpdate(serviceWorker, version) {
     };
     armTimeout();
     serviceWorker.addEventListener("controllerchange", requestUpdate);
+    worker?.addEventListener("statechange", checkInstallation);
+    checkInstallation();
     requestUpdate();
   });
 }
@@ -5349,10 +5394,9 @@ async function updateFromProfile() {
     profileVersion.message = sameVersion ? "正在检查本机离线资源…" : `正在获取 v${version}…`;
     renderProfileVersionStatus();
     if (serviceWorker?.controller) {
-      if (new URL(serviceWorker.controller.scriptURL).pathname !== new URL("./offline-worker.js", location.href).pathname) {
-        await serviceWorker.register("./offline-worker.js", { updateViaCache: "none" });
-      }
-      const prepared = await prepareProfileUpdate(serviceWorker, version);
+      const registration = new URL(serviceWorker.controller.scriptURL).pathname !== new URL("./offline-worker.js", location.href).pathname
+        ? await serviceWorker.register("./offline-worker.js", { updateViaCache: "none" }) : null;
+      const prepared = await prepareProfileUpdate(serviceWorker, version, registration);
       if (prepared !== version) throw new Error("新版资料暂未准备好");
       if (sameVersion) {
         profileVersion.message = profileVersion.progress.reused === false ? "离线资源已修复" : "已是最新版，离线资源完整";

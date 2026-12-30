@@ -33,10 +33,10 @@ function sharedCaches() {
 function openWorker(caches, fetch, timer = setTimeout) {
   const handlers = new Map();
   vm.runInNewContext(worker, {
-    self: { registration: { scope }, addEventListener: (name, handler) => handlers.set(name, handler) },
+    self: { registration: { scope }, skipWaiting: async () => {}, addEventListener: (name, handler) => handlers.set(name, handler) },
     URL, fetch, caches, crypto, TextEncoder, Headers, Response, AbortController, setTimeout: timer, clearTimeout,
   });
-  return () => {
+  const prepare = () => {
     const updates = [];
     return new Promise((resolve, reject) => {
       handlers.get("message")({
@@ -49,7 +49,48 @@ function openWorker(caches, fetch, timer = setTimeout) {
       });
     });
   };
+  prepare.install = () => new Promise((resolve, reject) => {
+    handlers.get("install")({ waitUntil: task => task.then(resolve, reject) });
+  });
+  return prepare;
 }
+
+test("installation reloads the entry once if a deployment replaces an asset", async () => {
+  const caches = sharedCaches();
+  const entries = [];
+  const prepare = openWorker(caches, async url => {
+    if (url.pathname.endsWith("index.html")) {
+      entries.push(url.searchParams.has("wanwu-version-check"));
+      return entries.length === 1 ? new Response(html.replace("app.js", "old.js").replace("1.0.5", "1.0.4"),
+        { headers: { "content-type":"text/html" } }) : page();
+    }
+    return url.pathname.endsWith("old.js") ? new Response("", { status:404 }) : asset();
+  });
+  await prepare.install();
+  assert.deepEqual(entries, [false, true]);
+  const keys = await caches.keys();
+  assert.equal(keys.length, 1);
+  const current = await caches.open(keys[0]);
+  assert.equal((await current.match(scope + "index.html")).headers.get("x-wanwu-shell-version"), "1.0.5");
+  assert.equal((await current.keys()).some(request => request.url.includes("old.js")), false);
+});
+
+test("persistent bad assets fail after one retry and leave the last verified shell alone", async () => {
+  const caches = sharedCaches();
+  await openWorker(caches, async url => url.pathname.endsWith("index.html") ? page() : asset()).install();
+  const previous = await caches.keys();
+  let entries = 0;
+  const broken = openWorker(caches, async url => {
+    if (!url.pathname.endsWith("index.html")) return page();
+    entries++;
+    return new Response(html.replace("1.0.5", "1.0.6"), { headers: { "content-type":"text/html" } });
+  });
+  await assert.rejects(broken.install(), /文件类型/);
+  assert.equal(entries, 2);
+  assert.deepEqual(await caches.keys(), previous);
+  const entry = await caches.match(scope + "index.html", { cacheName: previous[0] });
+  assert.equal(entry.headers.get("x-wanwu-shell-version"), "1.0.5");
+});
 
 test("one Worker cannot delete another Worker's completed copy of the same release", async () => {
   const caches = sharedCaches();

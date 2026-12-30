@@ -490,9 +490,8 @@
     return Boolean(matches(date) || parts?.some(part => matches(part.date)));
   }
 
-  function matchesRecordTerms(row, terms, date, activity = false) {
+  function matchesRecordTerms(row, terms, date) {
     const fields = [row.name, row.category, row.note, row.series, row.preorderShop, row.store, row.shop];
-    if (activity) fields.push(row.buyer, row.id);
     const text = categoryKey(fields.join(" "));
     return terms.every(term => text.includes(term) || matchesSearchDate(term, date));
   }

@@ -48,17 +48,17 @@ test("ledger searches match a complete calendar day and keep order and tracking 
 
 test("explicit calendar months match the same records in activity, collection and ledger searches", () => {
   const { matchesLedgerRow, matchesRecordTerms, normalizeSearchQuery } = globalThis.MiniProgramData;
-  const item = { name:"模型", purchaseDate:"2026-12-03", date:"2026-12-03" };
+  const item = { id:"e6cf804d", name:"模型", purchaseDate:"2026-12-03", date:"2026-12-03" };
   for (const month of ["2026-12", "2026.12", "2026 / 12", "２０２６年１２月", "2026 年 12 月"]) {
     const search = month + " 模型";
     assert.deepEqual(filterCollectionRecords([item], { search }), [item]);
-    assert.ok(matchesRecordTerms(item, normalizeSearchQuery(search).split(" "), item.date, true));
+    assert.ok(matchesRecordTerms(item, normalizeSearchQuery(search).split(" "), item.date));
     assert.ok(matchesLedgerRow(item, search));
     assert.ok(!matchesLedgerRow(item, month + " 午餐"));
   }
-  for (const search of ["2026-1", "2026-00", "2026-13", "2026-12-3号外", "2025-12", "202612"]) {
+  for (const search of ["80", "804d", "2026-1", "2026-00", "2026-13", "2026-12-3号外", "2025-12", "202612"]) {
     assert.deepEqual(filterCollectionRecords([item], { search }), []);
-    assert.ok(!matchesRecordTerms(item, [search], item.date, true));
+    assert.ok(!matchesRecordTerms(item, [search], item.date));
     assert.ok(!matchesLedgerRow(item, search));
   }
   const order = { sourceType:"buyer", sourceId:"order-4521", date:"2026-01-31",

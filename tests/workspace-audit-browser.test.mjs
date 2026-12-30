@@ -818,6 +818,64 @@ test("profile collection entry opens by Enter or Space and still works by pointe
   await expect(page.locator("#collectionSearch")).toBeVisible();
 });
 
+test("activity search ignores hidden IDs and keyboard paging and Back follow the selected row", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = Array.from({ length: 81 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "record-804d-" + i, name: "玩具" + (i + 1), category: "其他", price: 30, paid: 30, status: "已入库", date
+    }, null, date));
+    await persistAllData(rows, rows.map((_, i) => ({
+      id: "ride-804d-" + i, name: "地铁" + (i + 1), date, amount: 5, category: "行"
+    })), "键盘测试");
+  });
+  for (const route of ["life", "collection"]) {
+    await page.evaluate(route => { location.hash = "#/" + route + "?activity=2026-12"; }, route);
+    const search = page.locator("#activitySearch");
+    const rows = page.locator(route === "life" ? "#activityResults [data-expense-id]" : "#activityResults [data-record-id]");
+    await search.fill("804d");
+    await expect(rows).toHaveCount(0);
+    await search.fill("80");
+    await expect(rows).toHaveCount(1);
+    await expect(rows.first().locator("h3")).toContainText("80");
+    await search.fill("2026-12");
+    await expect(rows).toHaveCount(40);
+    const more = page.locator("[data-load-rows=activity]");
+    await more.press("Enter");
+    await expect(rows.nth(40)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(rows.nth(41)).toBeFocused();
+    await rows.nth(42).press("Space");
+    await expect(page.locator(route === "life" ? "#lifeExpenseForm" : ".inv-detail")).toBeVisible();
+    await page.goBack();
+    await expect(rows.nth(42)).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(rows.nth(43)).toBeFocused();
+    await more.press("Space");
+    await expect(rows.nth(80)).toBeFocused();
+    await expect(more).toHaveCount(0);
+  }
+});
+
+test("failed mini worker installation rejects promptly without waiting for controllerchange", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block" }), "my");
+  const result = await page.evaluate(async () => {
+    const service = new EventTarget();
+    service.controller = { scriptURL: new URL("/workspace-offline.js", location.href).href };
+    const worker = Object.assign(new EventTarget(), { state: "installing" });
+    const registration = { installing: worker };
+    const test = () => prepareProfileUpdate(service, "1.0.1", registration).catch(error => error.message);
+    const pending = test();
+    worker.state = "redundant";
+    worker.dispatchEvent(new Event("statechange"));
+    return Promise.race([
+      Promise.all([pending, test()]),
+      new Promise(resolve => setTimeout(() => resolve("timeout"), 1000))
+    ]);
+  });
+  assert.deepEqual(result, ["离线资源安装失败，请重试更新", "离线资源安装失败，请重试更新"]);
+});
+
 test("month activity searches normalize full-width names and combine words across fields", async t => {
   const page = await open(await contextFor(t, { serviceWorkers: "block" }), "wanwu");
   await page.evaluate(async () => {
