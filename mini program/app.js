@@ -4028,7 +4028,7 @@ function bindLifeEvents() {
       state.lifeLimit = 40;
       updateResults();
       rememberRouteState();
-      search.focus({ preventScroll: true });
+      if (event.detail === 0) search.focus({ preventScroll: true });
     }
   });
   categories.forEach(button => button.addEventListener("click", () => {
@@ -4202,17 +4202,22 @@ function bindSavingsEvents() {
   if (savingsDrafts.has(state.savingsMonth) || !currentData.confirmed && previousActual != null) updateDraft();
 
   const monthsDialog = content.querySelector("#savingsMonths");
-  const selectMonth = month => {
+  const selectMonth = (month, focusSelector) => {
     if (!MiniInvestment.dateValue(`${month}-01`)) return;
     monthsDialog.close();
-    if (month === state.savingsMonth) return;
-    state.savingsMonth = month;
-    state.savingsEditing = false;
-    render();
-    rememberRouteState();
+    if (month !== state.savingsMonth) {
+      state.savingsMonth = month;
+      state.savingsEditing = false;
+      render({ keepScroll: true });
+      rememberRouteState();
+    }
+    if (focusSelector) content.querySelector(focusSelector)?.focus({ preventScroll: true });
   };
-  content.querySelector("#savingsPrevMonth")?.addEventListener("click", () => selectMonth(MiniInvestment.shiftMonth(state.savingsMonth, -1)));
-  content.querySelector("#savingsNextMonth")?.addEventListener("click", () => selectMonth(MiniInvestment.shiftMonth(state.savingsMonth, 1)));
+  for (const [selector, step] of [["#savingsPrevMonth", -1], ["#savingsNextMonth", 1]]) {
+    content.querySelector(selector)?.addEventListener("click", event => {
+      selectMonth(MiniInvestment.shiftMonth(state.savingsMonth, step), event.detail === 0 ? selector : "");
+    });
+  }
   let calendarYear;
   const showYear = year => {
     calendarYear = year;
@@ -4230,11 +4235,11 @@ function bindSavingsEvents() {
     if (!button) return;
     if (button.hasAttribute("data-close-months")) monthsDialog.close();
     if (button.dataset.yearStep) showYear(calendarYear + Number(button.dataset.yearStep));
-    if (button.dataset.savingsMonth) selectMonth(button.dataset.savingsMonth);
-    if (button.hasAttribute("data-current-month")) selectMonth(MiniInvestment.today().slice(0, 7));
+    const month = button.hasAttribute("data-current-month") ? MiniInvestment.today().slice(0, 7) : button.dataset.savingsMonth;
+    if (month) selectMonth(month, event.detail === 0 ? "#openSavingsMonths" : "");
   });
   content.querySelector("#savingsMonthInput")?.addEventListener("change", event => {
-    selectMonth(event.target.value);
+    selectMonth(event.target.value, "#openSavingsMonths");
     event.target.value = state.savingsMonth;
   });
 

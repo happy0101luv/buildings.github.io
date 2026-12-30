@@ -3182,6 +3182,120 @@ test("clearing an actual deposit followed by a note edit preserves blank versus 
     state.savings.transactions.map(row => row.amount)]), [0,0,[200,-200]]);
 });
 
+test("investment navigation keeps the focused month, visible filter and loaded rows across repeated actions", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = Array.from({ length: 43 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "month-" + i, name: "模型" + i, category: "其他", price: 5, paid: 5, status: "已入库", date
+    }, null, date));
+    await persistAllData(rows, [], "投资分页测试");
+    navigate("investment");
+  });
+  await page.locator('[data-inv-month-step="1"]').press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-inv-month]")).toHaveValue("2027-02");
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=list&type=refund"; });
+  await expect(page.locator("[data-monthly-type=refund]")).toHaveAttribute("aria-pressed", "true");
+  const all = page.locator("[data-monthly-type=all]");
+  await all.tap();
+  const rows = page.locator(".monthly-list .trend-detail-row");
+  await page.locator("[data-monthly-load]").press("Enter");
+  await expect(rows.nth(20)).toBeFocused();
+  await all.tap();
+  await expect(rows).toHaveCount(40);
+  const purchase = page.locator("[data-monthly-type=purchase]");
+  await page.evaluate(() => content.scrollTo({ top: 214, behavior: "instant" }));
+  const top = () => page.locator(".monthly-type-tabs").evaluate(el => el.getBoundingClientRect().top);
+  const before = await top();
+  await purchase.press("Enter");
+  await expect(purchase).toBeFocused();
+  await expect(rows).toHaveCount(20);
+  assert.equal(await top(), before);
+  await page.locator("[data-monthly-type=balance]").tap();
+  await expect(rows).toHaveCount(0);
+  assert.equal(await top(), before);
+  await all.tap();
+  await page.locator("[data-records-view=calendar]").tap();
+  const day = page.locator('[data-inv-date="2026-12-03"]');
+  await day.press("Enter");
+  await expect(day).toBeFocused();
+  const events = page.locator(".inv-day-events .inv-event-row");
+  await page.locator("[data-records-day-load]").press("Enter");
+  await expect(events.nth(20)).toBeFocused();
+  await day.tap();
+  await expect(events).toHaveCount(40);
+  await page.locator('[data-monthly-step="1"]').press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-monthly-month]")).toHaveValue("2027-02");
+  await page.reload();
+  await expect(page.locator("[data-monthly-month]")).toHaveValue("2027-02");
+});
+
+test("savings keyboard navigation repeats across years and returns to the picker without losing drafts", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-15T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(() => navigate("savings"));
+  const next = page.locator("#savingsNextMonth");
+  const prev = page.locator("#savingsPrevMonth");
+  const picker = page.locator("#openSavingsMonths");
+  const input = page.locator("#savingsMonthInput");
+  await page.locator("#savingsSalary").fill("8600");
+  await next.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(input).toHaveValue("2027-02");
+  await expect(next).toBeFocused();
+  await prev.press("Space");
+  await page.keyboard.press("Space");
+  await expect(input).toHaveValue("2026-12");
+  await expect(prev).toBeFocused();
+  await expect(page.locator("#savingsSalary")).toHaveValue("8600");
+  await page.keyboard.press("Tab");
+  await expect(picker).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.locator('[data-savings-month="2026-05"]').press("Enter");
+  await expect(picker).toBeFocused();
+  await expect(input).toHaveValue("2026-05");
+  await picker.press("Enter");
+  await page.locator("[data-current-month]").press("Enter");
+  await expect(picker).toBeFocused();
+  await expect(input).toHaveValue("2026-12");
+  await expect(page.locator("#savingsSalary")).toHaveValue("8600");
+  await prev.tap();
+  await expect(input).toHaveValue("2026-11");
+  await expect(prev).not.toBeFocused();
+  await page.reload();
+  await expect(input).toHaveValue("2026-11");
+});
+
+test("life search clears on tap without refocusing and Enter is ready for the next query", async t => {
+  const page = await open(await contextFor(t, { serviceWorkers: "block", hasTouch: true }), "wanwu");
+  await page.evaluate(async () => {
+    await persistAllData([], [{ id: "trip", date: "2026-12-01", amount: 6, name: "地铁", category: "行" }], "搜索测试");
+    Object.assign(state, { lifeYear: 2026, lifePeriod: "month", lifeMonth: 12, lifeCategory: "行" });
+    navigate("life");
+  });
+  const search = page.locator("#lifeSearch");
+  const clear = page.locator("[data-clear-life-search]");
+  await search.fill("无结果");
+  await search.blur();
+  await clear.tap();
+  await expect(search).not.toBeFocused();
+  await expect(search).toHaveValue("");
+  await expect(page.locator(".expense-card")).toHaveCount(1);
+  await search.fill("无结果");
+  await clear.press("Enter");
+  await expect(search).toBeFocused();
+  await page.keyboard.type("2026-12");
+  await expect(search).toHaveValue("2026-12");
+  await expect(page.locator(".expense-card")).toHaveCount(1);
+  await expect(page.locator("#lifeSegment .active")).toHaveText("行");
+  await expect(page.locator("#lifeMonthSelect")).toHaveValue("12");
+});
+
 test("savings calendar distinguishes a zero deposit, draft, salary only and next year's plan", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:640} });
   await context.clock.setFixedTime(new Date("2026-12-15T04:00:00Z"));
