@@ -8,6 +8,33 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("spaced Chinese dates keep independent channel and model terms and respect exact dates", () => {
+  const row = { name: "RX 78", status: "预定中", price: 320, paid: 20, dueDate: "2026-12-26", preorderChannel: "淘宝" };
+  const matches = (search, patch) => I.investmentFilter({ search, preorder: true })({ ...row, ...patch });
+  for (const term of ["12 月 26 日", "2026年 12月 26日", "２０２６　年 １２ 月 ２６ 号", "2026 年 12 月", "淘宝 12 月 26 日 RX 78"]) {
+    assert.ok(matches(term), term);
+  }
+  assert.deepEqual(I.investmentTerms("RX 12 月 26 日 78 12月26日"), ["rx", "12月26日", "78"]);
+  assert.deepEqual(I.investmentTerms("限定 2026 12 月 78"), ["限定", "2026", "12月", "78"]);
+  assert.deepEqual(I.investmentTerms("RX 12 月光 26 日版"), ["rx", "12", "月光", "26", "日版"]);
+  assert.equal(matches("淘宝 12 月 26 日 79"), false);
+  assert.equal(matches("2027 年 12 月 26 日"), false);
+  assert.equal(matches("12 月 2 日"), false);
+  assert.ok(matches("2028 年 2 月 29 日", { dueDate: "2028-02-29" }));
+  assert.ok(matches("淘宝 2027 年 第 二 季 度", { dueDate: "", dueQuarter: "2027-Q2" }));
+  assert.equal(matches("2027 年 第 二 季 度", { dueDate: "", dueQuarter: "2026-Q2" }), false);
+});
+
+test("spaced cash searches follow each payment, including month-only events", () => {
+  const days = ["2026-12-03", "2026-12-26", "2026-12", "2027-12-26", "2026-02-26"];
+  const events = days.map(date => ({ recordId: "a", date, eventType: "balance", explanation: "补款" }));
+  const hits = search => I.filterInvestmentEvents([{ id: "a", name: "模型" }], events, { search }).map(e => e.date);
+  assert.deepEqual(hits("模型 12 月 26 日"), [days[1], days[3]]);
+  assert.deepEqual(hits("补款 2026 年 12 月"), days.slice(0, 3));
+  assert.deepEqual(hits("２０２６年 １２月 ３号"), [days[0]]);
+  assert.deepEqual(hits("2026 年 02 月 29 日"), []);
+});
+
 test("calendar date searches use each event day without inheriting the item's scheduled day", () => {
   const row = { id: "day", name: "模型", category: "其他", status: "预定中", price: 320, paid: 20, dueDate: "2026-12-26" };
   const events = [

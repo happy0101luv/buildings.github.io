@@ -3321,6 +3321,7 @@ function mountDatePickers() {
   document.head.append(script);
 }
 
+let renderedRouteUrl = "";
 function render({ keepScroll = false } = {}) {
   const categoryLeft = keepScroll ? content.querySelector("[data-category]")?.parentElement.scrollLeft : 0;
   clearTimeout(savingsMonthTimer);
@@ -3417,6 +3418,7 @@ function render({ keepScroll = false } = {}) {
     }
   }
   bindCollectionTimeline();
+  renderedRouteUrl = location.href;
   window.lucide?.createIcons?.();
   if (pendingWorkspaceRefresh && !workspaceRefreshBlocked()) void refreshWorkspaceData().catch(() => {});
 }
@@ -6017,8 +6019,15 @@ headerBack.addEventListener("click", () => {
   state.editingExpenseId = "";
   goBack();
 });
-window.addEventListener("hashchange", restoreRouteState);
+// Back/Forward can fire popstate followed by hashchange. Rebuilding a
+// second time discards focus or input already moved by the user. Always
+// restore history entries (even at the same URL), and keep fragment-only
+// navigation working when no popstate was delivered.
 window.addEventListener("popstate", restoreRouteState);
+window.addEventListener("hashchange", event => {
+  if (event.newURL && event.newURL !== location.href) return;
+  if (renderedRouteUrl !== location.href) restoreRouteState();
+});
 window.addEventListener("pagehide", () => { rememberFormDraft(); rememberRouteState(); });
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) void refreshWorkspaceData().catch(() => {});

@@ -213,19 +213,26 @@
       : summary.unknown.length
         ? `${view().calendarYear} 年没有已排期的${label}项目，日期待定的项目见下方`
         : `${view().calendarYear} 年没有${archive ? "未归档的" : ""}${label}项目，可切换年份查看`;
-    // Keep the selected year's totals scoped to that year. A filtered
-    // schedule can still have active matches in another year.
-    let yearLink = "";
+    // Preserve this year's totals. When the tab is empty, offer the nearest
+    // matching year for each active stage, including the other tab.
+    let yearLinks = "";
     if (applied && !summary.count) {
-      const alternatives = new Map();
+      const alternatives = { payment: new Map(), arrival: new Map() };
       for (const record of records) {
-        if (record.archived || I.stage(record) !== type) continue;
-        const { year } = I.schedule(record, type);
-        if (year) alternatives.set(year, (alternatives.get(year) || 0) + 1);
+        const stage = I.stage(record);
+        if (record.archived || !stage) continue;
+        const { year } = I.schedule(record, stage);
+        const matches = alternatives[stage];
+        if (year) matches.set(year, (matches.get(year) || 0) + 1);
       }
       const distance = year => Math.abs(year - view().calendarYear);
-      const [year] = [...alternatives.keys()].sort((a, b) => distance(a) - distance(b) || a - b);
-      if (year) yearLink = `<button type="button" class="inv-load-more" data-matched-year="${year}">查看 ${year} 年的 ${alternatives.get(year)} 项${label} ›</button>`;
+      yearLinks = [type, otherType].map(stage => {
+        const matches = alternatives[stage];
+        const [year] = [...matches.keys()].sort((a, b) => distance(a) - distance(b) || a - b);
+        if (!year) return "";
+        const task = stage === "payment" ? "待补款" : "待到货";
+        return `<button type="button" class="inv-load-more" data-matched-year="${year}" data-matched-stage="${stage}">查看 ${year} 年的 ${matches.get(year)} 项${task} ›</button>`;
+      }).join("");
     }
     const byQuarter = summary.count - summary.dated;
     const timing = byQuarter
@@ -247,7 +254,7 @@
         return heading + recordCard(record, "preorder", Boolean(plan.date));
       }).join("") + more;
     }
-    return `<section class="inv-panel inv-schedule"><header class="inv-panel-head"><div><h2>补款与到货安排</h2><p>按预计时间逐条查看</p></div><select data-inv-year aria-label="安排年份">${years.map((year) => `<option value="${year}" ${Number(view().calendarYear) === year ? "selected" : ""}>${year} 年</option>`).join("")}</select></header>${filterNotice}<div class="inv-segments" role="tablist" aria-label="安排类型">${["payment", "arrival"].map((item) => `<button type="button" role="tab" aria-selected="${type === item}" class="${type === item ? "active" : ""}" data-inv-schedule="${item}">${item === "payment" ? "补款日历" : "到货日历"} ${counts[item]}</button>`).join("")}</div><div class="inv-schedule-total ${type === "arrival" ? "arrival" : ""}"><div><b>${view().calendarYear} 年${type === "payment" ? "待补款" : "全款预定待到货"}</b><p>${summary.count} 项${summary.count ? ` · ${timing}` : ""}</p></div><div><small>${type === "arrival" ? "已付金额" : "待补金额"}${summary.partial ? "（已知）" : ""}</small><strong>${summaryMoney(summary)}</strong></div></div>${summary.partial ? `<p class="inv-footnote">其中 ${summary.unknownAmounts} 项金额待定，未计入总额。</p>` : ""}${archive}${summary.rows.length ? grouped(summary.rows) : empty(emptyMessage) + yearLink}${summary.unknown.length ? `<div class="inv-undated"><h3>日期待定 <small>${summary.unknown.length} 项 · 不计入所选年度</small></h3>${grouped(summary.unknown, true)}</div>` : ""}</section>`;
+    return `<section class="inv-panel inv-schedule"><header class="inv-panel-head"><div><h2>补款与到货安排</h2><p>按预计时间逐条查看</p></div><select data-inv-year aria-label="安排年份">${years.map((year) => `<option value="${year}" ${Number(view().calendarYear) === year ? "selected" : ""}>${year} 年</option>`).join("")}</select></header>${filterNotice}<div class="inv-segments" role="tablist" aria-label="安排类型">${["payment", "arrival"].map((item) => `<button type="button" role="tab" aria-selected="${type === item}" class="${type === item ? "active" : ""}" data-inv-schedule="${item}">${item === "payment" ? "补款日历" : "到货日历"} ${counts[item]}</button>`).join("")}</div><div class="inv-schedule-total ${type === "arrival" ? "arrival" : ""}"><div><b>${view().calendarYear} 年${type === "payment" ? "待补款" : "全款预定待到货"}</b><p>${summary.count} 项${summary.count ? ` · ${timing}` : ""}</p></div><div><small>${type === "arrival" ? "已付金额" : "待补金额"}${summary.partial ? "（已知）" : ""}</small><strong>${summaryMoney(summary)}</strong></div></div>${summary.partial ? `<p class="inv-footnote">其中 ${summary.unknownAmounts} 项金额待定，未计入总额。</p>` : ""}${archive}${summary.rows.length ? grouped(summary.rows) : empty(emptyMessage) + yearLinks}${summary.unknown.length ? `<div class="inv-undated"><h3>日期待定 <small>${summary.unknown.length} 项 · 不计入所选年度</small></h3>${grouped(summary.unknown, true)}</div>` : ""}</section>`;
   }
   function trendChartMarkup(month, { full = false, expanded = false } = {}) {
     const year = Number(month.slice(0, 4));
@@ -1094,15 +1101,19 @@
       if (event.detail === 0) content.querySelector(".inv-day.selected")?.scrollIntoView({ block: "nearest" });
       rememberRouteState();
     });
-    content.querySelector("[data-matched-year]")?.addEventListener("click", event => {
-      const year = Number(event.currentTarget.dataset.matchedYear);
-      const type = view().scheduleType;
+    content.querySelectorAll("[data-matched-year]").forEach(button => button.addEventListener("click", event => {
+      const year = Number(button.dataset.matchedYear);
+      const type = button.dataset.matchedStage;
       const [first] = I.scheduleSummary(filteredRecords(), type, year).rows;
       if (!first) return;
       const date = I.schedule(first, type).date;
-      setRecordsMonth(date ? date.slice(0, 7) : `${year}-${view().monthlyMonth.slice(5, 7)}`, { date });
+      const month = date ? date.slice(0, 7) : `${year}-${view().monthlyMonth.slice(5, 7)}`;
+      Object.assign(view(), scheduleDefaults, { scheduleType: type });
+      // Switching tabs may leave the selected day unchanged.
+      if (month === view().monthlyMonth && (!date || date === view().monthlyDate)) refreshRecords(true);
+      else setRecordsMonth(month, { date });
       focusSchedule(event.detail === 0);
-    });
+    }));
     content.querySelector("[data-inv-year]")?.addEventListener("change", event => {
       setRecordsMonth(`${event.target.value}-${view().monthlyMonth.slice(5, 7)}`, { keepScroll: true, focusSelector: "[data-inv-year]" });
     });
