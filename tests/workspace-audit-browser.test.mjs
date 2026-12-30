@@ -1878,6 +1878,100 @@ test("a refund before confirmation changes the estimate without posting profit",
   await expect(page.locator("#draftProfitHint")).toContainText("已计入");
 });
 
+test("buyer text queries match both widths while archived results keep channel, query and selection", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block" });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const order = { purchaseDate:"2026-01-03", cost:32000, sold:true, channel:"xianyu", buyer:"小Ｍ",
+      dealDate:"2026-02-01", price:42000, shippedDate:"2026-02-02", confirmedDate:"2026-02-03",
+      payoutDate:"2026-02-04", payoutAmount:41500, sellerPostage:0, mailMode:"collect", shippingBasis:"by-method" };
+    await saveRecord(normalizeRecord({ ...order, id:crypto.randomUUID(), name:"RX-78 模型", store:"ＧＫ店", tracking:"SF18001234" }));
+    await saveRecord(normalizeRecord({ ...order, id:crypto.randomUUID(), name:"ＲＸ－７７", archived:true }));
+    await saveRecord(normalizeRecord({ ...order, id:crypto.randomUUID(), name:"RX-77 微信", archived:true,
+      channel:"wechat", wechatDate:"2026-02-04", wechatAmount:42000, wechatState:"received", payoutDate:"", payoutAmount:null }));
+  });
+  await page.reload();
+  await page.locator("#profitPeriod").selectOption("2026-02");
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  const input = page.locator(".search-field input:visible");
+  const jump = page.locator("[data-search-archive]");
+  const search = async q => {
+    await input.fill(q);
+    await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
+  };
+  for (const q of ["ＲＸ－７８", "小m　Ｇｋ店", "ＳＦ１８００１２３４", "rx-78 小Ｍ"]) {
+    await search(q);
+    await expect(page.locator(".card-title")).toHaveText("RX-78 模型");
+    await expect(jump).toHaveCount(0);
+  }
+  await search("rx-77");
+  await expect(jump).toContainText("已归档有 2 单");
+  await page.locator(".channel-field .ant-select").click();
+  await page.locator('.ant-select-item-option[title="闲鱼"]').click();
+  await expect(jump).toContainText("已归档有 1 单");
+  await search("rx-79");
+  await expect(jump).toHaveCount(0);
+  await search("ＲＸ－７７");
+  await jump.click();
+  await expect(input).toHaveValue("ＲＸ－７７");
+  await expect(page.locator("#channelFilter")).toHaveValue("xianyu");
+  await expect(page.locator(".channel-field .ant-select")).toContainText("闲鱼");
+  await expect(page.locator("#profitPeriod")).toHaveValue("2026-02");
+  await expect(page.locator("#filters [data-filter=archived]")).toHaveAttribute("aria-pressed","true");
+  await expect(page.locator(".card-title")).toHaveText("ＲＸ－７７");
+  await expect(page.locator("#selectedOrderCount")).toContainText("当前 0 单 · 其他 1 单");
+  await expect(jump).toHaveCount(0);
+});
+
+test("signed buyer totals fit narrow screens, including selected orders and period entries", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:690} });
+  const page = await open(context,"buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const order = { purchaseDate:"2026-01-03", cost:2500000, sold:true, channel:"xianyu", buyer:"小林",
+      dealDate:"2026-02-01", price:12854000, shippedDate:"2026-02-02", confirmedDate:"2026-02-03",
+      expectedFee:10000, payoutDate:"2026-02-04", payoutAmount:12844000, sellerPostage:0, mailMode:"collect", shippingBasis:"by-method" };
+    await saveRecord(normalizeRecord({ ...order, id:crypto.randomUUID(), name:"大额结算" }));
+    await saveRecord(normalizeRecord({ ...order, id:crypto.randomUUID(), name:"预计亏损", confirmedDate:"",
+      payoutDate:"", payoutAmount:null, cost:12844000, price:2510000 }));
+  });
+  await page.reload();
+  const check = async selector => {
+    const amount = page.locator(selector);
+    await expect(amount.first()).toBeVisible();
+    const fits = await amount.evaluateAll(nodes => nodes.every(el => {
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const box = r.getBoundingClientRect(), parent = el.parentElement.getBoundingClientRect();
+      // Mixed CJK and Latin glyphs can form multiple runs on a single line.
+      const mid = box.y + box.height / 2;
+      return box.width > 0 && [...r.getClientRects()].every(run => run.top < mid && run.bottom > mid)
+        && box.left >= parent.left - 1 && box.right <= parent.right + 1;
+    }) && document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+    assert.ok(fits, selector + " / " + JSON.stringify(await page.evaluate(() => [innerWidth, document.documentElement.clientWidth, document.documentElement.scrollWidth])));
+  };
+  await expect(page.locator("#profitValue")).toHaveText("+¥103,440.00");
+  await expect(page.locator("#estimatedProfitValue")).toHaveText("−¥103,440.00");
+  await check("#profitValue, #estimatedProfitValue");
+  await page.locator("#profitPeriod").selectOption("2026-02");
+  await page.locator("#periodOrders").click();
+  await expect(page.locator("[data-period-record]")).toBeVisible();
+  await check("#periodTitle, #periodRows .profit-order-amount strong");
+  await page.locator("[data-close=periodBoard]").click();
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#openProfitBoard").click();
+  await expect(page.locator("[data-profit-record]")).toHaveCount(2);
+  for (const width of [320,375,430,768]) {
+    await page.setViewportSize({width,height:730});
+    await check("#selectedProfitTotal, #selectedEstimatedProfit, #selectedPeriodProfit, #profitOrderList .profit-order-amount strong");
+  }
+});
+
 test("buyer status changes keep the toolbar and scroll position stable until the latest query completes", async t => {
   const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:1440,height:730}, isMobile:false });
   const page = await open(context, "buyer");

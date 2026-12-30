@@ -501,7 +501,7 @@ function projectCard(raw, accounting) {
   const stage = accounting?.stage ?? statusOf(record);
   const status = record.archived ? 'archived' : stage;
   const actual = accounting ? accounting.posted : statusOf({ ...record, afterSale: false }) === 'settled';
-  const searchable = [name, buyer, store, record.tracking, ...record.history.map((entry) => entry.buyer)].join(' ').toLocaleLowerCase();
+  const searchable = searchKey([name, buyer, store, record.tracking, ...record.history.map(entry => entry.buyer)].join(' '));
   const profit = !record.sold ? null : accounting ? (actual ? accounting.profit : accounting.estimatedProfit)
     : actual ? actualProfit(record) : estimatedProfit(record);
   return { id, name, buyer, store, channel, mailMode, wechatState, units: record.collectionUnits ?? 1, returnedUnits: record.returnedUnits ?? 0, afterSale: record.afterSale, cost, price, receiptOnly, status, stage, actual, profit, searchable,
@@ -556,20 +556,26 @@ function writeOverview(transaction, updates, revision, complete) {
   };
 }
 
-function matchesCard(card, filter, channel, words) {
+function searchKey(value) {
+  return value.normalize('NFKC').toLocaleLowerCase('zh-CN');
+}
+
+function matchesCard(card, filter, channel, words, legacy = false) {
   if (filter === 'all' ? ['archived', 'cancelled'].includes(card.status) : card.status !== filter) return false;
   if (channel && card.channel !== channel && card.channel !== 'both') return false;
-  return words.every((word) => {
+  if (!words.length) return true;
+  const id = searchKey(card.id);
+  // The standalone reader can still receive cached cards from older versions.
+  const text = legacy ? searchKey(card.searchable) : card.searchable;
+  return words.every(word => {
     // An explicit order suffix must never match a product name or buyer nickname.
-    const token = word.normalize('NFKC');
-    const id = card.id.toLocaleLowerCase();
-    if (token.startsWith('#')) return token.length > 1 && id.endsWith(token.slice(1));
-    return card.searchable.includes(word) || token === id || (token.length >= 4 && id.endsWith(token));
+    if (word.startsWith('#')) return word.length > 1 && id.endsWith(word.slice(1));
+    return text.includes(word) || word === id || (word.length >= 4 && id.endsWith(word));
   });
 }
 
 function queryWords(query) {
-  return query.trim().toLocaleLowerCase().replace(/[＃#]\s+/g, '#').split(/\s+/).filter(Boolean);
+  return searchKey(query).trim().replace(/#\s+/g, '#').split(/\s+/).filter(Boolean);
 }
 
 export function countOrderUnits(rows) {
@@ -650,7 +656,7 @@ export function getDashboard({ filter = 'all', channel = '', query = '', limit =
           result({ overview, items, total, more: total > items.length, matchingIds });
           return;
         }
-        if (matchesCard(cursor.value, filter, channel, words)) {
+        if (matchesCard(cursor.value, filter, channel, words, true)) {
           matched += 1;
           matchingIds?.add(cursor.value.id);
           if (items.length < limit) items.push(cursor.value);
@@ -669,7 +675,7 @@ export function getMatchingOrderIds({ filter = 'all', channel = '', query = '', 
     request.onsuccess = () => {
       const cursor = request.result;
       if (!cursor) { result(ids); return; }
-      if (matchesCard(cursor.value, filter, channel, words)) ids.push(cursor.value.id);
+      if (matchesCard(cursor.value, filter, channel, words, true)) ids.push(cursor.value.id);
       cursor.continue();
     };
   }, { signal, timeout: 4500 });

@@ -4,6 +4,15 @@ import test from "node:test";
 await import("../mini program/data-utils.js");
 const { collectionScopeLabel, filterCollectionRecords, mergeCategoryConfigs, mergeRecords, normalizeCategoryConfig, summarizeCollectionRecords } = globalThis.MiniProgramData;
 
+test("collection name and series search accepts both widths without changing the original", () => {
+  const item = { name:"ＲＸ－７８", series:"Kit 01", note:"展示柜 A" };
+  for (const search of ["rx-78", "ＲＸ－７８", "ＫＩＴ　０１", "展示柜 Ａ"]) {
+    assert.deepEqual(filterCollectionRecords([item], { search }), [item]);
+  }
+  assert.equal(item.name, "ＲＸ－７８");
+  assert.deepEqual(filterCollectionRecords([item], { search:"rx-77" }), []);
+});
+
 test("receipt searches normalize buyer names, respect explicit suffixes and retain distinct matching orders", () => {
   const rows = [{ order:{ id:"one-56a9ab", buyer:"小 Ａ" } }, { order:{ id:"two-56a9ab", buyer:"小乙" } },
     { order:{ id:"another-61a2dd", buyer:"甲" } }, { id:"direct" }];

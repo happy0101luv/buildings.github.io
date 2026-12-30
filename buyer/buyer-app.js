@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.20';
-import * as legacyRecords from './records.js?v=1.4.20';
+} from './records.js?v=1.4.21';
+import * as legacyRecords from './records.js?v=1.4.21';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.20') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.21') : legacyRecords;
 const { getDashboard, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -330,14 +330,22 @@ function renderStorageNotice() {
   byId('retryRecords').hidden = !(readError || migrationError || ['blocked', 'newer'].includes(dataState));
 }
 
-function renderEstimatedTotal(amountId, countId, amount, count) {
-  const total = byId(amountId);
-  const description = byId(countId);
+function renderProfitAmount(total, amount) {
   const formatted = formatMoney(amount, true);
-  const countLabel = count == null ? '' : `${count} 笔可预估`;
-  if (total.textContent !== formatted) total.textContent = formatted;
-  if (description.textContent !== countLabel) description.textContent = countLabel;
+  if (total.textContent !== formatted) {
+    total.textContent = formatted;
+    total.style.setProperty('--amount-length', formatted.length);
+    total.toggleAttribute('data-wide', formatted.length >= 11);
+    total.toggleAttribute('data-extra-wide', formatted.length >= 14);
+  }
   total.className = moneyClass(amount);
+}
+
+function renderEstimatedTotal(amountId, countId, amount, count) {
+  renderProfitAmount(byId(amountId), amount);
+  const description = byId(countId);
+  const countLabel = count == null ? '' : `${count} 笔可预估`;
+  if (description.textContent !== countLabel) description.textContent = countLabel;
 }
 
 function renderFilterContext(criteria, view) {
@@ -381,8 +389,7 @@ function renderList() {
   byId('periodOrders').hidden = !period;
   byId('periodOrders').textContent = period ? `查看这 ${period.orders} 单 ›` : '';
   byId('listTitle').textContent = period ? '交易记录 · 全部账期' : '交易记录';
-  byId('profitValue').textContent = formatMoney(netProfit, true);
-  byId('profitValue').className = moneyClass(netProfit);
+  renderProfitAmount(byId('profitValue'), netProfit);
   byId('settledCount').textContent = period ? `${period.orders} 单 · 含本期售后` : totals ? `${totals.settled} 笔已结算交易${totals.afterSaleSettled ? ` · 含售后待处理 ${totals.afterSaleSettled} 单` : ""}` : '';
   const estimates = totals?.estimatesReady ? totals : null;
   renderEstimatedTotal('estimatedProfitValue', 'estimatedOrderCount', estimates?.estimatedProfit, estimates?.estimatedCount);
@@ -414,6 +421,10 @@ function renderList() {
   } else if (view?.overview.total === 0 && criteria.home) {
     markup = legacyBuyer ? '<div class="empty-state"><h3>旧版买手没有交易记录</h3></div>'
       : '<div class="empty-state"><span class="empty-mark" aria-hidden="true"></span><h3>还没有交易记录</h3><p>先记下商品和购入费用，成交后再补买家与发货信息。</p><button class="text-button" type="button" data-new>新增第一件商品</button></div>';
+  } else if (view?.archivedMatches) {
+    markup = `<div class="empty-state"><h3>在用订单中没有找到</h3>
+      <button class="button button-light" type="button" data-search-archive>已归档有 ${view.archivedMatches} 单，去查看 ›</button>
+      <button class="text-button" type="button" data-reset>清除筛选</button></div>`;
   } else {
     markup = '<div class="empty-state"><h3>没有符合条件的商品</h3><button class="text-button" type="button" data-reset>清除筛选</button></div>';
   }
@@ -504,6 +515,11 @@ function selectionPeriodMarkup(period) {
   return period.parts.map(periodPartMarkup).join('');
 }
 
+function profitRowAmount(value, label = '') {
+  const amount = formatMoney(value, true);
+  return `<span class="profit-order-amount"${amount.length >= 10 ? ' data-wide' : ''}><strong class="${moneyClass(value)}">${amount}</strong>${label ? `<small>${label}</small>` : ''}</span>`;
+}
+
 function orderProfitRow(record) {
   const settled = record.actual && record.profit != null;
   const label = settled ? '整单累计' : isEstimatedOrder(record) ? '预计收益' : '收益待定';
@@ -511,7 +527,7 @@ function orderProfitRow(record) {
   const identity = `${record.buyer || '未填买家'} · #${record.id.slice(-6)}`;
   return `<li><button class="profit-order" type="button" data-profit-record="${escapeHtml(record.id)}">
     <span class="profit-order-name"><strong>${escapeHtml(record.name)}</strong><small class="profit-order-meta">${escapeHtml(identity)}</small><small>${escapeHtml(details)}</small>${selectionPeriodMarkup(record.period)}</span>
-    <span class="profit-order-amount"><strong class="${moneyClass(record.profit)}">${formatMoney(settled || isEstimatedOrder(record) ? record.profit : null, true)}</strong><small>${label}</small></span>
+    ${profitRowAmount(settled || isEstimatedOrder(record) ? record.profit : null, label)}
     <span class="op-chevron" aria-hidden="true">›</span></button></li>`;
 }
 
@@ -561,15 +577,13 @@ async function renderProfitBoard() {
       const amount = posted.reduce((sum, row) => sum + row.period.total, 0);
       byId('selectedPeriodLabel').textContent = period + ' · 本期净收益';
       byId('selectedPeriodCount').textContent = `${posted.length} 单有入账 · 按入账日`;
-      byId('selectedPeriodProfit').textContent = formatMoney(amount, true);
-      byId('selectedPeriodProfit').className = moneyClass(amount);
+      renderProfitAmount(byId('selectedPeriodProfit'), amount);
     }
     const settled = rows.filter((row) => row.actual && row.profit != null);
     const estimated = rows.filter(isEstimatedOrder);
     const profit = settled.reduce((sum, row) => sum + row.profit, 0);
     renderEstimatedTotal('selectedEstimatedProfit', 'selectedEstimatedCount', estimated.reduce((sum, row) => sum + row.profit, 0), estimated.length);
-    total.textContent = formatMoney(settled.length ? profit : null, true);
-    total.className = moneyClass(profit);
+    renderProfitAmount(total, settled.length ? profit : null);
     const pending = rows.length - settled.length - estimated.length;
     const matches = selectionScope();
     const other = matches && ids.filter(id => !matches.has(id)).length;
@@ -635,9 +649,11 @@ async function refreshRecords() {
 }
 
 function filterRecords(event) {
-  // A short result may otherwise clamp window.scrollY while the filter is in view.
-  const top = byId('filters').getBoundingClientRect().bottom + parseFloat(getComputedStyle(byId('filters')).marginBottom);
-  list.style.minHeight = window.scrollY > 0 && top > 0 ? `max(0px, calc(100dvh - ${top}px - 24px))` : '';
+  // Keep the viewport anchored through intermediate WebKit layouts. A list-only
+  // minimum depends on the changing height of the summary, toolbar and notices.
+  const main = byId('main');
+  const preserve = window.scrollY > 0 && byId('filters').getBoundingClientRect().bottom > 0;
+  main.style.minHeight = preserve ? `calc(100dvh - ${Math.floor(main.getBoundingClientRect().top)}px)` : '';
   pageLimit = pageSize;
   readController?.abort();
   readController = undefined;
@@ -1919,7 +1935,7 @@ function renderPeriodOrders(orders, position) {
         <span class="profit-order-name"><strong>${row.archived ? '<span class="period-archived">已归档</span>' : ''}${escapeHtml(row.name)}</strong>
         <small class="profit-order-meta">${escapeHtml(row.buyer || '未填买家')} · ${escapeHtml(orderUnitsText(row, '本期收回'))} · #${escapeHtml(row.id.slice(-6))}</small>
         ${row.parts.map(periodPartMarkup).join('')}</span>
-        <span class="profit-order-amount"><strong class="${moneyClass(row.total)}">${formatMoney(row.total, true)}</strong></span>
+        ${profitRowAmount(row.total)}
         <span aria-hidden="true">›</span>
       </button></li>`).join(''));
     shown += batch.length;
@@ -1979,7 +1995,7 @@ periodBoard.addEventListener('close', () => {
   periodFilter = null;
 });
 window.addEventListener('scroll', () => {
-  if (window.scrollY <= 0 && list.style.minHeight) list.style.minHeight = '';
+  if (window.scrollY <= 0) byId('main').style.minHeight = '';
 }, { passive: true });
 function clearListConditions(filter) {
   search.value = '';
@@ -2028,8 +2044,7 @@ async function openSelectedProfitBoard({ postedOnly = false, restoring = false }
   byId('onlyPostedOrders').hidden = true;
   byId('profitOrdersTitle').textContent = '每单收益';
   byId('selectedPeriodPanel').hidden = true;
-  byId('selectedProfitTotal').textContent = '—';
-  byId('selectedProfitTotal').className = '';
+  renderProfitAmount(byId('selectedProfitTotal'), null);
   renderEstimatedTotal('selectedEstimatedProfit', 'selectedEstimatedCount');
   byId('profitBoardSummary').textContent = `已选 ${selectedOrderIds.size} 单`;
   byId('profitOrderList').replaceChildren();
@@ -2058,6 +2073,7 @@ list.addEventListener('click', async (event) => {
   const button = event.target.closest('button');
   if (!button) return;
   if (button.hasAttribute('data-new')) openEditor();
+  if (button.hasAttribute('data-search-archive')) setFilter('archived');
   if (button.hasAttribute('data-reset')) clearListConditions('all');
   if (button.dataset.record) {
     button.disabled = true;

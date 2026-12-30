@@ -1,10 +1,10 @@
 import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
-import '../mini%20program/data-utils.js?v=1.4.20';
+import '../mini%20program/data-utils.js?v=1.4.21';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.20';
+import '../mini%20program/buyer-backup.js?v=1.4.21';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { countOrderUnits, indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.20';
+import { countOrderUnits, indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.21';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -112,7 +112,9 @@ async function orderIndex(signal) {
 export async function getDashboard({ limit = 30, signal, includeMatchingIds = false, selectionIds, ...filter } = {}) {
   const { overview, cards, byId } = await orderIndex(signal);
   const matches = searchOrderCards(cards, filter);
-  return { overview, items: matches.slice(0, limit), total: matches.length, ...countOrderUnits(matches), more: matches.length > limit,
+  const archivedMatches = !matches.length && filter.filter === 'all' && filter.query?.trim() && overview.counts.archived
+    ? searchOrderCards(cards, { ...filter, filter: 'archived' }).length : 0;
+  return { overview, items: matches.slice(0, limit), total: matches.length, archivedMatches, ...countOrderUnits(matches), more: matches.length > limit,
     missingIds: selectionIds ? [...selectionIds].filter(id => !byId.has(id)) : [],
     matchingIds: includeMatchingIds ? new Set(matches.map(card => card.id)) : undefined };
 }

@@ -467,7 +467,7 @@
   }
 
   function collectionSearchText(record) {
-    return normalizedText(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
+    return categoryKey(`${record?.name || ""} ${record?.series || ""} ${record?.category || ""} ${record?.note || ""}`);
   }
 
   function ledgerPartTypes(row) {
@@ -520,7 +520,7 @@
       return categoryKey(order.buyer).includes(needle) || id === needle || (needle.length >= 4 && id.endsWith(needle));
     });
     if (explicitId || hits.length) return hits;
-    return categoryKey(collectionSearchText(record)).includes(needle) ? lines : [];
+    return collectionSearchText(record).includes(needle) ? lines : [];
   }
 
   function resetCollectionFilters(filters) {
@@ -535,7 +535,7 @@
   function filterCollectionRecords(records, options = {}) {
     const statuses = Array.isArray(options.statuses) ? options.statuses : [];
     const categories = Array.isArray(options.categories) ? options.categories.map(categoryKey) : [];
-    const search = normalizedText(options.search);
+    const search = categoryKey(options.search);
     return (Array.isArray(records) ? records : []).filter((record) => {
       const matchesStatus = matchesCollectionStatus(record, statuses);
       const matchesCategory = categories.length === 0 || categories.includes(categoryKey(record?.category));
