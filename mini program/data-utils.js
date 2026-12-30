@@ -500,7 +500,7 @@
     return text.replace(/([^\s,，、;；]+)[,，、;；]+/g, (whole, field) => {
       const key = categoryKey(field);
       const order = key.startsWith("#") || isOrderId(key);
-      const filter = sales && (receiptQueryMonth(key) || receiptChannel(key) || key === "全部渠道" || key === "全部月份");
+      const filter = sales && (receiptDateKey(key) !== null || receiptChannel(key) || key === "全部渠道" || key === "全部月份");
       return order || filter ? field + " " : whole;
     });
   }
@@ -565,38 +565,79 @@
     return /^\d{4}-(0[1-9]|1[0-2])(?:-\d{2})?$/.test(date) ? date.slice(0, 7) : "unknown";
   }
 
-  function receiptQueryMonth(query) {
-    const token = categoryKey(query);
-    const day = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/.exec(token);
-    if (day) {
-      const key = [day[1], day[2].padStart(2, "0"), day[3].padStart(2, "0")].join("-");
-      const date = new Date(key + "T00:00:00Z");
-      return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === key ? key : "";
+  function validDealDay(key) {
+    const date = new Date(key + "T00:00:00Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === key;
+  }
+
+  // null is a literal (including product codes). An empty key is a date that
+  // cannot exist. A yearless day is validated against a leap year first.
+  function receiptDateKey(token) {
+    const day = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})[日号]?$/.exec(token);
+    const short = /^(\d{1,2})月(\d{1,2})[日号]$/.exec(token);
+    if (day || short) {
+      const [, year, month, date] = day || ["", "2000", short[1], short[2]];
+      const key = [year, month.padStart(2, "0"), date.padStart(2, "0")].join("-");
+      if (!validDealDay(key)) return "";
+      return short ? key.slice(5) : key;
     }
-    const monthOnly = /^(0?[1-9]|1[0-2])月$/.exec(token);
-    if (monthOnly) return monthOnly[1].padStart(2, "0");
-    const period = /^(\d{4})[-/.年](0?[1-9]|1[0-2])月?$/.exec(token);
-    return period ? period[1] + "-" + period[2].padStart(2, "0") : "";
+    const period = /^(?:(\d{4})[-/.年](\d{1,2})月?|(\d{1,2})月)$/.exec(token);
+    if (!period) return null;
+    const month = (period[2] || period[3]).padStart(2, "0");
+    if (+month < 1 || +month > 12) return "";
+    return period[1] ? period[1] + "-" + month : month;
+  }
+
+  function receiptQueryMonth(query) {
+    return receiptDateKey(categoryKey(query)) || "";
   }
 
   function matchesReceiptMonth(line, month) {
     if (!month) return true;
-    if (month.length === 10) return (line.order?.dealDate || line.dealDate) === month;
+    const date = line.order?.dealDate || line.dealDate || "";
+    if (month.length === 10) return date === month;
+    if (month.length === 5) return date.length === 10 && date.slice(5) === month;
     const key = receiptMonth(line);
     return month.length === 2 ? key.endsWith("-" + month) : key === month;
   }
 
-  // Only a separate month token sets the picker. Keep product codes and explicit IDs intact.
-  function splitReceiptQuery(query) {
+  // A month and a day can describe the same sale. Merge only compatible
+  // components and let the user choose if either date would be lost.
+  function parseReceiptQuery(query) {
     const original = String(query ?? "").trim();
     const terms = separateSearchFields(original, true).trim().replace(/([#＃])\s+/g, "$1")
-      .replace(/(^|\s)([0-9０-９]{4})\s*[年./／．\-－]\s*([0-9０-９]{1,2})\s*[月./／．\-－]\s*([0-9０-９]{1,2})(?:\s*日)?(?=\s|$)/g, "$1$2-$3-$4")
+      .replace(/(^|\s)([0-9０-９]{4})\s*[年./／．\-－]\s*([0-9０-９]{1,2})\s*[月./／．\-－]\s*([0-9０-９]{1,2})(?:\s*[日号])?(?=\s|$)/g, "$1$2-$3-$4")
       .replace(/(^|\s)([0-9０-９]{4})\s*([年./／．\-－])\s*([0-9０-９]{1,2})(?:\s*月)?(?=\s|$)/g, "$1$2$3$4")
+      .replace(/(^|\s)([0-9０-９]{1,2})\s*月\s*([0-9０-９]{1,2})\s*[日号](?=\s|$)/g, "$1$2月$3日")
       .replace(/(^|\s)([0-9０-９]{1,2})\s+月(?=\s|$)/g, "$1$2月")
       .split(/\s+/);
-    const months = new Set(terms.map(receiptQueryMonth).filter(Boolean));
-    if (months.size !== 1) return { month: "", search: original };
-    return { month: [...months][0], search: terms.filter(term => !receiptQueryMonth(term)).join(" ") };
+    const choices = new Set();
+    let year = "", month = "", day = "", invalid = "", conflict = false;
+    const keywords = [];
+    for (const term of terms) {
+      const key = receiptDateKey(categoryKey(term));
+      if (key === null) { keywords.push(term); continue; }
+      if (!key) { invalid ||= term; continue; }
+      choices.add(key);
+      const parts = key.split("-");
+      const y = key.length >= 7 ? parts.shift() : "";
+      const [m, d] = parts;
+      if ((year && y && year !== y) || (month && month !== m) || (day && d && day !== d)) conflict = true;
+      year ||= y;
+      month ||= m;
+      day ||= d || "";
+    }
+    const period = [year, month, day].filter(Boolean).join("-");
+    if (!conflict && period.length === 10 && !validDealDay(period)) invalid ||= period;
+    const search = keywords.join(" ");
+    if (invalid || conflict) return { month:"", search, issue:{ invalid, choices:[...choices] } };
+    return { month:period, search:period ? search : original };
+  }
+
+  function splitReceiptQuery(query) {
+    const parsed = parseReceiptQuery(query);
+    // Keep the submitted text editable until the invalid dates are resolved.
+    return parsed.issue ? { month:"", search:String(query ?? "").trim() } : parsed;
   }
 
   function receiptChannel(value) {
@@ -1018,6 +1059,7 @@
     matchesLedgerRow,
     ledgerPartTypes,
     receiptMonth,
+    parseReceiptQuery,
     receiptQueryMonth,
     splitReceiptQuery,
     receiptChannel,

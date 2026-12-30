@@ -438,6 +438,11 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .search-box input::placeholder { color: var(--soft); }
 .collection-search { margin-top: 9px; }
 .collection-search + .segment { margin-top: 11px; }
+.receipt-date-warning { margin: 12px 0; padding: 16px; background: #fffaf3; border: 1px solid #ead5c2; border-radius: 12px; }
+.receipt-date-warning strong { color: #a32625; font-size: 16px; }
+.receipt-date-warning p { color: #615347; font-size: 14px; margin: 6px 0 12px; line-height: 1.55; }
+.receipt-date-warning > div { display: flex; flex-wrap: wrap; gap: 7px; }
+.receipt-date-warning .chip { min-height: 38px; background: #fff; }
 .life-search { margin-top: 9px; }
 .life-search + .segment { margin-top: 11px; }
 .segment { display: grid; grid-template-columns: repeat(5, 1fr); margin: 8px 0 12px; padding: 3px; border: 1px solid #d5d1cb; border-radius: 7px; background: #edeae4; }

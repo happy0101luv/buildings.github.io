@@ -356,6 +356,38 @@ test("multiple explicit order IDs match once per order and still intersect with 
   assert.deepEqual(soldOrderMatches(collection(), orders, "#"), []);
 });
 
+test("date constraints merge by component, irrespective of order or width", () => {
+  const { splitReceiptQuery, splitSalesQuery } = globalThis.MiniProgramData;
+  for (const term of ["2026-03-02 2026年3月", "3月 2026.03.02", "２０２６年３月 ３月２号", "3 月 2 日 2026/3"]) {
+    assert.deepEqual(splitReceiptQuery(term + " 小王"), { month:"2026-03-02", search:"小王" });
+  }
+  assert.deepEqual(splitSalesQuery("3月2日 2026年3月 小王 仅微信 #001234", true),
+    { month:"2026-03-02", search:"小王 #001234", channel:"wechat" });
+});
+
+test("a month and day without a year select that day across years only", () => {
+  const { splitReceiptQuery, filterReceiptLines, matchesReceiptMonth } = globalThis.MiniProgramData;
+  const lines = [{ order:{ dealDate:"2025-03-02" } }, { dealDate:"2026-03-02" }, { dealDate:"2026-03-03" }, { dealDate:"2026-03" }, {}];
+  assert.deepEqual(splitReceiptQuery("3月2日 小王"), { month:"03-02", search:"小王" });
+  assert.deepEqual(filterReceiptLines(collection(), lines, "", "03-02"), lines.slice(0, 2));
+  assert.ok(matchesReceiptMonth({ dealDate:"2024-02-29" }, splitReceiptQuery("2月29日").month));
+  for (const text of ["RX-3月2日", "3月2日限定", "#3月2日", "＃ 2026-02-29", "03-02"]) {
+    assert.deepEqual(splitReceiptQuery(text), { month:"", search:text });
+  }
+});
+
+test("date warnings distinguish invalid dates from incompatible choices and retain non-date terms", () => {
+  const { parseReceiptQuery } = globalThis.MiniProgramData;
+  for (const text of ["2026-02-29", "2月30日", "4月31号", "2026年2月 2月29日", "2026年0月", "2026年13月1日"]) {
+    const parsed = parseReceiptQuery(text + " 小王 #a4ed4391");
+    assert.ok(parsed.issue.invalid, text);
+    assert.equal(parsed.search, "小王 #a4ed4391");
+  }
+  assert.deepEqual(parseReceiptQuery("2026年3月 2026-02-28 甲"),
+    { month:"", search:"甲", issue:{ invalid:"", choices:["2026-03","2026-02-28"] } });
+  assert.deepEqual(parseReceiptQuery("2024年2月 2月29日"), { month:"2024-02-29", search:"" });
+});
+
 test("pasted separators after an order, date or channel do not become part of the lookup", () => {
   const { splitSalesQuery, splitReceiptQuery, matchesLedgerRow, soldOrderMatches } = globalThis.MiniProgramData;
   const order = { id:"test-a4ed4391", buyer:"小王", sold:true };

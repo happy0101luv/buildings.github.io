@@ -2069,8 +2069,7 @@ function applyCollectionSearch(picker = "") {
     if (clearMonth || clearChannel) {
       // A reset command alone behaves like the corresponding picker. A new
       // keyword supplied alongside it replaces the old query.
-      const previous = clearMonth && !state.collectionReceiptOnly
-        ? MiniProgramData.splitReceiptQuery(state.collectionSearch).search : state.collectionSearch;
+      const previous = clearMonth ? MiniProgramData.parseReceiptQuery(state.collectionSearch).search : state.collectionSearch;
       state.collectionSearchDraft = search || previous;
     } else if (month || channel) state.collectionSearchDraft = search;
   }
@@ -2089,13 +2088,24 @@ function receiptChannelPicker(current) {
 
 function receiptMonthLabel(key) {
   if (key.length === 10) return key.replace("-", "年").replace("-", "月") + "日";
+  if (key.length === 5) return Number(key.slice(0, 2)) + "月" + Number(key.slice(-2)) + "日";
   if (key.length === 2) return Number(key) + "月";
   return key === "unknown" ? "月份待补" : key.replace("-", "年") + "月";
 }
 
+function receiptDateWarning({ invalid, choices }) {
+  const title = invalid ? "成交日期无效" : "请选择一个成交日期";
+  const message = invalid ? "「" + invalid + "」不是有效日期，请检查年月日。" : "输入的日期不一致，请选择要查询的范围。";
+  return `<div class="receipt-date-warning" id="receiptDateWarning" role="alert">
+    <strong>${title}</strong><p>${escapeHtml(message)}</p>
+    <div>${choices.map(key => `<button type="button" class="chip" data-deal-month="${escapeHtml(key)}">${escapeHtml(receiptMonthLabel(key))}</button>`).join("")}
+    <button type="button" class="chip" data-deal-month="">不限日期</button></div>
+  </div>`;
+}
+
 function receiptMonthPicker(months, current, count) {
   const values = [...months.keys()].filter(key => key !== "unknown").sort().reverse();
-  if (current.length === 2 || current.length === 10) values.unshift(current);
+  if ([2, 5, 10].includes(current.length)) values.unshift(current);
   if (months.has("unknown")) values.push("unknown");
   const label = receiptMonthLabel;
   const compact = current.length === 10 ? current : label(current);
@@ -2166,18 +2176,19 @@ function collectionView() {
   const saleMatches = new Map();
   const directMatches = new Map();
   const receiptMonths = new Map();
-  const matchedMonths = new Set();
+  const receiptQuery = soldOnly ? MiniProgramData.parseReceiptQuery(state.collectionSearch) : null;
+  const dateIssue = receiptQuery?.issue;
   let otherChannelCount = 0;
   let hasOtherReceipts = false;
   // On the profit tab keep a typed month visible in the query. The amount
   // shortcut separately remembers the month to return to on the receipts tab.
-  const saleQuery = soldOnly && !receiptOnly ? MiniProgramData.splitReceiptQuery(state.collectionSearch) : null;
+  const saleQuery = receiptOnly ? null : receiptQuery;
   const saleMonth = saleQuery?.month || "";
-  if (saleMonth) state.collectionReceiptMonth = "";
+  if (saleMonth || dateIssue) state.collectionReceiptMonth = "";
   const selectedMonth = receiptOnly ? state.collectionReceiptMonth : "";
   const returnMonth = soldOnly && !receiptOnly ? state.collectionReceiptMonth : "";
   const channel = soldOnly ? state.collectionChannel : "";
-  if (selectedMonth && selectedMonth.length !== 2 && selectedMonth.length !== 10) receiptMonths.set(selectedMonth, 0);
+  if (selectedMonth.length === 7) receiptMonths.set(selectedMonth, 0);
   const needsReceipt = record => {
     if (!pendingByRecord.has(record)) {
       const payment = collectionLedger.salePaymentState(record);
@@ -2190,7 +2201,7 @@ function collectionView() {
         lines.push({ id: "sale:" + record.id, platform: payment.sale?.platform, dealDate: payment.sale?.dealDate || record.soldDate, remaining: hasPrice ? payment.remaining : null,
           received: payment.received ?? 0, fee: 0, awaitingBuyer: payment.buyerTask === "buyer" });
       }
-      const candidates = MiniProgramData.filterReceiptLines(record, lines, receiptOnly ? state.collectionSearch : "");
+      const candidates = MiniProgramData.filterReceiptLines(record, lines, receiptOnly ? receiptQuery.search : "");
       const matching = channel ? MiniProgramData.filterReceiptLines(record, candidates, "", "", channel) : candidates;
       if (receiptOnly && (state.collectionCategory === "全部分类" || record.category === state.collectionCategory)) {
         if (channel) {
@@ -2214,6 +2225,12 @@ function collectionView() {
   const inStock = state.collectionStatus === "已入库";
   const returnsOnly = new Set();
   const matched = MiniProgramData.filterCollectionRecords(state.records.filter(record => {
+    if (dateIssue) {
+      // Keep the month picker useful for correcting the date, without
+      // presenting the unfiltered amounts as the result of this search.
+      if (receiptOnly) needsReceipt(record);
+      return false;
+    }
     if (saleQuery && (state.collectionSearch || channel)) {
       const orders = linkedBuyers(record);
       let hits = MiniProgramData.soldOrderMatches(record, orders, saleQuery.search);
@@ -2319,27 +2336,31 @@ function collectionView() {
   const pendingLines = [...pendingAmounts.values()];
   const orderNote = soldOnly && state.collectionSearch
     ? receiptOrderNote(state.collectionSearch, receiptOnly ? pendingLines : null, orderIds) : "";
-  const shortMonth = (selectedMonth || saleMonth).length === 2;
-  if (shortMonth) {
-    if (receiptOnly) {
-      for (const line of pendingLines) matchedMonths.add(MiniProgramData.receiptMonth(line));
-    } else {
+  const period = selectedMonth || saleMonth;
+  const shortDay = period.length === 5;
+  const byYear = new Map();
+  if (shortDay || period.length === 2) {
+    const countSale = line => {
+      const key = shortDay ? (line.order?.dealDate || line.dealDate) : MiniProgramData.receiptMonth(line);
+      byYear.set(key, (byYear.get(key) || 0) + 1);
+    };
+    if (receiptOnly) pendingLines.forEach(countSale);
+    else {
       for (const record of scoped) {
-        for (const order of saleMatches.get(record) || []) matchedMonths.add(MiniProgramData.receiptMonth(order));
+        for (const order of saleMatches.get(record) || []) countSale(order);
         if (!directMatches.has(record)) continue;
         for (const sale of collectionLedger.salesOf(record, { includePending: true })) {
-          if (directMatches.get(record).has(sale.id)) matchedMonths.add(MiniProgramData.receiptMonth(sale));
+          if (directMatches.get(record).has(sale.id)) countSale(sale);
         }
       }
     }
   }
-  const yearOptions = [...matchedMonths].sort().reverse();
-  const period = selectedMonth || saleMonth;
-  const day = period.length === 10 ? period : "";
-  const dayScope = day ? `<div class="finance-note">${escapeHtml(receiptMonthLabel(day))}成交
-    <button type="button" class="text-action" data-deal-month="${escapeHtml(day.slice(0, 7))}">查看整月 ›</button></div>` : "";
+  const yearOptions = [...byYear.keys()].sort().reverse();
+  const day = shortDay && yearOptions.length === 1 ? yearOptions[0] : shortDay || period.length === 10 ? period : "";
+  const dayScope = day ? `<div class="finance-note">${escapeHtml(receiptMonthLabel(day))}成交${day.length === 5 ? " · 不限年份" : ""}
+    <button type="button" class="text-action" data-deal-month="${escapeHtml(day.slice(0, -3))}">查看整月 ›</button></div>` : "";
   const monthScope = yearOptions.length > 1
-    ? `<div class="filter-row receipt-years" role="group" aria-label="限定成交年份"><span class="filter-label">跨年合计</span><div class="category-filter-scroll">${yearOptions.map(key => `<button type="button" class="chip" data-deal-month="${key}">${receiptMonthLabel(key)}</button>`).join("")}</div></div>`
+    ? `<div class="filter-row receipt-years" role="group" aria-label="限定成交年份"><span class="filter-label">跨年合计</span><div class="category-filter-scroll">${yearOptions.map(key => `<button type="button" class="chip" data-deal-month="${escapeHtml(key)}">${shortDay ? escapeHtml(key.slice(0, 4)) + "年" : escapeHtml(receiptMonthLabel(key))} · ${byYear.get(key)} 笔</button>`).join("")}</div></div>`
     : "";
   const pendingReceiptCount = pendingLines.filter(line => !line.awaitingBuyer).length;
   const outstanding = receivableTotals(returnMonth
@@ -2385,19 +2406,19 @@ function collectionView() {
       </button></div></div>`
     : `<div class="investment-split collection-investment-split"><div>实付净额<strong>${fittedMoney(ledgerMoney(finance.paidNet))}</strong></div><div>售出盈亏<strong class="${profitClass(finance.profit)}">${fittedMoney(signedMoney(finance.profit / 100))}</strong></div></div>`;
   return `<section class="page">
-    <div class="archive-intro"><p class="eyebrow">COLLECTION ARCHIVE</p><h2>我的收藏 <small>${totalCount} 件</small></h2></div>
-    ${receiptOnly ? receivablesCard(pendingLines, outstanding) : `<div class="investment-card">
+    <div class="archive-intro"><p class="eyebrow">COLLECTION ARCHIVE</p><h2>我的收藏 <small>${dateIssue ? "" : totalCount + " 件"}</small></h2></div>
+    ${dateIssue ? receiptDateWarning(dateIssue) : receiptOnly ? receivablesCard(pendingLines, outstanding) : `<div class="investment-card">
       <div class="money-card-heading"><p class="eyebrow">${soldOnly ? "SALE PERFORMANCE" : "COLLECTION NET INVESTMENT"}</p><span class="investment-pill">${escapeHtml(scopeLabel)}</span></div>
       ${headline}
       <p>${soldOnly ? `${returnMonth ? "全部月份 · " : saleMonth ? receiptMonthLabel(yearOptions.length === 1 ? yearOptions[0] : saleMonth) + (yearOptions.length > 1 ? "跨年成交 · " : "成交 · ") : ""}${soldCount} 件已入账${pendingSaleCount ? ` · ${pendingSaleCount} 笔待买家确认` : ""}${pendingReceiptCount ? ` · ${pendingReceiptCount} 笔待到账` : ""}` : `${totalCount} 件藏品&nbsp; · &nbsp;${paymentPendingCount} 待补款&nbsp; · &nbsp;${arrivalPendingCount} 待到货`}${pendingCostReviewCount ? ` · ${pendingCostReviewCount} 笔商家付款待核对` : ""}</p>
       ${investmentDetails}
       ${soldOnly ? saleBreakdown(soldFreight, fullReturns, returnProfit) : ""}
     </div>`}
-    ${dayScope || (orderNote && !returnMonth ? "" : receiptOnly ? '<p class="finance-note">仅统计筛选范围内的待收款项</p>' : returnMonth ? `<p class="finance-note">点待收金额返回${escapeHtml(receiptMonthLabel(returnMonth))}的待到账明细</p>` : saleMatches.size ? '<p class="finance-note">仅统计匹配的订单和藏品</p>' : hasActiveFilters ? '<p class="finance-note">仅统计当前筛选的藏品</p>' : '<button class="finance-link" type="button" data-statement="all">全账本 · 含买手和手工收藏支出 <span>查看明细 ›</span></button>')}
+    ${dateIssue ? "" : dayScope || (orderNote && !returnMonth ? "" : receiptOnly ? '<p class="finance-note">仅统计筛选范围内的待收款项</p>' : returnMonth ? `<p class="finance-note">点待收金额返回${escapeHtml(receiptMonthLabel(returnMonth))}的待到账明细</p>` : saleMatches.size ? '<p class="finance-note">仅统计匹配的订单和藏品</p>' : hasActiveFilters ? '<p class="finance-note">仅统计当前筛选的藏品</p>' : '<button class="finance-link" type="button" data-statement="all">全账本 · 含买手和手工收藏支出 <span>查看明细 ›</span></button>')}
     ${orderNote}
     <form class="search-box collection-search" id="collectionSearchForm">
       <i data-lucide="search"></i>
-      <input id="collectionSearch" value="${escapeHtml(state.collectionSearchDraft)}" placeholder="${soldOnly ? "藏品 / 买家 / 单号 / 成交日期" : "搜索藏品 / 厂牌 / 分类 / 备注"}" aria-label="${receiptOnly ? "搜索待到账藏品、买家、订单号、运单号或成交日期" : soldOnly ? "搜索售出藏品、买家、订单号、运单号或成交日期" : "搜索藏品"}" enterkeyhint="search" autocapitalize="none" spellcheck="false" />
+      <input id="collectionSearch" ${dateIssue ? 'aria-invalid="true" aria-describedby="receiptDateWarning"' : ""} value="${escapeHtml(state.collectionSearchDraft)}" placeholder="${soldOnly ? "藏品 / 买家 / 单号 / 成交日期" : "搜索藏品 / 厂牌 / 分类 / 备注"}" aria-label="${receiptOnly ? "搜索待到账藏品、买家、订单号、运单号或成交日期" : soldOnly ? "搜索售出藏品、买家、订单号、运单号或成交日期" : "搜索藏品"}" enterkeyhint="search" autocapitalize="none" spellcheck="false" />
       <button type="button" id="clearCollectionSearch" aria-label="清除搜索" ${state.collectionSearch || state.collectionSearchDraft ? "" : "hidden"}><i data-lucide="x"></i></button>
       <button id="collectionSearchButton" type="submit" aria-label="执行搜索"><i data-lucide="search"></i></button>
     </form>
@@ -2409,9 +2430,9 @@ function collectionView() {
       <button type="button" class="chip ${receiptOnly ? "active" : ""}" data-receipt-filter="pending" aria-pressed="${receiptOnly}">待到账</button>
     </div><div class="receipt-selectors">${receiptChannelPicker(channel)}${receiptOnly ? receiptMonthPicker(receiptMonths, selectedMonth, pendingLines.length) : ""}</div></div>${monthScope}` : ""}
     <div class="filter-row"><span class="filter-label">分类</span><div class="category-filter-scroll"><button class="chip ${state.collectionCategory === "全部分类" ? "active" : ""}" type="button" data-category="全部分类">全部分类</button>${visibleCollectionCategories().map((category) => `<button class="chip ${state.collectionCategory === category.name ? "active" : ""}" type="button" data-category="${escapeHtml(category.name)}">${escapeHtml(category.name)}</button>`).join("")}</div><button class="chip manage-chip" id="manageCategories" type="button" aria-haspopup="dialog">管理</button></div>
-    <div class="list-meta"><span id="collectionResultCount" aria-live="polite">当前显示 ${totalCount} 件</span><div class="view-switch"><button type="button" data-list-view="list" class="${state.collectionView === "list" ? "active" : ""}">清单</button><button type="button" data-list-view="grid" class="${state.collectionView === "grid" ? "active" : ""}">展柜</button></div></div>
+    <div class="list-meta"><span id="collectionResultCount" aria-live="polite">${dateIssue ? "请先确认成交日期" : "当前显示 " + totalCount + " 件"}</span><div class="view-switch"><button type="button" data-list-view="list" class="${state.collectionView === "list" ? "active" : ""}">清单</button><button type="button" data-list-view="grid" class="${state.collectionView === "grid" ? "active" : ""}">展柜</button></div></div>
     ${coverAudit ? `<p class="collection-cover-status" id="collectionCoverStatus" role="status">${collectionCoverProgress()}</p>` : ""}
-    ${filtered.length ? `<div class="record-list ${state.collectionView}">${filtered.map(renderRecord).join("")}</div>` : `<div class="empty-state collection-empty"><p>${emptyMessage}${alternatives}</p></div>`}
+    ${dateIssue ? "" : filtered.length ? `<div class="record-list ${state.collectionView}">${filtered.map(renderRecord).join("")}</div>` : `<div class="empty-state collection-empty"><p>${emptyMessage}${alternatives}</p></div>`}
     ${state.categoryManagerOpen ? categoryManagerView() : ""}
   </section>`;
 }
@@ -2718,7 +2739,7 @@ function savingsView() {
       <form method="dialog"><p class="eyebrow">EDIT CONFIRMATION</p><h2 tabindex="-1" autofocus>编辑已确认记录？</h2><p>确认后才会解锁本月数据。再次保存时只会把实际储蓄的差额写入资金流水，并生成一条修改日志。</p><div><button value="cancel" type="submit">暂不编辑</button><button id="confirmSavingsEdit" value="default" type="submit">确认编辑</button></div></form>
     </dialog>
     <dialog class="savings-dialog" id="savingsBalanceDialog">
-      <form method="dialog" id="savingsBalanceForm"><p class="eyebrow">BALANCE ADJUSTMENT</p><h2>调整当前存款</h2><p>用于补录原有存款、利息或其他修正，保存后会按差额新增资金流水和操作日志。</p><label class="savings-field"><span>调整后的存款</span><div><b>¥</b><input name="balance" type="number" step="0.01" inputmode="decimal" value="${balance}" required /></div></label><label class="savings-field savings-note"><span>变更说明 <small>选填</small></span><div><input name="note" type="text" maxlength="60" placeholder="例如：补录原有存款" /></div></label><div><button value="cancel" type="submit" formnovalidate>取消</button><button value="default" type="submit">确认调整</button></div></form>
+      <form method="dialog" id="savingsBalanceForm"><p class="eyebrow">BALANCE ADJUSTMENT</p><h2>调整当前存款</h2><p>用于补录原有存款、利息或其他修正，保存后会按差额新增资金流水和操作日志。</p><label class="savings-field"><span>调整后的存款</span><div><b>¥</b><input name="balance" type="number" step="0.01" inputmode="decimal" value="${balance}" required /></div></label><label class="savings-field savings-note"><span>变更说明 <small>选填</small></span><div><input name="note" type="text" maxlength="60" placeholder="例如：补录原有存款" /></div></label><div><button value="cancel" type="button">取消</button><button value="default" type="submit">确认调整</button></div></form>
     </dialog>
   </section>`;
 }
@@ -3350,6 +3371,8 @@ function bindCollectionEvents() {
     if (!event.target.isConnected || !state.collectionReceiptOnly) return;
     // A deliberate picker change wins over a month still present in the draft.
     applyCollectionSearch("month");
+    const parsed = MiniProgramData.parseReceiptQuery(state.collectionSearch);
+    if (parsed.issue) state.collectionSearchDraft = parsed.search;
     state.collectionReceiptMonth = event.target.value;
     render();
     rememberRouteState();
@@ -3368,8 +3391,10 @@ function bindCollectionEvents() {
   content.querySelectorAll("[data-list-view]").forEach((button) => button.addEventListener("click", () => { state.collectionView = button.dataset.listView; render(); rememberRouteState(); }));
   content.querySelectorAll("[data-deal-month]").forEach(button => button.addEventListener("click", () => {
     const month = button.dataset.dealMonth;
-    if (state.collectionReceiptOnly) state.collectionReceiptMonth = month;
-    else state.collectionSearchDraft = (month + " " + MiniProgramData.splitReceiptQuery(state.collectionSearch).search).trim();
+    const { search } = MiniProgramData.parseReceiptQuery(state.collectionSearchDraft);
+    state.collectionReceiptMonth = state.collectionReceiptOnly ? month : "";
+    const token = month.length === 2 || month.length === 5 ? receiptMonthLabel(month) : month;
+    state.collectionSearchDraft = state.collectionReceiptOnly ? search : (token + " " + search).trim();
     render();
     rememberRouteState();
   }));
@@ -4015,9 +4040,20 @@ function bindSavingsEvents() {
   });
 
   const balanceDialog = content.querySelector("#savingsBalanceDialog");
-  content.querySelector("#adjustSavingsBalance")?.addEventListener("click", () => balanceDialog?.showModal());
-  content.querySelector("#savingsBalanceForm")?.addEventListener("submit", async (event) => {
-    if (event.submitter?.value === "cancel") return;
+  const balanceForm = content.querySelector("#savingsBalanceForm");
+  content.querySelector("#adjustSavingsBalance")?.addEventListener("click", () => {
+    balanceForm.reset();
+    balanceForm.elements.balance.value = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
+    balanceDialog.showModal();
+  });
+  balanceForm?.querySelector('[value="cancel"]').addEventListener("click", () => balanceDialog.close());
+  // Enter in a field should never silently cancel or post a balance adjustment.
+  balanceForm?.addEventListener("keydown", event => {
+    if (event.key !== "Enter" || event.isComposing || event.target.tagName !== "INPUT") return;
+    event.preventDefault();
+    if (balanceForm.reportValidity()) balanceForm.querySelector('[value="default"]').focus();
+  });
+  balanceForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const formData = new FormData(event.currentTarget);
     const nextBalance = Number(formData.get("balance"));
