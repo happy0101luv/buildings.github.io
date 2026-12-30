@@ -332,6 +332,21 @@
         <label>重复核对 <select data-buyer-overlap><option value="">暂缓争议款项入账</option><option value="link" ${entry.resolveOverlap === "link" ? "selected" : ""}>关联已选账单，重复收付只计一次</option><option value="separate" ${entry.resolveOverlap === "separate" ? "selected" : ""}>确认是独立订单</option></select></label>` : ""}</div>`;
   }
 
+  function savingsReceiptSummary(receipt) {
+    const impact = receipt.savingsImpact;
+    if (!impact) return "";
+    const { before, after, monthly } = impact;
+    const outside = after - before - receipt.savingsDelta;
+    const change = cents => (cents > 0 ? "+" : "") + savingsMoney(cents / 100);
+    return `<dl class="import-balance" aria-label="本次导入的存款变化">
+      <div><dt>导入前存款</dt><dd>${savingsMoney(before / 100)}</dd></div>
+      <div><dt>月度储蓄变动</dt><dd>${change(monthly)}</dd></div>
+      <div><dt>期初与手动调整</dt><dd>${change(receipt.savingsDelta - monthly)}</dd></div>
+      ${outside ? `<div><dt>核对期间其他变动</dt><dd>${change(outside)}</dd></div>` : ""}
+      <div><dt>导入后存款</dt><dd>${savingsMoney(after / 100)}</dd></div>
+    </dl>`;
+  }
+
   function resultView() {
     const id = pathId();
     if (!id && run && run.stage !== "done") {
@@ -367,6 +382,7 @@
       const limit = visibleCount.get(section) || 20;
       const hasSource = result.present[section] || entries.length || result.conflicts.some(item => item.section === section);
       return `<section class="import-block" id="import-section-${section}"><h3>${data.sections[section]}</h3>
+        ${section === "savings" && !rolledBack ? savingsReceiptSummary(result) : ""}
         ${rows.length ? details(rows.slice(0, limit)) : `<p>${hasSource ? "本组暂无已新增或更新的记录" : "文件未包含"}</p>`}
         ${rows.length > limit ? `<button class="import-link" type="button" data-import-more="${section}">展开更多（${limit} / ${rows.length}）</button>` : ""}
         ${skipped.length ? `<details><summary>重复或保留本机（${skipped.length}）</summary>${details(skipped.slice(0, limit))}
@@ -583,7 +599,7 @@
   function variantSummary(row, section) {
     const fields = section === "collection" ? [row.name, row.date || row.purchaseDate, row.price != null ? `¥${row.price}` : ""]
       : [row.name || row.title || (row.actual != null ? "" : "流水"), row.date || row.month,
-        row.amount != null ? `¥${row.amount}` : row.actual != null ? `¥${row.actual}` : ""];
+        row.amount != null ? data.money(row.amount) : row.actual != null ? data.money(row.actual) : ""];
     return fields.filter(Boolean).join(" · ");
   }
 
@@ -1044,7 +1060,7 @@
         scope.MiniProgramData.validateSavingsChange(review.snapshot.savings.currentBalance, amount);
         label.textContent = `本机入账 ${amount < 0 ? "-" : "+"}¥${Math.abs(amount).toLocaleString("zh-CN")}`;
         if (next.month !== item.key) label.textContent += target
-          ? ` · 更新 ${next.month}，原实际储蓄 ${target.actual == null ? "未填写" : `¥${target.actual.toLocaleString("zh-CN")}`}`
+          ? ` · 更新 ${next.month}，原实际储蓄 ${target.actual == null ? "未填写" : data.money(target.actual)}`
           : ` · 新增 ${next.month}`;
       } else label.textContent = `合并后金额 ¥${next.amount.toLocaleString("zh-CN")}`;
     } catch (error) {

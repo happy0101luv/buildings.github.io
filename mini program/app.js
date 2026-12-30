@@ -425,7 +425,10 @@ async function persistBusiness(snapshot, reason, options = {}) {
       } catch (error) {
         if (error.code !== "STALE_REVISION" || attempt === 3 || options.buyerReview || options.mode && options.mode !== "migration") throw error;
         const current = await operationStore.getState();
-        if ((current.restoreEpoch || 0) !== operationStore.restoreEpoch || !sameNonBuyerData(operationStore.snapshot, current.snapshot)) throw error;
+        if ((current.restoreEpoch || 0) !== operationStore.restoreEpoch || !sameNonBuyerData(operationStore.snapshot, current.snapshot)) {
+          error.latestState = current;
+          throw error;
+        }
         const { buyerOrders: previousBuyerOrders, ...otherData } = snapshot;
         snapshot = current.snapshot.buyerOrders ? { ...otherData, buyerOrders: current.snapshot.buyerOrders } : otherData;
         operationStore.adopt(current);
@@ -443,8 +446,24 @@ async function persistBusiness(snapshot, reason, options = {}) {
   }
 }
 async function saveBusiness(reason, options) {
+  const editor = content.querySelector("form[data-draft-id]");
   try { await persistBusiness(businessSnapshot(), reason, options); return true; }
-  catch (error) { showToast(error.message || '保存失败，请检查本机存储空间'); return false; }
+  catch (error) {
+    const latest = error.code === "STALE_REVISION" && error.latestState;
+    if (latest && editor?.isConnected && latest.revision > operationStore.revision) {
+      // render() captures this tab's draft against its original baseline before
+      // rebuilding the form. Never replay the failed write automatically.
+      operationStore.adopt(latest);
+      applyBusinessSnapshot(latest.snapshot);
+      render();
+      const review = content.querySelector("[data-draft-review]");
+      if (review) review.focus({ preventScroll: true });
+      else if (!content.querySelector("[data-expense-missing], [data-collection-missing]")) {
+        showToast("已载入其他页面的修改，请核对后再保存");
+      }
+    } else showToast(error.message || '保存失败，请检查本机存储空间');
+    return false;
+  }
 }
 async function saveSavingsData(reason = '储蓄数据更新') {
   state.savings.currentBalance = MiniProgramData.savingsLedgerBalance(state.savings.transactions);
@@ -1344,12 +1363,9 @@ function historicalSummary(rows, link = false) {
     : `<p class="finance-note">${text}<br>${note}</p>`;
 }
 
-function lifeView() {
-  const view = lifeExpensePeriods();
-  const { expenses, periodExpenses, period, totals } = view;
+function lifeSummary({ period, totals }) {
   const collectionOnly = state.lifeCategory === "收藏";
-  return `<section class="page">
-    <div class="life-topbar"><div class="archive-intro life-intro"><h2>生活记账 <small>${periodExpenses.length} 笔</small></h2></div><select class="year-select" id="lifeYearSelect" aria-label="选择生活账本年份">${yearOptions(expenses.concat(expenses.filter(row => row.profitDate).map(row => ({ date: row.profitDate }))), period.year ?? state.lifeYear, state.lifePeriod === "year")}</select></div>
+  return `
     <div class="investment-card life-investment">
       <div class="money-card-heading">
         <h3 class="life-card-title">${period.label}${collectionOnly ? "收藏净投入" : "生活支出"}</h3>
@@ -1360,9 +1376,17 @@ function lifeView() {
       <div class="investment-split"><div role="button" tabindex="0" data-statement="${collectionOnly ? "paid" : "all"}">${collectionOnly ? "实付净额" : "收藏净投入"}<strong>${fittedMoney(ledgerMoney(collectionOnly ? totals.paidNet : totals.net))}</strong></div><div role="button" tabindex="0" data-statement="profit">售出盈亏<strong class="${profitClass(totals.profit)}">${fittedMoney(signedMoney(totals.profit / 100))}</strong></div></div>
     </div>
     <button type="button" class="finance-link" data-statement="all">查看收藏收支明细 <span>现金净流出 ${ledgerMoney(totals.cashOut)} ›</span></button>
-    ${collectionOnly ? historicalSummary(allLifeExpenses(), true) : ""}
+    ${collectionOnly ? historicalSummary(allLifeExpenses(), true) : ""}`;
+}
+
+function lifeView() {
+  const view = lifeExpensePeriods();
+  const { expenses, periodExpenses, period } = view;
+  return `<section class="page">
+    <div class="life-topbar"><div class="archive-intro life-intro"><h2>生活记账 <small>${periodExpenses.length} 笔</small></h2></div><select class="year-select" id="lifeYearSelect" aria-label="选择生活账本年份">${yearOptions(expenses.concat(expenses.filter(row => row.profitDate).map(row => ({ date: row.profitDate }))), period.year ?? state.lifeYear, state.lifePeriod === "year")}</select></div>
+    <div id="lifeSummary">${lifeSummary(view)}</div>
     <label class="search-box life-search"><i data-lucide="search"></i><input id="lifeSearch" value="${escapeHtml(state.lifeSearch)}" aria-label="搜索生活记账" placeholder="搜名称、买家、单号或流水类型" /></label>
-    <div class="segment life-segment" id="lifeSegment">${LIFE_CATEGORIES.map((category) => `<button type="button" data-life-category="${category}" class="${state.lifeCategory === category ? "active" : ""}">${category}</button>`).join("")}</div>
+    <div class="segment life-segment" id="lifeSegment">${LIFE_CATEGORIES.map((category) => `<button type="button" data-life-category="${category}" aria-pressed="${state.lifeCategory === category}" class="${state.lifeCategory === category ? "active" : ""}">${category}</button>`).join("")}</div>
     <div id="lifeExpenseResults">${lifeExpenseResults(view)}</div>
   </section>`;
 }
@@ -2866,8 +2890,10 @@ function addView() {
   const priceValue = pricePending ? "" : (source.price ?? source.totalPrice ?? "");
   const imageValue = source.imageUrl || "";
   const image = getRecordImage(source);
-  return `<form class="page form-page" id="collectionForm"${existing ? ' data-collection-edit="true"' : ""}>
+  const missing = Boolean(state.editingId && !existing);
+  return `<form class="page form-page" id="collectionForm"${existing ? ' data-collection-edit="true"' : ""}${missing ? ' data-collection-missing="true"' : ""}>
     <section class="form-section">
+      ${missing ? '<p role="status">原藏品已删除。可核对草稿后另存为新收藏。</p><button type="button" class="inv-outline-button" id="copyDeletedCollection">另存为新收藏</button>' : ""}
       <p class="eyebrow">COLLECTION DETAILS</p><h2 class="form-title">藏品资料</h2>
       <label class="field"><span>藏品名称<b>*</b></span><input name="name" required maxlength="80" value="${escapeHtml(source.name || "")}" placeholder="例如：MGEX 强袭自由高达" /></label>
       <label class="field"><span>收藏分类 <small>可自定义</small></span><input name="category" value="${escapeHtml(category)}" maxlength="30" placeholder="填写分类名称" /></label>
@@ -2962,9 +2988,10 @@ function rememberFormDraft() {
   const values = Object.fromEntries(Object.entries(fields).filter(([name, value]) => form.draftBaseline[name] !== value));
   for (const [name, conflict] of Object.entries(form.draftConflicts || {})) values[name] = conflict.draft;
   const id = form.dataset.draftId;
-  if (!Object.keys(values).length && !form.dataset.coverEdit) return discardFormDraft(form, false);
+  if (!Object.keys(values).length && !form.dataset.coverEdit && !form.picturePending) return discardFormDraft(form, false);
   const draft = { values, coverEdit: form.draftCoverEdit || form.dataset.coverEdit || "", lastKnownPrice: form.elements.price?.dataset.lastKnownPrice || "",
-    ...(form.dataset.expenseEdit ? { expenseValues: fields } : {}),
+    picturePending: Boolean(form.picturePending),
+    ...(draftLabels(form) ? { editValues: fields } : {}),
     ...(draftLabels(form) ? { baseline: Object.fromEntries(Object.keys(values).flatMap(name => {
       const conflict = form.draftConflicts?.[name];
       const base = conflict ? conflict.base : form.draftBaseline[name];
@@ -2974,14 +3001,18 @@ function rememberFormDraft() {
   formDrafts.set(id, draft);
   if (formDrafts.size > 24) discardStoredDraft(formDrafts.keys().next().value);
   try {
-    const picturePending = (values.imageUrl || draft.expenseValues?.imageUrl)?.startsWith("data:") || false;
-    const stored = { ...draft, values: { ...values }, expenseValues: draft.expenseValues ? { ...draft.expenseValues } : undefined,
+    // A stored expense may already have a photo. Only a changed file needs reselecting.
+    const picturePending = draft.picturePending || Boolean(values.imageUrl?.startsWith("data:"));
+    const stored = { ...draft, values: { ...values }, editValues: draft.editValues ? { ...draft.editValues } : undefined,
       baseline: draft.baseline ? { ...draft.baseline } : undefined, picturePending };
-    if (picturePending) {
-      delete stored.values.imageUrl;
-      if (stored.expenseValues) delete stored.expenseValues.imageUrl;
+    if (picturePending) delete stored.values.imageUrl;
+    if (stored.editValues?.imageUrl?.startsWith("data:")) delete stored.editValues.imageUrl;
+    if (stored.baseline?.imageUrl?.startsWith("data:")) {
+      // Never serialize a large original photo. A removal is unambiguous if
+      // the exact version shown by this form is still current after reload.
+      if (!form.draftConflicts?.imageUrl) stored.imageRevision = form.draftRevision;
+      delete stored.baseline.imageUrl;
     }
-    if (stored.baseline?.imageUrl?.startsWith("data:")) delete stored.baseline.imageUrl;
     sessionStorage.setItem(formDraftPrefix + id, JSON.stringify(stored));
   } catch {}
 }
@@ -3004,6 +3035,7 @@ function restoreFormDraft(form) {
     history.replaceState({ ...history.state, formDraftId: id }, "", location.href);
   }
   form.dataset.draftId = id;
+  form.draftRevision = operationStore.revision;
   form.draftBaseline = formValues(form);
   if (form.dataset.expenseEdit && !form.dataset.expenseMissing) {
     const expense = state.lifeRecords.find(row => String(row.id) === state.editingExpenseId);
@@ -3012,12 +3044,15 @@ function restoreFormDraft(form) {
   let draft = formDrafts.get(id);
   try { draft ||= safeParse(sessionStorage.getItem(formDraftPrefix + id), null); } catch {}
   if (!draft) return;
-  const copy = history.state?.copyExpenseDraft && form.id === "lifeExpenseForm";
-  const values = { ...((form.dataset.expenseMissing || copy) ? draft.expenseValues : {}), ...draft.values };
+  const copy = (history.state?.copyExpenseDraft && form.id === "lifeExpenseForm")
+    || (history.state?.copyCollectionDraft && form.id === "collectionForm");
+  const recover = form.dataset.expenseMissing || form.dataset.collectionMissing || copy;
+  const values = { ...(recover ? draft.editValues ?? draft.expenseValues : {}), ...draft.values };
   const labels = draftLabels(form);
   if (labels && !form.dataset.expenseMissing) {
     const baseline = draft.baseline || draft.expenseBaseline || {};
     const conflicts = Object.entries(values).flatMap(([name, value]) => {
+      if (name === "imageUrl" && draft.imageRevision != null && draft.imageRevision === form.draftRevision) return [];
       const current = form.draftBaseline[name], base = baseline[name];
       return Object.hasOwn(labels, name) && current !== value && current !== base
         ? [[name, { current, draft: value, base }]] : [];
@@ -3034,6 +3069,7 @@ function restoreFormDraft(form) {
     if (input.name !== "collectionPaymentRef" && Object.hasOwn(values, input.name)) input.value = values[input.name];
   }
   if (form.elements.price) form.elements.price.dataset.lastKnownPrice = draft.lastKnownPrice;
+  form.picturePending = draft.picturePending;
   if (draft.picturePending) showToast("文字草稿已恢复，请重新选择待上传的图片");
 }
 
@@ -3050,15 +3086,31 @@ function bindDraftReview(form, setPaymentRef) {
     if (name.endsWith("Mode")) return value === "quarter" ? "按季度" : "按具体日期";
     return value;
   };
+  const compareValue = (name, value) => {
+    if (name === "imageUrl" && /^data:image\/(?:png|jpeg|webp);base64,/i.test(value)) {
+      return `<img src="${escapeHtml(value)}" alt="图片预览">`;
+    }
+    if (["amount", "price", "soldPrice", "actualSaleAmount"].includes(name) && value && Number.isFinite(Number(value))) {
+      return escapeHtml(savingsMoney(value));
+    }
+    return escapeHtml(labelValue(name, value));
+  };
   const review = document.createElement("section");
   review.className = "form-section";
-  review.innerHTML = `<h2 class="form-title">核对${subject}草稿</h2><p role="status">${subject}已有新资料，请确认这次要保存的内容。</p>
-    ${conflicts.map(([name, item]) => `<label class="field"><span>${labels[name]}</span><select data-draft-choice="${name}">
+  review.dataset.draftReview = "";
+  review.tabIndex = -1;
+  review.innerHTML = `<h2 class="form-title">核对${subject}草稿</h2><p role="status">其他页面已修改这条${subject}。请选择要保留的内容，核对后再保存。</p>
+    ${conflicts.map(([name, item]) => `<label class="field"><span>${labels[name]}</span>
+      <span class="draft-comparison">${["current", "draft"].map(key => `<span><small>${key === "current" ? "已保存" : "我的草稿"}</small><strong>${compareValue(name, item[key])}</strong></span>`).join("")}</span>
+      <select data-draft-choice="${name}">
       <option value="">选择要保留的内容</option><option value="current">已保存 · ${escapeHtml(labelValue(name, item.current))}</option>
       <option value="draft">草稿 · ${escapeHtml(labelValue(name, item.draft))}</option></select></label>`).join("")}
     <button type="button" class="inv-outline-button" data-apply-expense-draft disabled>确认核对</button>`;
   form.prepend(review);
   formSaveButton.disabled = true;
+  formSaveButton.textContent = "请先核对草稿";
+  const remove = form.querySelector("#deleteExpense, #deleteRecord");
+  if (remove) remove.disabled = true;
   const confirmReview = review.querySelector("[data-apply-expense-draft]");
   const choices = [...review.querySelectorAll("[data-draft-choice]")];
   review.addEventListener("change", () => { confirmReview.disabled = choices.some(choice => !choice.value); });
@@ -3156,7 +3208,9 @@ function render() {
     const lifeMode = state.route === "life-add";
     formSaveButton.textContent = lifeMode ? (state.editingExpenseId ? "保存修改" : "保存支出") : (state.editingId ? "保存修改" : "保存收藏");
     formSaveButton.setAttribute("form", lifeMode ? "lifeExpenseForm" : "collectionForm");
-    formSaveButton.disabled = lifeMode && Boolean(state.editingExpenseId) && !state.lifeRecords.some(record => String(record.id) === state.editingExpenseId);
+    formSaveButton.disabled = lifeMode
+      ? Boolean(state.editingExpenseId) && !state.lifeRecords.some(record => String(record.id) === state.editingExpenseId)
+      : Boolean(state.editingId) && !state.records.some(record => String(record.id) === state.editingId);
   }
   floatingAdd.hidden = !["life", "dashboard", "collection"].includes(state.route);
   floatingAdd.classList.toggle("receipts-add", state.route === "collection" && state.collectionStatus === "已卖出");
@@ -3185,7 +3239,7 @@ function render() {
     discard.type = "button";
     discard.textContent = "清除草稿";
     discard.addEventListener("click", async () => {
-      if (!form.draftConflicts && !form.dataset.coverEdit && MiniOperation.equal(formValues(form), form.draftBaseline)) return showToast("当前没有修改");
+      if (!form.draftConflicts && !form.dataset.coverEdit && !form.picturePending && MiniOperation.equal(formValues(form), form.draftBaseline)) return showToast("当前没有修改");
       const confirmed = await WorkspaceDialog.confirm({
         title: "清除草稿", message: "这份草稿中未保存的修改将被清除。",
         confirmText: "清除草稿", danger: true,
@@ -3701,41 +3755,71 @@ async function checkAllCollectionCovers() {
   }
 }
 
+function bindLifePeriod(root) {
+  root.querySelectorAll("[data-life-period]").forEach((button) => button.addEventListener("click", () => {
+    state.lifePeriod = button.dataset.lifePeriod;
+    if (state.lifePeriod === "month" && state.lifeYear === "all") state.lifeYear = businessYear();
+    render();
+  }));
+  root.querySelector("#lifeMonthSelect")?.addEventListener("change", event => { state.lifeMonth = Number(event.target.value); render(); });
+}
+
 function bindLifeEvents() {
   content.querySelector("#lifeYearSelect")?.addEventListener("change", (event) => {
     state.lifeYear = selectedYearValue(event.target.value);
     state.lifeLimit = 40;
     render();
   });
-  content.querySelectorAll("[data-life-period]").forEach((button) => button.addEventListener("click", () => {
-    state.lifePeriod = button.dataset.lifePeriod;
-    if (state.lifePeriod === "month" && state.lifeYear === "all") state.lifeYear = businessYear();
-    render();
-  }));
-  content.querySelector("#lifeMonthSelect")?.addEventListener("change", event => { state.lifeMonth = Number(event.target.value); render(); });
+  const summary = content.querySelector("#lifeSummary");
+  // The home activity drill-down has the same cards but no category toolbar.
+  if (!summary) return bindExpenseCards(content);
+  bindLifePeriod(summary);
   const search = content.querySelector("#lifeSearch");
-  let searchPeriods;
   const results = content.querySelector("#lifeExpenseResults");
-  const updateSearch = (event) => {
+  const segment = content.querySelector("#lifeSegment");
+  const categories = segment.querySelectorAll("[data-life-category]");
+  let periods;
+  const updateResults = (changeSummary = false) => {
+    if (!results.isConnected) return;
+    const anchor = segment.getBoundingClientRect().top;
+    // Keep enough space to hold the filters still when a long list becomes empty.
+    const space = content.getBoundingClientRect().bottom - results.getBoundingClientRect().top;
+    results.style.minHeight = content.scrollTop > 0 ? Math.max(0, Math.min(content.clientHeight, space)) + "px" : "";
+    periods ??= lifeExpensePeriods();
+    if (changeSummary) {
+      summary.innerHTML = lifeSummary(periods);
+      bindLifePeriod(summary);
+      bindStatementButtons(summary);
+    }
+    results.innerHTML = lifeExpenseResults(periods);
+    bindExpenseCards(results);
+    window.lucide?.createIcons?.({ root: results });
+    const offset = segment.getBoundingClientRect().top - anchor;
+    if (offset) content.scrollBy({ top: offset, behavior: "instant" });
+  };
+  const updateSearch = event => {
     state.lifeSearch = event.target.value;
     state.lifeLimit = 40;
     clearTimeout(bindLifeEvents.searchTimer);
-    if (event.isComposing) return;
-    bindLifeEvents.searchTimer = setTimeout(() => {
-      if (!results.isConnected) return;
-      results.innerHTML = lifeExpenseResults(searchPeriods ??= lifeExpensePeriods());
-      bindExpenseCards(results);
-      window.lucide?.createIcons?.({ root: results });
-    }, 160);
+    if (!event.isComposing) bindLifeEvents.searchTimer = setTimeout(updateResults, 160);
   };
-  search?.addEventListener("input", updateSearch);
-  search?.addEventListener("compositionend", updateSearch);
-  content.querySelectorAll("[data-life-category]").forEach((button) => button.addEventListener("click", () => {
-    state.lifeCategory = button.dataset.lifeCategory;
+  search.addEventListener("input", updateSearch);
+  search.addEventListener("compositionend", updateSearch);
+  categories.forEach(button => button.addEventListener("click", () => {
+    const next = button.dataset.lifeCategory;
+    if (state.lifeCategory === next) return;
+    clearTimeout(bindLifeEvents.searchTimer);
+    const wasCollection = state.lifeCategory === "收藏";
+    state.lifeCategory = next;
     state.lifeLimit = 40;
-    render();
+    categories.forEach(item => {
+      item.classList.toggle("active", item === button);
+      item.setAttribute("aria-pressed", String(item === button));
+    });
+    updateResults(wasCollection !== (next === "收藏"));
+    rememberRouteState();
   }));
-  bindExpenseCards(content);
+  bindExpenseCards(results);
 }
 
 function bindExpenseCards(results) {
@@ -4161,16 +4245,35 @@ function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, lab
   const picker = form.querySelector(fileId);
   const preview = form.querySelector(previewId);
   const note = form.querySelector(noteId);
+  const clear = form.querySelector(clearId);
+  // A recovered or catalog cover can be visible without a stored image URL.
+  const hasPicture = () => Boolean(form.elements.imageUrl.value || preview.querySelector("img"));
+  const reminder = document.createElement("p");
+  reminder.className = "upload-reminder";
+  reminder.setAttribute("role", "status");
+  if (form.picturePending) {
+    reminder.textContent = hasPicture()
+      ? "新图片未恢复。请重新选择图片，否则保存时会保留原图。"
+      : "草稿图片未恢复。请重新选择图片，否则将不带图片保存。";
+    preview.parentElement.before(reminder);
+  }
+  clear.disabled = !hasPicture();
   let revision = 0;
   let pending = false;
   const update = (url, message) => {
+    form.picturePending = false;
+    reminder.remove();
+    clear.disabled = !url;
     form.elements.imageUrl.value = url;
     preview.innerHTML = url ? `<img src="${escapeHtml(normalizeAssetUrl(url))}" alt="${label}预览" />` : `<b>＋</b><span>${label}</span>`;
     note.textContent = message;
   };
-  if (Object.hasOwn(form.restoredDraft || {}, "imageUrl")) update(form.elements.imageUrl.value, "已恢复图片草稿");
+  if (Object.hasOwn(form.restoredDraft || {}, "imageUrl") || form.dataset.coverEdit === "removed") {
+    const image = form.elements.imageUrl.value;
+    update(image, image ? "已恢复图片草稿" : "已恢复移除图片的操作，保存后生效。");
+  }
   form.querySelector(chooseId).addEventListener("click", () => picker.click());
-  form.querySelector(clearId).addEventListener("click", () => {
+  clear.addEventListener("click", () => {
     revision++;
     pending = false;
     update("", "图片已移除，可重新上传。");
@@ -4184,6 +4287,7 @@ function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, lab
     const request = ++revision;
     const isCurrent = () => form.isConnected && request === revision;
     pending = true;
+    clear.disabled = false;
     note.textContent = "正在压缩图片…";
     try {
       const image = await compressImage(file);
@@ -4197,7 +4301,10 @@ function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, lab
         showToast(note.textContent);
       }
     } finally {
-      if (isCurrent()) pending = false;
+      if (isCurrent()) {
+        pending = false;
+        clear.disabled = !hasPicture();
+      }
     }
   });
   return () => pending;
@@ -4206,6 +4313,16 @@ function bindFormImage(form, { fileId, previewId, noteId, chooseId, clearId, lab
 function bindAddEvents() {
   const form = content.querySelector("#collectionForm");
   if (!form) return;
+  form.querySelector("#copyDeletedCollection")?.addEventListener("click", async () => {
+    const confirmed = await WorkspaceDialog.confirm({
+      title: "另存为新收藏", message: "将使用草稿新建一条收藏。请核对资料和付款金额，再点击保存。", confirmText: "继续另存",
+    });
+    if (!confirmed || !form.isConnected) return;
+    const params = new URLSearchParams(location.hash.split("?")[1] || "");
+    params.delete("edit");
+    history.replaceState({ ...history.state, editingId: "", copyCollectionDraft: true }, "", `#/add${params.size ? `?${params}` : ""}`);
+    render();
+  });
   let coverEdit = form.dataset.coverEdit || "";
   const imagePending = bindFormImage(form, {
     fileId: "#imageFile", previewId: "#imagePreview", noteId: "#uploadNote", chooseId: "#chooseImage", clearId: "#clearImage",
@@ -4405,10 +4522,9 @@ function bindAddEvents() {
     if (existing && MiniOperation.equal(MiniOperation.collection(existing), MiniOperation.collection(prepared))) return showToast("内容没有变化");
     prepared.updatedAt = new Date().toISOString();
     state.collectionCategories = categoryResult.categories;
-    const previousRecords = state.records;
     state.records = existing ? state.records.map((record) => String(record.id) === String(existing.id) ? prepared : record) : [prepared, ...state.records];
     const clearRecoveredCoverId = existing && coverEdit ? String(existing.id) : "";
-    if (!await saveRecords(existing ? "修改收藏" : "新增收藏", { correctPurchasePrice, clearRecoveredCoverId })) { state.records = previousRecords; return; }
+    if (!await saveRecords(existing ? "修改收藏" : "新增收藏", { correctPurchasePrice, clearRecoveredCoverId })) return;
     discardFormDraft(form);
     if (clearRecoveredCoverId) recoveredCollectionCovers.delete(clearRecoveredCoverId);
     if (existing && (coverEdit || getRecordImage(existing) !== getRecordImage(prepared))) {
@@ -4437,10 +4553,9 @@ function bindAddEvents() {
       confirmText: action, danger: !archived,
     });
     if (!confirmed || !form.isConnected) return;
-    const previousRecords = state.records;
     const updatedAt = new Date(Math.max(Date.now(), (Date.parse(existing.updatedAt) || 0) + 1)).toISOString();
     state.records = archived ? state.records.map(record => record === existing ? { ...record, archived: true, updatedAt } : record) : state.records.filter(record => record !== existing);
-    if (!await saveRecords(archived ? "归档收藏" : "删除收藏")) { state.records = previousRecords; return; }
+    if (!await saveRecords(archived ? "归档收藏" : "删除收藏")) return;
     discardFormDraft(form);
     state.editingId = "";
     showToast(archived ? "收藏已归档，关联账单已保留" : "收藏已删除");
@@ -4765,6 +4880,19 @@ async function readBackupVersions() {
   return { current, versions: [...modern, ...legacyBackupVersions(current.snapshot)] };
 }
 
+function backupPreview({ snapshot, collectionOnly, legacy, createdAt }) {
+  const parts = [MiniOperation.formatOperationDate(createdAt)];
+  if (collectionOnly) parts.push(`仅收藏 · ${snapshot.records.length} 条`);
+  else {
+    const expenses = snapshot.lifeRecords || [];
+    const cents = expenses.reduce((sum, item) => sum + MiniProgramData.currencyCents(item.amount), 0);
+    parts.push(`${snapshot.records.length} 条收藏`, `${expenses.length} 笔支出记录合计 ${savingsMoney(cents / 100)}`);
+    if (!legacy) parts.push(`${snapshot.buyerOrders?.length ?? 0} 笔买手订单`);
+    if (snapshot.savings?.currentBalance != null) parts.push(`存款 ${savingsMoney(snapshot.savings.currentBalance)}`);
+  }
+  return parts.filter(Boolean).join(" · ");
+}
+
 async function openBackupHistory() {
   if (content.querySelector("#backupHistoryDialog")) return;
   try {
@@ -4781,13 +4909,17 @@ async function openBackupHistory() {
     const options = versions.map(({ createdAt, snapshot, collectionOnly, imported }, index) => {
       const date = MiniOperation.formatOperationDate(createdAt);
       const description = collectionOnly ? `仅收藏 · ${snapshot.records.length} 条` : `${snapshot.records.length} 条收藏 · ${snapshot.lifeRecords.length} 笔支出 · ${Object.keys(snapshot.savings?.months || {}).length} 个月储蓄`;
-      return `<option value="${index}">${escapeHtml(date)} · ${description}${imported ? " · 来自备份" : ""}</option>`;
+      return `<option value="${index}">${index + 1} · ${escapeHtml(date)} · ${description}${imported ? " · 来自备份" : ""}</option>`;
     });
     const dialog = document.createElement("dialog");
     dialog.className = "savings-dialog backup-history-dialog";
     dialog.id = "backupHistoryDialog";
     dialog.setAttribute("aria-labelledby", "backupHistoryTitle");
-    dialog.innerHTML = `<form method="dialog"><h2 id="backupHistoryTitle" tabindex="-1" autofocus>历史版本</h2><label>选择版本<select name="version">${options.join("")}</select></label><div><button type="submit" value="cancel">取消</button><button type="submit" value="restore">恢复所选版本</button></div></form>`;
+    dialog.innerHTML = `<form method="dialog"><h2 id="backupHistoryTitle" tabindex="-1" autofocus>历史版本</h2><label>选择版本<select name="version">${options.join("")}</select></label><output class="backup-preview" aria-live="polite"></output><div><button type="submit" value="cancel">取消</button><button type="submit" value="restore">恢复所选版本</button></div></form>`;
+    const picker = dialog.querySelector("select");
+    const preview = () => { dialog.querySelector("output").textContent = backupPreview(versions[Number(picker.value)]); };
+    picker.addEventListener("change", preview);
+    preview();
     dialog.querySelector("form").addEventListener("submit", event => {
       if (event.submitter?.value === "cancel") return;
       event.preventDefault();
@@ -4823,7 +4955,7 @@ async function restorePreviousData(selected = null, revision = null) {
     const scope = version.collectionOnly ? `${records.length} 条收藏` : `${records.length} 条收藏、${snapshot.lifeRecords.length} 笔生活支出、${buyerOrders?.length ?? 0} 笔买手订单和该版本的储蓄记录`;
     if (!await WorkspaceDialog.confirm({
       title: selected ? "恢复所选版本" : "恢复上一个版本",
-      message: `将恢复 ${scope}。当前版本会保留在历史版本中。`, confirmText: "确认恢复", danger: true,
+      message: selected ? `将恢复 ${backupPreview(version)}。当前版本会保留在历史版本中。` : `将恢复 ${scope}。当前版本会保留在历史版本中。`, confirmText: "确认恢复", danger: true,
     })) return;
     const latest = await operationStore.getState();
     if (latest?.revision !== expectedRevision) return showToast("本机数据已变化，请重新选择恢复");
@@ -5518,15 +5650,11 @@ function bindCollectionWallEvents() {
   });
 }
 
-function bindViewEvents() {
-  if (state.route === "investment") content.querySelector(".inv-recent, .inv-panel")?.insertAdjacentHTML("beforebegin", paymentOutlook());
-  content.querySelector("[data-outlook]")?.addEventListener("click", () => navigate("preorder-notes"));
-  bindCommonButtons();
-  content.querySelectorAll('[data-statement][role="button"]').forEach(button => button.addEventListener("keydown", event => {
+function bindStatementButtons(root) {
+  root.querySelectorAll('[data-statement][role="button"]').forEach(button => button.addEventListener("keydown", event => {
     if (event.key === "Enter" || event.key === " ") { event.preventDefault(); button.click(); }
   }));
-  if (state.route === "dashboard") bindExpenseCards(content);
-  content.querySelectorAll("[data-statement], [data-month-ledger]").forEach(button => button.addEventListener("click", () => {
+  root.querySelectorAll("[data-statement], [data-month-ledger]").forEach(button => button.addEventListener("click", () => {
     const cashMonth = button.closest(".dashboard-cash")?.dataset.month.split("-").map(Number);
     const period = cashMonth ? [cashMonth[0], "month", cashMonth[1]]
       : state.route === "dashboard" ? [state.selectedYear, state.dashboardPeriod, businessMonth()]
@@ -5535,6 +5663,14 @@ function bindViewEvents() {
     state.ledger = { year: button.dataset.statement === "history" && state.route !== "life" ? "all" : year, period: button.dataset.statement === "history" && state.route !== "life" ? "year" : range, month, source: "", filter: button.dataset.monthLedger || button.dataset.statement, search: "", limit: 40 };
     navigate("collection-ledger");
   }));
+}
+
+function bindViewEvents() {
+  if (state.route === "investment") content.querySelector(".inv-recent, .inv-panel")?.insertAdjacentHTML("beforebegin", paymentOutlook());
+  content.querySelector("[data-outlook]")?.addEventListener("click", () => navigate("preorder-notes"));
+  bindCommonButtons();
+  bindStatementButtons(content);
+  if (state.route === "dashboard") bindExpenseCards(content);
   content.querySelector("[data-month-expenses]")?.addEventListener("click", () => {
     const [year, month] = state.savingsMonth.split("-").map(Number);
     Object.assign(state, { lifeYear: year, lifePeriod: "month", lifeMonth: month, lifeSearch: "", lifeCategory: "全部", lifeLimit: 40 });

@@ -1895,6 +1895,12 @@ test("a resumed local expense draft requires a choice for edited fields and keep
       await b.locator('#lifeExpenseForm [name="note"]').fill("另一标签页已补充备注");
       await b.locator("#formSaveButton").click();
       await expect(b.locator("#toast")).toContainText("支出已更新");
+      await a.locator("#formSaveButton").click();
+      await expect(form.locator("[data-draft-choice=amount]")).toBeVisible();
+      await expect(form.locator(".draft-comparison strong")).toHaveText(["¥80.00", "¥60.00"]);
+      await expect(a.locator("#formSaveButton")).toBeDisabled();
+      await expect(form.locator("#deleteExpense")).toBeDisabled();
+      await expect(a.locator(".toast.show")).toHaveCount(0);
       for (let refresh = 0; refresh < 2; refresh += 1) {
         await a.reload();
         await a.evaluate(() => window.wanwuReady);
@@ -1912,6 +1918,43 @@ test("a resumed local expense draft requires a choice for edited fields and keep
         [choice === "current" ? 80 : 60, "另一标签页已补充备注"]);
     } finally { await b.close(); }
   }
+});
+
+test("a deleted collection keeps the complete draft and requires consent before saving a new item", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await page.evaluate(async () => {
+    const record = MiniInvestment.prepareRecord({ id: "free-collection", name: "绿皮火车", series: "交通系列", category: "其他",
+      status: "已入库", price: 0, paid: 0, date: "2026-11-01" });
+    await persistBusiness({ ...businessSnapshot(), records: [record] }, "合成测试", { mode: "fixture" });
+    navigate("add", { editingId: record.id });
+  });
+  const form = page.locator("#collectionForm");
+  await form.locator('[name="note"]').fill("需要补拍照片");
+  const other = await page.context().newPage();
+  try {
+    await other.goto(page.url());
+    await other.evaluate(() => window.wanwuReady);
+    await other.locator("#deleteRecord").click();
+    await answerConfirmation(other);
+    await expect(other.locator("#toast")).toContainText("收藏已删除");
+    await page.locator("#formSaveButton").click();
+    await expect(form).toContainText("原藏品已删除");
+    await page.reload();
+    await page.evaluate(() => window.wanwuReady);
+    await expect(form.locator('[name="name"]')).toHaveValue("绿皮火车");
+    await form.locator("#copyDeletedCollection").click();
+    await answerConfirmation(page, false);
+    await expect(page.locator("#formSaveButton")).toBeDisabled();
+    await form.locator("#copyDeletedCollection").click();
+    await answerConfirmation(page);
+    await expect(page.locator("#formSaveButton")).toHaveText("保存收藏");
+    assert.equal(await page.evaluate(() => operationStore.snapshot.records.length), 0);
+    await page.locator("#formSaveButton").click();
+    await expect(page.locator("#toast")).toContainText("收藏已保存");
+    const copy = await page.evaluate(() => operationStore.snapshot.records[0]);
+    assert.notEqual(copy.id, "free-collection");
+    assert.deepEqual([copy.name, copy.series, copy.note, copy.price], ["绿皮火车", "交通系列", "需要补拍照片", 0]);
+  } finally { await other.close(); }
 });
 
 test("a reopened collection draft reviews changed fields and keeps the latest values for other fields", async t => {
@@ -1933,6 +1976,10 @@ test("a reopened collection draft reviews changed fields and keeps the latest va
     await other.locator('#collectionForm [name="series"]').fill("新系列");
     await other.locator("#formSaveButton").click();
     await expect(other.locator("#toast")).toContainText("已更新");
+    await page.locator("#formSaveButton").click();
+    await expect(form.locator("[data-draft-choice=note]")).toBeVisible();
+    await expect(form.locator("#deleteRecord")).toBeDisabled();
+    assert.equal(await page.evaluate(() => state.records[0].series), "新系列");
     for (let refresh = 0; refresh < 2; refresh += 1) {
       await page.reload();
       await page.evaluate(() => window.wanwuReady);
@@ -3805,6 +3852,8 @@ test("import results show real reading progress, save independent rows, and resu
   await page.getByRole("button", { name: "丢弃这条导入" }).click();
   await expect(page.locator("#importPage h2")).toHaveText("导入完成");
   await expect(page.locator("#importPage")).toContainText("本机储蓄入账 +¥150.00");
+  await expect(page.locator(".import-balance dd").first()).toHaveText("¥1,200.00");
+  await expect(page.locator(".import-balance dd").last()).toHaveText("¥1,350.00");
   const final = await page.evaluate(() => operationStore.snapshot);
   assert.equal(final.savings.currentBalance, 1350);
   assert.deepEqual(final.lifeRecords.map(row => row.id), ["safe-life"]);
@@ -4119,7 +4168,9 @@ test("restoring recent versions repeatedly preserves older snapshots and lets th
   const listing = page.locator("#backupHistoryDialog");
   const requested = await listing.getByRole("option", { name: /1 笔支出/ }).getAttribute("value");
   await listing.locator("select").selectOption(requested);
+  await expect(listing.locator(".backup-preview")).toContainText("1 笔支出记录合计 ¥10.00");
   await listing.getByRole("button", { name: "恢复所选版本" }).click();
+  await expect(page.locator(".workspace-dialog[open]")).toContainText("1 笔支出记录合计 ¥10.00");
   await answerConfirmation(page);
   await expect.poll(() => page.evaluate(() => operationStore.snapshot.lifeRecords.map(row => row.name))).toEqual(["第一笔"]);
   assert.deepEqual(await counts(), [3, 2, 0]);
@@ -5284,6 +5335,44 @@ test("collection form rejects an oversized quantity and old backups retain exact
   assert.deepEqual(records.map(record => record.quantity), [1, limit + 1]);
 });
 
+test("reloading a photo draft keeps the reselect reminder until the expense photo is replaced", async t => {
+  const page = await pageFor(t, null, 390, false);
+  await openSection(page, "life");
+  await page.locator("#floatingAdd").click();
+  await page.locator("#lifeExpenseForm [name=name]").fill("交通凭证");
+  const file = { name: "ticket.png", mimeType: "image/png", buffer: Buffer.from(testImage.split(",")[1], "base64") };
+  const remove = page.locator("#clearLifeImage");
+  await expect(remove).toBeDisabled();
+  await page.locator("#lifeImageFile").setInputFiles(file);
+  await expect(page.locator("#lifeImagePreview img")).toBeVisible();
+  for (let i = 0; i < 2; i++) {
+    await page.reload();
+    await page.evaluate(() => window.wanwuReady);
+    await expect(page.locator(".upload-reminder")).toContainText("请重新选择图片");
+    await expect(remove).toBeDisabled();
+  }
+  await page.locator("#lifeImageFile").setInputFiles(file);
+  await expect(page.locator("#lifeImagePreview img")).toBeVisible();
+  await expect(page.locator(".upload-reminder")).toHaveCount(0);
+  await remove.click();
+  await expect(remove).toBeDisabled();
+});
+
+test("removing a saved expense picture survives reload without a false draft conflict", async t => {
+  const expense = { id: "with-photo", name: "交通报销", amount: 10, category: "行", date: baseDate, imageUrl: testImage };
+  const page = await pageFor(t, { [lifeKey]: JSON.stringify([expense]) }, 390, false);
+  await page.evaluate(() => navigate("life-add", { editingId: "with-photo" }));
+  await page.locator("#clearLifeImage").click();
+  await page.reload();
+  await page.evaluate(() => window.wanwuReady);
+  await expect(page.locator("#lifeUploadNote")).toContainText("移除图片");
+  await expect(page.locator("[data-draft-review]")).toHaveCount(0);
+  await expect(page.locator("#lifeImagePreview img")).toHaveCount(0);
+  await page.locator("#formSaveButton").click();
+  await expect(page.locator("#toast")).toContainText("支出已更新");
+  assert.equal(await page.evaluate(() => Boolean(operationStore.snapshot.lifeRecords[0].imageUrl)), false);
+});
+
 test("a pending upload stays with its form and cannot attach to another draft", async t => {
   const page = await pageFor(t, null, 390, false);
   await page.evaluate(() => {
@@ -5496,6 +5585,35 @@ test('backup merge preserves two similar expenses, newer savings, and intentiona
   await expect(copy.locator('.life-investment .big-money')).toHaveText('¥25');
 });
 
+test("life filters preserve the category bar, search and summary controls across empty and long results", async t => {
+  const page = await pageFor(t, null, 320, false);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.evaluate(date => {
+    state.lifeRecords = Array.from({ length: 90 }, (_, i) => ({
+      id: "life-" + i, name: "交通记录 " + i, category: "行", amount: 1.01, date
+    }));
+    navigate("life");
+  }, baseDate);
+  const search = page.locator("#lifeSearch");
+  await search.fill("交通记录");
+  await expect(page.locator("#lifeExpenseResults")).toContainText("匹配 90 笔");
+  await page.evaluate(() => content.scrollTo({ top: 200, behavior: "instant" }));
+  const bar = page.locator("#lifeSegment");
+  const position = () => bar.evaluate(el => el.getBoundingClientRect().top);
+  const before = await position();
+  for (const category of ["行", "住", "收藏", "全部", "行"]) {
+    const button = bar.getByRole("button", { name: category, exact: true });
+    await button.click();
+    await expect(button).toHaveAttribute("aria-pressed", "true");
+    await expect(search).toHaveValue("交通记录");
+    await expect(page.locator(".life-card-title")).toContainText(category === "收藏" ? "收藏净投入" : "生活支出");
+    await expect(page.locator("#lifeExpenseResults [data-expense-id]")).toHaveCount(["行", "全部"].includes(category) ? 40 : 0);
+    assert.ok(Math.abs(await position() - before) < 1);
+  }
+  await page.locator('[data-life-period="month"]').click();
+  await expect(page.locator("#lifeMonthSelect")).toBeVisible();
+});
+
 test('life search preserves focus and its collection expense opens the original record', async t => {
   const name = 'RX-78 测试藏品';
   const real = { id: 'actual-record', name, category: '其他', series: '测试系列', status: '已入库', date: baseDate, price: 100, paid: 100, paymentLedgerVersion: 1, payments: [{ id: 'initial-actual-record', type: 'purchase', amount: 100, date: baseDate }] };
@@ -5702,12 +5820,29 @@ test("a negative savings balance can be adjusted without restating the month's s
   await expect(page.locator("#savingsBalanceDialog")).not.toBeVisible();
   const copy = await pageFor(t, null, 390, false);
   const backup = await downloadBackup(page);
-  await importArchiveFile(copy, backup);
-  await importArchiveFile(copy, { ...JSON.parse(backup), attempt: "repeat" });
+  await beginImport(copy, backup);
+  await expect(copy.locator("#importPage h2")).toHaveText("导入完成");
+  const resultUrl = copy.url();
+  const amounts = copy.locator(".import-balance dd");
+  const initial = ["¥0.00", "-¥500.00", "+¥200.00", "-¥300.00"];
+  await expect(amounts).toHaveText(initial);
+  await expect(copy.locator("#import-section-savings")).toContainText("实际储蓄 -¥500");
+  await expect(copy.locator("#import-section-savings")).toContainText("手动增加存款");
+  await beginImport(copy, { ...JSON.parse(backup), attempt: "repeat" });
+  await expect(copy.locator("#importPage h2")).toHaveText("导入完成");
+  await expect(amounts).toHaveText(["-¥300.00", "¥0.00", "¥0.00", "-¥300.00"]);
   const savings = await copy.evaluate(() => state.savings);
   assert.equal(savings.currentBalance, -300);
   assert.equal(savings.months["2026-12"].actual, -500);
   assert.deepEqual(savings.transactions.map(({ type, amount }) => [type, amount]), [["monthly_saving", -500], ["manual_increase", 200]]);
+  await openSection(copy, "savings");
+  await copy.locator("#adjustSavingsBalance").click();
+  await copy.locator('#savingsBalanceForm [name="balance"]').fill("450");
+  await copy.getByRole("button", { name: "确认调整" }).click();
+  await expect(copy.locator("#savingsBalanceDialog")).not.toBeVisible();
+  await copy.goto(resultUrl);
+  await expect(amounts).toHaveText(initial);
+  assert.equal(await copy.evaluate(() => state.savings.currentBalance), 450);
 });
 
 test('legacy missing timestamps stay unknown and schema upgrades retain existing log IDs and snapshots', async t => {

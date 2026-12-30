@@ -14,7 +14,7 @@
   const isObject = value => value && typeof value === "object" && !Array.isArray(value);
   const editable = conflict => ["collection", "life", "savings"].includes(conflict.section) && conflict.incoming
     && !["unknown-flow", "flow-identity"].includes(conflict.kind);
-  const money = value => value == null ? "待填写" : `¥${Number(value).toLocaleString("zh-CN", { maximumFractionDigits: 2 })}`;
+  const money = value => value == null ? "待填写" : `${Number(value) < 0 ? "-" : ""}¥${Math.abs(Number(value)).toLocaleString("zh-CN", { minimumFractionDigits: Number.isInteger(Number(value)) ? 0 : 2, maximumFractionDigits: 2 })}`;
   const actual = month => month?.confirmed ? D.currencyCents(month.actual) : 0;
   const hasActual = month => Boolean(month?.confirmed && month.actual != null && month.actual !== "");
   const monthlyFlow = D.isMonthlySavingsFlow;
@@ -212,6 +212,18 @@
       return priorPayment?.cents !== payment?.cents || issue === "period"
         && !J.equal(voucherPostingPeriods(priorPayment), voucherPostingPeriods(payment));
     }).map(idOf);
+  }
+
+  // Freeze the balances in the receipt. Later edits in the savings screen
+  // must not rewrite the amounts shown for this import.
+  function savingsImpact(before, after, prior) {
+    const monthly = savings => (savings.transactions || []).reduce((sum, flow) =>
+      monthlyFlow(flow) ? sum + D.currencyCents(flow.amount) : sum, 0);
+    return {
+      before: prior?.before ?? D.currencyCents(before.currentBalance),
+      after: D.currencyCents(after.currentBalance),
+      monthly: (prior?.monthly || 0) + monthly(after) - monthly(before),
+    };
   }
 
   function savingsRow(key, original, candidate, result, useLedger = false) {
@@ -795,7 +807,7 @@
       if (!held.has(`savings:${key}`) && savings.months[key]) rows.push(savingsRow(key, local.months[key], item, savings.months[key], usedBackupLedger));
     }
     if (usedBackupLedger) {
-      for (const flow of savings.transactions.filter(flow => !flow.month || !savings.months[flow.month])) {
+      for (const flow of savings.transactions.filter(flow => !monthlyFlow(flow) || !savings.months[flow.month])) {
         rows.push({ name: flow.title, status: "added", detail: money(flow.amount) });
       }
     } else if (localHasLedger) {
@@ -1058,6 +1070,7 @@
         linkedVoucherIds: [...new Set([...(previous?.linkedVoucherIds || []), ...affectedVoucherIds(snapshot, migrated),
           ...lifeInput.rows.filter(row => row?.category === "收藏" && row.collectionPaymentRef).map(idOf)])],
         savingsDelta: D.currencyCents(savings.currentBalance) - D.currencyCents(snapshot.savings.currentBalance),
+        ...(present.savings ? { savingsImpact: savingsImpact(snapshot.savings, savings) } : {}),
       },
     };
   }
@@ -1652,12 +1665,15 @@
     if (recorded && entry.section === "collection") {
       receipt.linkedVoucherIds = [...new Set([...(receipt.linkedVoucherIds || []), ...affectedVoucherIds(saved.snapshot, snapshot)])];
     }
+    if (receipt.savingsImpact && entry.section === "savings" && recorded) {
+      receipt.savingsImpact = savingsImpact(saved.snapshot.savings, snapshot.savings, receipt.savingsImpact);
+    }
     receipt.savingsDelta += D.currencyCents(snapshot.savings.currentBalance) - oldBalance;
     receipt.version++;
     return { receipt, snapshot, importedEvents, importedAssets,
       importDeletionDecision: deletion && { eventId: deletion.id, choice: archivedInstead ? "archive" : recorded ? "delete" : "keep" } };
   }
 
-  scope.MiniImportData = { sections, editable, display, plan, conflictView, candidate, resolve, buyerRefundReviews, flowConflict, postsMonthly, isMergedSavingsConflict,
+  scope.MiniImportData = { sections, editable, display, money, plan, conflictView, candidate, resolve, buyerRefundReviews, flowConflict, postsMonthly, isMergedSavingsConflict,
     isStaleLinkedCorrection, localDeletedKeys, restorationConflict, voucherPaymentReview };
 })(window);
