@@ -3182,6 +3182,180 @@ test("clearing an actual deposit followed by a note edit preserves blank versus 
     state.savings.transactions.map(row => row.amount)]), [0,0,[200,-200]]);
 });
 
+async function openPaymentScheduleSample(t) {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = [
+      { id: "plan", name: "星际 预定款", category: "高达模型", price: 320, paid: 20, status: "预定中", preorderChannel: "淘宝", date, dueDate: "2026-12-25" },
+      { id: "stock", name: "手办 现货", category: "其他", price: 50, paid: 50, status: "已入库", date }
+    ].map(row => MiniInvestment.prepareRecord(row, null, date));
+    await persistAllData(rows, [], "补款与范围");
+    location.hash = "#/investment-records?month=2026-12&view=list&date=2026-12-03&type=all";
+  });
+  await page.locator("[data-monthly-calendar]").waitFor();
+  return page;
+}
+
+test("investment payment link opens the full month and restores the filtered list and draft on return", async t => {
+  const page = await openPaymentScheduleSample(t);
+  const input = page.locator("[data-monthly-search] [name=search]");
+  const category = page.locator("[data-records-category]");
+  await category.selectOption("其他");
+  await input.fill("现货");
+  await input.press("Enter");
+  await page.locator("[data-monthly-type=purchase]").tap();
+  await input.fill("未提交");
+  await page.locator("[data-monthly-calendar]").tap();
+  await expect(page.locator('[data-schedule-month="2026-12"]')).toBeVisible();
+  await expect(page.locator(".inv-schedule .inv-note")).toContainText("星际 预定款");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥300");
+  await expect(input).toHaveValue("");
+  await expect(category).toHaveValue("全部分类");
+  await expect(page.locator("[data-monthly-type=due]")).toHaveAttribute("aria-pressed", "true");
+  assert.equal(await page.evaluate(() => state.investment.monthlyDate), "2026-12-25");
+  await page.reload();
+  await page.locator("[data-records-return]").tap();
+  await expect(input).toHaveValue("未提交");
+  await expect(page.locator("[data-monthly-draft]")).toBeVisible();
+  await expect(category).toHaveValue("其他");
+  await expect(page.locator("[data-monthly-type=purchase]")).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".monthly-list [data-event-id]")).toContainText("手办 现货");
+  assert.equal(await page.evaluate(() => state.investment.monthlySearch), "现货");
+});
+
+test("investment date counts track the day before type selection while totals stay monthly", async t => {
+  const page = await openPaymentScheduleSample(t);
+  const all = page.locator("[data-monthly-type=all] b");
+  const due = page.locator("[data-monthly-type=due]");
+  const list = page.locator(".monthly-list [data-event-id]");
+  await page.locator("[data-records-view=calendar]").tap();
+  await expect(all).toHaveText("3");
+  await page.locator("[data-records-day-details]").tap();
+  await expect(all).toHaveText("2");
+  await expect(page.locator("[data-monthly-type=purchase] b")).toHaveText("2");
+  await expect(due.locator("b")).toHaveText("0");
+  await expect(list).toHaveCount(2);
+  await due.tap();
+  await expect(list).toHaveCount(0);
+  await expect(page.locator(".monthly-list .inv-empty")).toContainText("当天");
+  await page.reload();
+  await expect(all).toHaveText("2");
+  await expect(due.locator("b")).toHaveText("0");
+  await expect(page.locator(".monthly-summary strong")).toHaveText(["¥70", "¥300"]);
+  await page.locator("[data-records-whole-month]").tap();
+  await expect(all).toHaveText("3");
+  await expect(due.locator("b")).toHaveText("1");
+  await expect(list).toHaveCount(1);
+});
+
+test("investment filtered schedule explains empty results and clears filters on the current schedule", async t => {
+  const page = await openPaymentScheduleSample(t);
+  const input = page.locator("[data-monthly-search] [name=search]");
+  await input.fill("现货");
+  await input.press("Enter");
+  await page.locator("[data-records-view=calendar]").tap();
+  const empty = page.locator(".inv-schedule .inv-empty");
+  await expect(input).toHaveValue("现货");
+  await expect(empty).toContainText("当前筛选下没有 2026 年的待补款项目");
+  await page.locator("[data-inv-schedule=arrival]").tap();
+  await expect(empty).toContainText("当前筛选下没有 2026 年的待到货项目");
+  await page.locator("[data-inv-schedule=payment]").tap();
+  await page.locator("[data-schedule-clear]").press("Enter");
+  await expect(page.locator("[data-inv-schedule=payment]")).toBeFocused();
+  await expect(page.locator("[data-schedule-clear]")).toHaveCount(0);
+  await expect(input).toHaveValue("");
+  await expect(page.locator(".inv-schedule .inv-note")).toContainText("星际 预定款");
+});
+
+test("investment payment link shows a full page from the month and keeps keyboard focus there", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-01-01";
+    const records = Array.from({ length: 23 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "plan-" + i, name: (i < 19 ? "年初" : "本月") + i, category: "其他", price: 320, paid: 20,
+      status: "预定中", preorderChannel: "淘宝", date, dueDate: i < 19 ? "2026-01-05" : "2026-12-" + (i + 1)
+    }, null, date));
+    await persistAllData(records, [], "跨页排期");
+    location.hash = "#/investment-records?month=2026-12&view=list";
+  });
+  await page.locator("[data-monthly-calendar]").press("Enter");
+  const heading = page.locator('[data-schedule-month="2026-12"]');
+  const december = page.locator(".inv-schedule .inv-note").filter({ hasText: "本月" });
+  await expect(heading).toBeFocused();
+  await expect(december).toHaveCount(4);
+  await page.keyboard.press("Tab");
+  await expect(december.first()).toBeFocused();
+  await page.reload();
+  await expect(december).toHaveCount(4);
+  await expect(heading).toBeInViewport();
+});
+
+test("investment quarterly payment schedules identify the quarter without claiming zero months", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-01-01";
+    const plan = MiniInvestment.prepareRecord({
+      id: "quarter", name: "季度预定", category: "其他", price: 320, paid: 20, status: "预定中",
+      preorderChannel: "淘宝", date, dueQuarter: "2026-Q4"
+    }, null, date);
+    await persistAllData([plan], [], "季度排期");
+    location.hash = "#/investment-records?month=2026-12&view=calendar";
+  });
+  await expect(page.locator(".inv-schedule-total")).toContainText("1 项 · 仅确定季度");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥300");
+  await expect(page.locator(".inv-month-group")).toHaveText("2026 年第 4 季度");
+});
+
+test("investment reselecting the calendar keeps the selected date and its events", async t => {
+  const page = await openPaymentScheduleSample(t);
+  const calendar = page.locator("[data-records-view=calendar]");
+  await calendar.tap();
+  await page.locator("[data-records-day-details]").tap();
+  await calendar.tap();
+  await page.locator('[data-inv-date="2026-12-25"]').tap();
+  const selected = page.url();
+  await calendar.tap();
+  assert.equal(page.url(), selected);
+  await page.reload();
+  await expect(page.locator(".inv-day-events [data-event-id]")).toHaveAttribute("data-event-id", "due-plan");
+  await page.locator("[data-records-day-details]").tap();
+  await expect(page.locator(".records-range")).toContainText("2026.12.25");
+});
+
+test("investment dated and undated schedules paginate independently at the end of each group", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = Array.from({ length: 46 }, (_, i) => MiniInvestment.prepareRecord({
+      id: "plan-" + i, name: "预定" + i, category: "其他", price: 25, paid: 5, date,
+      status: "预定中", preorderChannel: "淘宝", dueDate: i < 23 ? "2026-12-29" : ""
+    }, null, date));
+    await persistAllData(rows, [], "独立加载排期");
+    location.hash = "#/investment-records?month=2026-12&view=calendar&type=all";
+  });
+  const dated = page.locator(".inv-schedule > .inv-note");
+  const undated = page.locator(".inv-undated .inv-note");
+  await expect(dated).toHaveCount(20);
+  await expect(undated).toHaveCount(20);
+  await page.locator(".inv-undated [data-inv-load=schedule]:last-child").press("Enter");
+  await expect(undated.nth(20)).toBeFocused();
+  await expect(undated).toHaveCount(23);
+  await expect(dated).toHaveCount(20);
+  await page.locator(".inv-schedule > [data-inv-load=schedule]").press("Enter");
+  await expect(dated.nth(20)).toBeFocused();
+  await expect(dated).toHaveCount(23);
+  await expect(undated).toHaveCount(23);
+  await expect(page.locator("[data-inv-load=schedule]")).toHaveCount(0);
+});
+
 test("investment and notes find mixed-width terms in any order without changing names or totals", async t => {
   const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
   await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
