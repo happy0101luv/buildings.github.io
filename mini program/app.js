@@ -2082,9 +2082,9 @@ function dashboardView() {
   const soldCount = records.reduce((sum, record) => sum + (record.status === "已卖出" ? quantity(record) : soldUnits(record)), 0);
   const paymentPending = state.records.filter(record => preorderStage(record) === "payment");
   const arrivalPending = state.records.filter(record => preorderStage(record) === "arrival");
-  const dueAmounts = paymentPending.map(record => MiniInvestment.dueCents(record));
-  const due = dueAmounts.reduce((sum, cents) => sum + (cents ?? 0), 0) / 100;
-  const dueUnknown = dueAmounts.filter(cents => cents == null).length;
+  const due = MiniInvestment.amountSummary(paymentPending.map(record => MiniInvestment.dueCents(record)));
+  const paymentText = due.allUnknown ? "金额待定"
+    : `${due.partial ? "已知 " : ""}${fittedMoney(investmentMoney(due.amountCents / 100))} 待支付${due.partial ? ` · 另 ${due.unknownAmounts} 笔待定` : ""}`;
   const recent = [...records].sort((a, b) => String(b.date || "").localeCompare(String(a.date || ""))).slice(0, 3);
   const recentImage = recent.map(getRecordImage).find(Boolean);
   const reportTitle = state.dashboardPeriod === "month"
@@ -2116,7 +2116,7 @@ function dashboardView() {
     </div>
     <div class="stat-grid">
       <div class="stat-card"><p>${countLabel}</p><strong>${count}</strong> 件<small>${count - preorderCount - soldCount - canceledCount} 已入库 · ${preorderCount} 预定${soldCount ? ` · ${soldCount} 已卖出` : ""}${canceledCount ? ` · ${canceledCount} 已取消` : ""}</small></div>
-      <div class="stat-card"><p>当前待补款</p><strong>${paymentPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small class="stat-payment">${fittedMoney(`¥${formatMoney(due)}`)} 待支付${dueUnknown ? ` · ${dueUnknown} 笔金额待确认` : ""}</small></div>
+      <div class="stat-card"><p>当前待补款</p><strong>${paymentPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small class="stat-payment">${paymentText}</small></div>
       <div class="stat-card"><p>当前待到货</p><strong>${arrivalPending.reduce((sum, record) => sum + quantity(record), 0)}</strong> 件<small>查看到货进度</small></div>
     </div>
     ${MiniInvestmentUI.recentPrompt(reminders)}
@@ -2642,7 +2642,8 @@ function upcomingPayments(days = 30) {
   const until = new Date(MiniInvestment.today() + "T00:00:00Z");
   until.setUTCDate(until.getUTCDate() + days - 1);
   const end = until.toISOString().slice(0, 10);
-  const result = { cents: 0, count: 0, unknown: 0, overdue: 0, undated: 0, quarter: 0 };
+  const amounts = [];
+  const result = { overdue: 0, undated: 0, quarter: 0 };
   for (const item of state.records) {
     if (MiniInvestment.stage(item) !== "payment") continue;
     const { date, quarter } = MiniInvestment.schedule(item, "payment");
@@ -2650,12 +2651,9 @@ function upcomingPayments(days = 30) {
     if (!date) { result.undated++; continue; }
     if (date > end) continue;
     if (date < MiniInvestment.today()) result.overdue++;
-    const due = MiniInvestment.dueCents(item);
-    if (due == null) result.unknown++;
-    else result.cents += due;
-    result.count++;
+    amounts.push(MiniInvestment.dueCents(item));
   }
-  return result;
+  return { ...result, ...MiniInvestment.amountSummary(amounts) };
 }
 
 function outlookEstimate(estimate, cents) {
@@ -2665,10 +2663,13 @@ function outlookEstimate(estimate, cents) {
 function paymentOutlook(estimate = null) {
   const plan = upcomingPayments();
   if (!plan.count && !plan.undated && !plan.quarter) return "";
-  const details = [plan.overdue && `含逾期 ${plan.overdue} 笔`, plan.unknown && `金额待补 ${plan.unknown} 笔`, plan.quarter && `仅定季度 ${plan.quarter} 笔`, plan.undated && `另有 ${plan.undated} 笔日期待定`].filter(Boolean);
-  const forecast = outlookEstimate(estimate, plan.cents);
-  return `<button class="finance-link" type="button" data-outlook>未来 30 天及逾期补款 · ${plan.count} 笔 <span>${ledgerMoney(plan.cents)} ›</span>${details.length ? `<small>${details.join(" · ")}</small>` : ""}
-    <small data-outlook-estimate="${plan.cents}" ${forecast ? "" : "hidden"}>${forecast}</small></button>`;
+  const details = [plan.overdue && `含逾期 ${plan.overdue} 笔`, plan.partial && `另 ${plan.unknownAmounts} 笔金额待定`, plan.quarter && `仅定季度 ${plan.quarter} 笔`, plan.undated && `另有 ${plan.undated} 笔日期待定`].filter(Boolean);
+  const total = !plan.count ? "日期待定" : plan.allUnknown ? "金额待定"
+    : (plan.partial ? "已知 " : "") + ledgerMoney(plan.amountCents);
+  const forecast = outlookEstimate(estimate, plan.amountCents);
+  const estimateLine = !plan.count || plan.allUnknown ? ""
+    : `<small data-outlook-estimate="${plan.amountCents}" ${forecast ? "" : "hidden"}>${forecast}</small>`;
+  return `<button class="finance-link" type="button" data-outlook>未来 30 天及逾期补款 · ${plan.count} 笔 <span>${total} ›</span>${details.length ? `<small>${details.join(" · ")}</small>` : ""}${estimateLine}</button>`;
 }
 
 function savingsMonthData(month = state.savingsMonth) {
@@ -3451,7 +3452,13 @@ function bindListRow(row, open) {
   });
 }
 
-function restoreListFocus({ index, recordId, expenseId, invDetail, eventId, detailKind }) {
+function restoreListFocus({ control, index, recordId, expenseId, invDetail, eventId, detailKind }) {
+  if (control === "monthly-calendar") {
+    const trigger = content.querySelector("[data-monthly-calendar]:enabled")
+      || content.querySelector("[data-records-view=list]");
+    trigger?.focus({ preventScroll: true });
+    return;
+  }
   const rows = Array.from(content.querySelectorAll(listRowSelector));
   // A single item may have several payments in the same list.
   const matches = ({ dataset: data }) => data.recordId === recordId && data.expenseId === expenseId

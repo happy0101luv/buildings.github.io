@@ -1,10 +1,10 @@
-import '../mini%20program/investment-data.js?v=1.4.39';
+import '../mini%20program/investment-data.js?v=1.4.40';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
-import '../mini%20program/data-utils.js?v=1.4.39';
+import '../mini%20program/data-utils.js?v=1.4.40';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.39';
+import '../mini%20program/buyer-backup.js?v=1.4.40';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { countOrderUnits, indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.39';
+import { countOrderUnits, indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.40';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;

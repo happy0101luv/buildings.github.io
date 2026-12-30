@@ -8,6 +8,30 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("due summaries distinguish no payments, pending prices and partial totals without changing chart sums", () => {
+  const plan = { id: "p", name: "预定", status: "预定中", category: "其他", preorderChannel: "淘宝",
+    date: "2026-12-03", dueDate: "2026-12-25", price: null, pricePending: true, paid: 20 };
+  const pending = I.prepareRecord(plan, null, "2026-12-14");
+  const known = I.prepareRecord({ ...plan, id: "k", price: 320, pricePending: false }, null, "2026-12-14");
+  const quarter = I.prepareRecord({ ...plan, id: "q", dueDate: "", dueQuarter: "2026-Q4" }, null, "2026-12-14");
+  const undated = I.prepareRecord({ ...plan, id: "u", dueDate: "" }, null, "2026-12-14");
+  const due = rows => I.monthSummary(rows, "2026-12").due;
+  assert.deepEqual(due([]), { count: 0, amountCents: 0, unknownAmounts: 0, allUnknown: false, partial: false });
+  assert.equal(due([pending]).allUnknown, true);
+  assert.equal(due([known]).partial, false);
+  const rows = [pending, known, undated, quarter];
+  const summary = I.monthSummary(rows, "2026-12");
+  assert.equal(summary.dueCents, 30000);
+  assert.deepEqual(summary.due, { count: 2, amountCents: 30000, unknownAmounts: 1, allUnknown: false, partial: true });
+  const year = I.scheduleSummary(rows, "payment", 2026);
+  assert.equal(year.unknown.length, 1);
+  assert.equal(year.unknownAmounts, 2);
+  assert.equal(year.amountCents, 30000);
+  assert.ok(year.partial);
+  assert.ok(I.scheduleSummary([quarter], "payment", 2026).allUnknown);
+  assert.ok(!I.scheduleSummary(rows, "payment", 2027).allUnknown);
+});
+
 test("receipts with missing or overlapping dates are reviewed without assuming duplicates", () => {
   const today = "2026-12-10";
   const stock = I.prepareRecord({ id: "coarse-receipt-dates", name: "旧到账日期待核对", category: "其他",

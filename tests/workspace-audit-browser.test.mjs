@@ -3199,6 +3199,93 @@ async function openPaymentScheduleSample(t) {
   return page;
 }
 
+test("investment unknown prices display pending in all payment summaries while empty months stay zero", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const row = MiniInvestment.prepareRecord({ id: "pending", name: "价格未定", category: "其他", price: null,
+      pricePending: true, paid: 20, status: "预定中", preorderChannel: "淘宝", date, dueDate: "2026-12-25" }, null, date);
+    await persistAllData([row], [], "未定价格");
+    navigate("dashboard");
+  });
+  await expect(page.locator(".stat-payment")).toHaveText("金额待定");
+  await page.locator('[data-trend-month="12"]').tap();
+  await expect(page.locator(".trend-totals strong")).toHaveText(["¥20", "金额待定"]);
+  await page.evaluate(() => { location.hash = "#/investment"; });
+  await expect(page.locator(".inv-month-summary strong")).toHaveText(["¥20", "金额待定"]);
+  await expect(page.locator("[data-outlook] span")).toContainText("金额待定");
+  await page.evaluate(() => navigate("savings"));
+  await page.locator("#savingsSalary").fill("1000");
+  await expect(page.locator("[data-outlook] span")).toContainText("金额待定");
+  await expect(page.locator("[data-outlook-estimate]")).toHaveCount(0);
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=list"; });
+  await expect(page.locator(".monthly-summary strong")).toHaveText(["¥20", "金额待定"]);
+  await expect(page.locator('[data-monthly-chart-month="12"]')).toHaveAccessibleName(/预计补款金额待定/);
+  await page.locator("[data-monthly-calendar]").tap();
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("金额待定");
+  await page.reload();
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("金额待定");
+  await page.locator("[data-inv-schedule=arrival]").tap();
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥0");
+  await page.locator("[data-records-return]").tap();
+  await page.locator('[data-monthly-chart-month="11"]').tap();
+  await expect(page.locator(".monthly-summary strong")).toHaveText(["¥0", "¥0"]);
+  await expect(page.locator("[data-monthly-calendar]")).toBeDisabled();
+});
+
+test("investment mixed amounts separate known totals and pending counts even after filtering", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  await context.clock.setFixedTime(new Date("2026-12-14T04:00:00Z"));
+  const page = await open(context, "wanwu");
+  await page.evaluate(async () => {
+    const date = "2026-12-03";
+    const rows = [true, false].map(pricePending => MiniInvestment.prepareRecord({
+      id: pricePending ? "pending" : "known", name: pricePending ? "价格未定" : "标准版", category: "其他",
+      price: pricePending ? null : 320, pricePending, paid: 20, status: "预定中",
+      preorderChannel: "淘宝", date, dueDate: "2026-12-25"
+    }, null, date));
+    await persistAllData(rows, [], "混合价格");
+    location.hash = "#/investment-records?month=2026-12&view=list";
+  });
+  await expect(page.locator(".monthly-summary strong")).toHaveText(["¥40", "¥300"]);
+  await expect(page.locator(".monthly-summary")).toContainText("另 1 笔待定");
+  await expect(page.locator('[data-monthly-chart-month="12"]')).toHaveAccessibleName(/预计补款已知¥300，另1笔待定/);
+  await page.locator("[data-records-view=calendar]").tap();
+  await expect(page.locator(".inv-schedule-total")).toContainText("待补金额（已知）");
+  const input = page.locator("[data-monthly-search] [name=search]");
+  await input.fill("价格未定");
+  await input.press("Enter");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("金额待定");
+  await expect(page.locator(".monthly-summary strong")).toHaveText(["¥40", "¥300"]);
+  await input.fill("标准版");
+  await input.press("Enter");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥300");
+  await expect(page.locator(".inv-schedule-total")).not.toContainText("已知");
+});
+
+test("investment payment return restores the keyboard trigger after refresh without forcing touch focus", async t => {
+  const page = await openPaymentScheduleSample(t);
+  const link = page.locator("[data-monthly-calendar]");
+  const back = page.locator("[data-records-return]");
+  await link.press("Enter");
+  await back.waitFor();
+  await page.reload();
+  await back.press("Enter");
+  await expect(link).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("[data-records-view=list]")).toBeFocused();
+  await link.press("Enter");
+  await back.waitFor();
+  await page.goBack();
+  await expect(link).toBeFocused();
+  await link.tap();
+  await back.tap();
+  await expect(link).toBeVisible();
+  await expect(link).not.toBeFocused();
+});
+
 test("investment payment link opens the full month and restores the filtered list and draft on return", async t => {
   const page = await openPaymentScheduleSample(t);
   const input = page.locator("[data-monthly-search] [name=search]");

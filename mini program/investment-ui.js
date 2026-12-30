@@ -137,6 +137,17 @@
       : `${amount(event.legacyPendingCents)}<small>付款日待核对</small>`;
     return known || (event.eventType === "due" ? "金额待定" : "金额待补充");
   }
+  function summaryMoney(summary) {
+    return summary.allUnknown ? "金额待定" : fittedMoney(amount(summary.amountCents));
+  }
+  function dueSummaryMarkup(label, due) {
+    return `${label}${due.partial ? "（已知）" : ""}<strong>${summaryMoney(due)}</strong>${due.partial ? `另 ${due.unknownAmounts} 笔待定` : ""}`;
+  }
+  function dueDescription(due) {
+    if (due.allUnknown) return "金额待定";
+    const value = amount(due.amountCents);
+    return due.partial ? `已知${value}，另${due.unknownAmounts}笔待定` : value;
+  }
   function legacyPendingNote(summary, className) {
     return summary.legacyPendingCents
       ? `<p class="${className}">按购买日期暂记 ${amount(summary.legacyPendingCents)}，实际付款日期待核对。</p>` : "";
@@ -155,7 +166,7 @@
     const monthOnly = map.get(month) || [];
     const undated = monthOnly.length ? `<div class="inv-day-heading"><b>已确认月份，日期待补</b><span>${monthOnly.length} 条</span></div><div class="inv-day-events">${monthOnly.map(eventRow).join("")}</div>` : "";
     const summary = I.monthSummary(state.records, month);
-    return `<div class="inv-calendar" data-calendar="${key}">${full ? `<header class="inv-day-heading"><b>${month.slice(0, 4)} 年 ${month.slice(5, 7)} 月</b><button type="button" class="text-action" data-inv-today>今天</button></header>` : `<div class="inv-month-controls"><button type="button" data-inv-month-step="-1" data-scope="board" aria-label="上个月">‹</button><label><input type="month" value="${month}" data-inv-month="board" aria-label="看板日历月份" /></label><button type="button" data-inv-month-step="1" data-scope="board" aria-label="下个月">›</button></div>`}<div class="inv-calendar-week">${["一", "二", "三", "四", "五", "六", "日"].map((day) => `<span>${day}</span>`).join("")}</div><div class="inv-calendar-grid">${I.calendarCells(month).map((date) => `<button type="button" class="inv-day${date === selected ? " selected" : ""}${date === I.today() ? " today" : ""}${date.startsWith(month) ? "" : " other-month"}" data-inv-date="${date}" data-scope="${key}" aria-label="${date}，${map.get(date)?.length || 0}条记录" aria-pressed="${date === selected}"><span>${Number(date.slice(-2))}</span><i>${[...new Set((map.get(date) || []).map((event) => event.eventType))].map((type) => `<b class="${type}"></b>`).join("")}</i></button>`).join("")}</div><div class="inv-calendar-legend"><span><i class="purchase"></i>购买</span><span><i class="balance"></i>已补款</span><span><i class="due"></i>待补款</span>${events.some(event => event.eventType === "refund" && event.date.startsWith(month)) ? '<span><i class="refund"></i>商家退款</span>' : ""}</div><div class="inv-day-heading"><b>${formatDate(selected)}</b><span>${selectedEvents.length} 条记录</span></div><div class="inv-day-events">${selectedEvents.length ? selectedEvents.slice(0, full ? view().monthlyDayLimit : 3).map(eventRow).join("") : empty("这一天没有投资记录")}</div>${full ? `${selectedEvents.length > view().monthlyDayLimit ? `<button type="button" class="inv-load-more" data-records-day-load>加载更多当天记录（${view().monthlyDayLimit}/${selectedEvents.length}）</button>` : ""}<button type="button" class="monthly-calendar-link" data-records-day-details>查看该日明细 ›</button>${undated}` : `${selectedEvents.length > 3 ? `<p class="inv-footnote">当天共 ${selectedEvents.length} 条，完整记录请点右上角更多</p>` : ""}${undated}<div class="inv-month-summary"><div>本月实付<strong>${fittedMoney(amount(summary.paidCents))}</strong></div><div>本月待补款<strong>${fittedMoney(amount(summary.dueCents))}</strong></div></div>${legacyPendingNote(summary, "inv-footnote")}${summary.unknownAmounts ? `<p class="inv-footnote">本月 ${summary.unknownAmounts} 条记录金额待核对，尚未计入金额汇总。</p>` : ""}`}</div>`;
+    return `<div class="inv-calendar" data-calendar="${key}">${full ? `<header class="inv-day-heading"><b>${month.slice(0, 4)} 年 ${month.slice(5, 7)} 月</b><button type="button" class="text-action" data-inv-today>今天</button></header>` : `<div class="inv-month-controls"><button type="button" data-inv-month-step="-1" data-scope="board" aria-label="上个月">‹</button><label><input type="month" value="${month}" data-inv-month="board" aria-label="看板日历月份" /></label><button type="button" data-inv-month-step="1" data-scope="board" aria-label="下个月">›</button></div>`}<div class="inv-calendar-week">${["一", "二", "三", "四", "五", "六", "日"].map((day) => `<span>${day}</span>`).join("")}</div><div class="inv-calendar-grid">${I.calendarCells(month).map((date) => `<button type="button" class="inv-day${date === selected ? " selected" : ""}${date === I.today() ? " today" : ""}${date.startsWith(month) ? "" : " other-month"}" data-inv-date="${date}" data-scope="${key}" aria-label="${date}，${map.get(date)?.length || 0}条记录" aria-pressed="${date === selected}"><span>${Number(date.slice(-2))}</span><i>${[...new Set((map.get(date) || []).map((event) => event.eventType))].map((type) => `<b class="${type}"></b>`).join("")}</i></button>`).join("")}</div><div class="inv-calendar-legend"><span><i class="purchase"></i>购买</span><span><i class="balance"></i>已补款</span><span><i class="due"></i>待补款</span>${events.some(event => event.eventType === "refund" && event.date.startsWith(month)) ? '<span><i class="refund"></i>商家退款</span>' : ""}</div><div class="inv-day-heading"><b>${formatDate(selected)}</b><span>${selectedEvents.length} 条记录</span></div><div class="inv-day-events">${selectedEvents.length ? selectedEvents.slice(0, full ? view().monthlyDayLimit : 3).map(eventRow).join("") : empty("这一天没有投资记录")}</div>${full ? `${selectedEvents.length > view().monthlyDayLimit ? `<button type="button" class="inv-load-more" data-records-day-load>加载更多当天记录（${view().monthlyDayLimit}/${selectedEvents.length}）</button>` : ""}<button type="button" class="monthly-calendar-link" data-records-day-details>查看该日明细 ›</button>${undated}` : `${selectedEvents.length > 3 ? `<p class="inv-footnote">当天共 ${selectedEvents.length} 条，完整记录请点右上角更多</p>` : ""}${undated}<div class="inv-month-summary"><div>本月实付<strong>${fittedMoney(amount(summary.paidCents))}</strong></div><div>${dueSummaryMarkup("本月待补款", summary.due)}</div></div>${legacyPendingNote(summary, "inv-footnote")}${summary.unknownAmounts > summary.due.unknownAmounts ? `<p class="inv-footnote">本月 ${summary.unknownAmounts} 条记录金额待核对，尚未计入金额汇总。</p>` : ""}`}</div>`;
   }
   const sameCategory = (first, second) => MiniProgramData.categoryKey(first) === MiniProgramData.categoryKey(second);
   function sameSearch(first, second) {
@@ -202,7 +213,7 @@
         return heading + recordCard(record);
       }).join("") + more;
     }
-    return `<section class="inv-panel inv-schedule"><header class="inv-panel-head"><div><h2>补款与到货安排</h2><p>按预计时间逐条查看</p></div><select data-inv-year aria-label="安排年份">${years.map((year) => `<option value="${year}" ${Number(view().calendarYear) === year ? "selected" : ""}>${year} 年</option>`).join("")}</select></header>${filterNotice}<div class="inv-segments" role="tablist" aria-label="安排类型">${["payment", "arrival"].map((item) => `<button type="button" role="tab" aria-selected="${type === item}" class="${type === item ? "active" : ""}" data-inv-schedule="${item}">${item === "payment" ? "补款日历" : "到货日历"} ${counts[item]}</button>`).join("")}</div><div class="inv-schedule-total ${type === "arrival" ? "arrival" : ""}"><div><b>${view().calendarYear} 年${type === "payment" ? "待补款" : "全款预定待到货"}</b><p>${summary.count} 项${summary.count ? ` · ${timing}` : ""}</p></div><div><small>${type === "arrival" ? "已付金额" : "待补金额"}</small><strong>${fittedMoney(amount(summary.amountCents))}</strong></div></div>${summary.unknownAmounts ? `<p class="inv-footnote">另有 ${summary.unknownAmounts} 项金额待定，未计入总额。</p>` : ""}${summary.rows.length ? grouped(summary.rows) : empty(emptyMessage)}${summary.unknown.length ? `<div class="inv-undated"><h3>日期待定 <small>${summary.unknown.length} 项 · 不计入所选年度</small></h3>${grouped(summary.unknown, true)}</div>` : ""}</section>`;
+    return `<section class="inv-panel inv-schedule"><header class="inv-panel-head"><div><h2>补款与到货安排</h2><p>按预计时间逐条查看</p></div><select data-inv-year aria-label="安排年份">${years.map((year) => `<option value="${year}" ${Number(view().calendarYear) === year ? "selected" : ""}>${year} 年</option>`).join("")}</select></header>${filterNotice}<div class="inv-segments" role="tablist" aria-label="安排类型">${["payment", "arrival"].map((item) => `<button type="button" role="tab" aria-selected="${type === item}" class="${type === item ? "active" : ""}" data-inv-schedule="${item}">${item === "payment" ? "补款日历" : "到货日历"} ${counts[item]}</button>`).join("")}</div><div class="inv-schedule-total ${type === "arrival" ? "arrival" : ""}"><div><b>${view().calendarYear} 年${type === "payment" ? "待补款" : "全款预定待到货"}</b><p>${summary.count} 项${summary.count ? ` · ${timing}` : ""}</p></div><div><small>${type === "arrival" ? "已付金额" : "待补金额"}${summary.partial ? "（已知）" : ""}</small><strong>${summaryMoney(summary)}</strong></div></div>${summary.partial ? `<p class="inv-footnote">其中 ${summary.unknownAmounts} 项金额待定，未计入总额。</p>` : ""}${summary.rows.length ? grouped(summary.rows) : empty(emptyMessage)}${summary.unknown.length ? `<div class="inv-undated"><h3>日期待定 <small>${summary.unknown.length} 项 · 不计入所选年度</small></h3>${grouped(summary.unknown, true)}</div>` : ""}</section>`;
   }
   function trendChartMarkup(month, { full = false, expanded = false } = {}) {
     const year = Number(month.slice(0, 4));
@@ -221,11 +232,11 @@
     const paidLabel = months.some(item => item.hasRefund) ? "净支出" : "已支付";
     return `<div class="trend-title"><h2>月度投入趋势</h2><strong ${full ? "data-monthly-month-label" : 'id="trendMonthLabel"'}>${String(selectedMonth).padStart(2, "0")} 月</strong></div>
       ${full ? `<div class="inv-month-controls monthly-trend-controls"><button type="button" data-monthly-step="-1" aria-label="上个月明细">‹</button><label><input type="month" data-monthly-month value="${month}" aria-label="明细月份" /></label><button type="button" data-monthly-step="1" aria-label="下个月明细">›</button></div><p class="trend-sub">点击月份查看明细</p>` : `<button type="button" class="trend-sub" data-trend-toggle aria-expanded="${expanded}" aria-controls="dashboardTrendDetails">${year} 年 · ${expanded ? "点击收起月份明细" : "点击月份查看明细"}</button>`}
-      <div class="trend-totals${full ? " monthly-summary" : ""}"><div class="trend-total">${paidLabel}<strong>${fittedMoney(amount(selected.paidCents))}</strong></div><div class="trend-total">预计补款<strong>${fittedMoney(amount(selected.dueCents))}</strong></div></div>
-      <div class="bars${signed ? " signed" : ""}" style="--zero-line:${baseline}px" role="group" aria-label="${year}年月度投入，点击月份切换">${months.map((item, index) => `<button type="button" class="bar-month ${index + 1 === selectedMonth ? "current" : ""}" ${full ? "data-monthly-chart-month" : "data-trend-month"}="${index + 1}" aria-pressed="${index + 1 === selectedMonth}" aria-label="${year}年${index + 1}月，${paidLabel}${amount(item.paidCents)}，预计补款${amount(item.dueCents)}"><span class="bar-columns" aria-hidden="true"><span class="bar-fill${item.paidCents < 0 ? " negative" : ""}" style="height:${height(item.paidCents)}px"></span><span class="bar-due" style="height:${height(item.dueCents)}px"></span></span><b>${String(index + 1).padStart(2, "0")}</b></button>`).join("")}</div>
+      <div class="trend-totals${full ? " monthly-summary" : ""}"><div class="trend-total">${paidLabel}<strong>${fittedMoney(amount(selected.paidCents))}</strong></div><div class="trend-total">${dueSummaryMarkup("预计补款", selected.due)}</div></div>
+      <div class="bars${signed ? " signed" : ""}" style="--zero-line:${baseline}px" role="group" aria-label="${year}年月度投入，点击月份切换">${months.map((item, index) => `<button type="button" class="bar-month ${index + 1 === selectedMonth ? "current" : ""}" ${full ? "data-monthly-chart-month" : "data-trend-month"}="${index + 1}" aria-pressed="${index + 1 === selectedMonth}" aria-label="${year}年${index + 1}月，${paidLabel}${amount(item.paidCents)}，预计补款${dueDescription(item.due)}"><span class="bar-columns" aria-hidden="true"><span class="bar-fill${item.paidCents < 0 ? " negative" : ""}" style="height:${height(item.paidCents)}px"></span><span class="bar-due" style="height:${height(item.dueCents)}px"></span></span><b>${String(index + 1).padStart(2, "0")}</b></button>`).join("")}</div>
       <div class="chart-legend"><span>${paidLabel}</span><span>预计补款</span></div>
       ${legacyPendingNote(selected, `trend-unknown${full ? " monthly-unknown" : ""}`)}
-      ${selected.unknownAmounts ? `<p class="trend-unknown${full ? " monthly-unknown" : ""}">本月 ${selected.unknownAmounts} 条记录金额待核对，未计入金额汇总。</p>` : ""}`;
+      ${selected.unknownAmounts > selected.due.unknownAmounts ? `<p class="trend-unknown${full ? " monthly-unknown" : ""}">本月 ${selected.unknownAmounts} 条记录金额待核对，未计入金额汇总。</p>` : ""}`;
   }
   function trendEventRow(event) {
     const titles = { purchase: "购买 / 预定", balance: "实际补款", due: "预计补款", refund: "商家退款" };
@@ -343,10 +354,10 @@
     }
     rememberRouteState();
   }
-  function enterRecords(patch) {
+  function enterRecords(patch, listFocus = null) {
     if (Object.hasOwn(patch, "monthlySearch")) patch = { ...patch, monthlySearchDraft: null };
     const next = { ...view(), ...patch };
-    navigate("investment-records", { ...recordsParams(next), investmentContext: patch });
+    navigate("investment-records", { ...recordsParams(next), investmentContext: patch, listFocus });
   }
   function openMonthlyDetails(month) {
     if (!I.dateValue(`${month}-01`)) return showToast("请选择有效月份");
@@ -376,7 +387,7 @@
       monthlySearch: "", monthlyCategory: "全部分类", monthlyType: "due",
       monthlyLimit: 20, monthlyDayLimit: 20, monthlyScroll: { list: 0, calendar: 0 },
       scheduleType: "payment", ...scheduleDefaults
-    });
+    }, event.detail === 0 ? { control: "monthly-calendar" } : null);
     focusSchedule(event.detail === 0);
   }
   function recordsView() {

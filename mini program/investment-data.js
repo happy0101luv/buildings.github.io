@@ -689,12 +689,24 @@
     const events = calendarEvents(records).filter(entry => entry.date.startsWith(month));
     return filterInvestmentEvents(records, events, options);
   }
+  // Keep additive totals numeric for the chart. Only a non-empty group can be pending.
+  function amountSummary(amounts) {
+    const count = amounts.length;
+    const unknownAmounts = amounts.filter(value => value == null).length;
+    return {
+      count, unknownAmounts,
+      amountCents: amounts.reduce((sum, value) => sum + (value ?? 0), 0),
+      allUnknown: count > 0 && unknownAmounts === count,
+      partial: unknownAmounts > 0 && unknownAmounts < count
+    };
+  }
   function monthSummary(records, month) {
     const events = monthEvents(records, month);
+    const due = amountSummary(events.filter(entry => entry.eventType === "due").map(entry => entry.cents));
     return {
       paidCents: paidInPeriodCents(records, month),
       legacyPendingCents: events.reduce((sum, entry) => sum + (entry.legacyPendingCents || 0), 0),
-      dueCents: events.filter(entry => entry.eventType === "due").reduce((sum, entry) => sum + (entry.cents || 0), 0),
+      due, dueCents: due.amountCents,
       hasRefund: events.some(entry => entry.eventType === "refund"),
       unknownAmounts: events.filter(entry => entry.cents == null && !entry.legacyPendingCents).length,
     };
@@ -704,7 +716,11 @@
     const rows = active.filter((record) => schedule(record, type).year === Number(year));
     const unknown = active.filter((record) => schedule(record, type).year == null);
     const amounts = rows.map((record) => type === "payment" ? dueCents(record) : paidCents(record));
-    return { rows, unknown, count: rows.length, amountCents: amounts.reduce((sum, amount) => sum + (amount || 0), 0), unknownAmounts: amounts.filter((amount) => amount == null).length, months: new Set(rows.map((record) => schedule(record, type).date.slice(0, 7)).filter(Boolean)).size, dated: rows.filter((record) => schedule(record, type).date).length };
+    return {
+      rows, unknown, ...amountSummary(amounts),
+      months: new Set(rows.map(record => schedule(record, type).date.slice(0, 7)).filter(Boolean)).size,
+      dated: rows.filter(record => schedule(record, type).date).length
+    };
   }
   function paymentTimelineProblem(record) {
     const payments = paymentEntries(record);
@@ -921,5 +937,5 @@
     } catch { return false; }
   }
   scope.MiniInvestment = { MAX_QUANTITY, PREORDER_CHANNELS, businessTimeZone, today, dateValue, shiftDate, shiftMonth, cents, moneyInput, totalCents, paidCents, netPaidCents, purchaseDateOf, refundCents, refundableCents, canRecordPreorderRefund, pendingPreorderRefund, merchantDeliveryOpen, canCompleteArrival, legacyExpense, isPreorder, latestPreorderSale, pendingPreorderSale, settlementEntry, settlementDifferenceCents, orderSettlementDifferenceCents, dueCents, excessCents, costCents, explainedExcessCents, stage, schedule, quarterValue, normalizeRecord, ensureLedger, prepareRecord, canCorrectPurchasePrice, repairInitialPaymentDate, paymentCompletionDate, repairPaymentCompletionDate, paymentTimelineProblem, refundLedgerProblem, recordPayment, completeArrival, updateSale, beginPreorderSale, finishPreorderSale, correctPreorderSale, cancelPreorder, recordPreorderRefund, activePreorders, previewPreorders, activeSales, cashEvents, paidInPeriodCents, calendarEvents, monthEvents, monthSummary, scheduleSummary, mergeRecordDetails, calendarCells, validImportedRecord };
-  Object.assign(scope.MiniInvestment, { investmentTerms, investmentFilter, filterInvestmentEvents, preorderBuyerConfirmationProblem, preorderSaleNeedsPaymentReview, correctPreorderRefund });
+  Object.assign(scope.MiniInvestment, { amountSummary, investmentTerms, investmentFilter, filterInvestmentEvents, preorderBuyerConfirmationProblem, preorderSaleNeedsPaymentReview, correctPreorderRefund });
 })(typeof window === "undefined" ? globalThis : window);
