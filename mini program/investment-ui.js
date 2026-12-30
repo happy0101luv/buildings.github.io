@@ -425,7 +425,7 @@
     const isSale = kind === "sale";
     const filter = isSale ? view().saleFilter : view().preorderFilter;
     const search = view().noteSearch.trim();
-    const matchesRecord = I.investmentFilter({ search, category: view().noteCategory });
+    const matchesRecord = I.investmentFilter({ search, category: view().noteCategory, preorder: !isSale });
     const activeSaleFilter = isSale && ["active", "planned", "listed"].includes(filter);
     const outlook = !isSale && (filter === "upcoming" || filter === "unscheduled")
       ? I.upcomingPayments(state.records) : null;
@@ -444,9 +444,7 @@
           : filter === "cancelled" ? Boolean(record.preorderCancellation)
             : filter === "refund" ? refundPending(record)
               : ["buyer", "receipt", "settlement"].includes(filter) ? collectionLedger.salePaymentState(record).buyerTask === filter : stage === filter;
-      if (!matches || !search || isSale) return matches && matchesRecord(record, record.sale?.note);
-      const plan = stage && I.schedule(record, stage);
-      return matchesRecord(record, [record.sale?.note, record.preorderChannel, plan?.label, plan?.date, plan?.quarter].join(" "));
+      return matches && matchesRecord(record, record.sale?.note);
     }).sort(isSale ? (a, b) => (a.sale?.plannedDate || a.sale?.listedDate || "9999")
       .localeCompare(b.sale?.plannedDate || b.sale?.listedDate || "9999") : I.comparePreorders);
     const emptyMessage = scopeText && !search && view().noteCategory === "全部分类" ? "当前范围暂无待办。" : !isSale && filter === "active" && !search && view().noteCategory === "全部分类" ? "预定待办已全部处理。" : "没有符合条件的记录，可重置筛选查看";
@@ -857,8 +855,9 @@
   function openCalendar() {
     enterRecords({ monthlyMonth: view().boardMonth, monthlyMode: "calendar", monthlyDate: view().boardDate, monthlyScope: "month", monthlyRangeDate: "", monthlySearch: "", monthlyCategory: "全部分类", monthlyType: "all", monthlyLimit: 20, monthlyDayLimit: 20, monthlyScroll: { list: 0, calendar: 0 }, scheduleType: "payment", ...scheduleDefaults });
   }
-  function openNotes(kind, preorderFilter = "active") {
+  function openNotes(kind, preorderFilter = "active", listFocus = null) {
     navigate(kind === "sale" ? "sale-notes" : "preorder-notes", {
+      listFocus,
       investmentContext: { noteLimit: 20, noteDraft: null, noteSearch: "", noteCategory: "全部分类", preorderFilter, saleFilter: "active" }
     });
   }

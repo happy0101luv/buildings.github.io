@@ -8,6 +8,37 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("preorder searches normalize days and quarters without matching adjacent months or digit prefixes", () => {
+  const order = { name: "样品", status: "预定中", price: 50, paid: 10, dueDate: "2026-12-26", preorderChannel: "淘宝" };
+  const matches = (search, patch) => I.investmentFilter({ search, preorder: true })({ ...order, ...patch });
+  for (const s of ["12月26日", "12月26号", "12/26", "１２／２６", "20261226", "2026年12月26日", "2026-12", "淘宝 12.26"]) {
+    assert.ok(matches(s), s);
+  }
+  for (const s of ["12/2", "2月26日", "2026.1", "2026.12.2", "2025-12-26", "2026-02-29", "第四季度"]) {
+    assert.equal(matches(s), false, s);
+  }
+  const quarter = { dueDate: "", dueQuarter: "2026-Q4" };
+  for (const s of ["第四季度", "第4季度", "Q4", "２０２６Ｑ４", "2026-Q4", "2026年第4季度", "2026 年第 4 季度"]) {
+    assert.ok(matches(s, quarter), s);
+  }
+  assert.equal(matches("2027年第四季度", quarter), false);
+  assert.equal(matches("10/1", quarter), false);
+  assert.ok(matches("2/29", { dueDate: "2028-02-29" }));
+  assert.ok(matches("20261226 1/3", { name: "模型20261226", dueDate: "2027-01-03" }));
+  assert.ok(matches("12/26", { series: "限定 12/26", dueDate: "" }));
+  assert.equal(I.investmentFilter({ search: "12/26" })(order), false);
+});
+
+test("preorder searches follow the active milestone rather than a previous plan", () => {
+  const order = { status: "预定中", price: 20, paid: 20, dueDate: "2026-12-26", arrivalDate: "2027-01-02" };
+  const matches = search => I.investmentFilter({ search, preorder: true })(order);
+  assert.ok(matches("1月2日"));
+  assert.ok(matches("20270102"));
+  assert.equal(matches("12/26"), false);
+  assert.equal(matches("2026.12.26"), false);
+  assert.equal(matches("1月20日"), false);
+});
+
 test("payment outlook includes overdue through the thirtieth day and separates unscheduled payments", () => {
   const date = "2026-12-14";
   const plan = (id, dueDate, extra = {}) => I.prepareRecord({

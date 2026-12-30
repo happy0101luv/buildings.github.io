@@ -676,15 +676,39 @@
   function investmentTerms(search) {
     return [...new Set(investmentKey(search).split(" ").filter(Boolean))];
   }
-  function investmentFilter({ search, category } = {}) {
+  // Parse date-like terms once per search. A literal match in the item fields
+  // still wins, including numeric product names and model numbers.
+  function scheduleMatcher(term) {
+    const quarter = /^(?:(\d{4})[年-]?)?(?:q([1-4])|第?([一二三四1-4])季(?:度)?)$/.exec(term);
+    if (quarter) {
+      const digit = quarter[2] || Number(quarter[3]) || "一二三四".indexOf(quarter[3]) + 1;
+      return plan => plan.quarter.endsWith("-Q" + digit) && (!quarter[1] || plan.quarter.startsWith(quarter[1]));
+    }
+    const day = /^(?:(\d{4})[年./-])?(\d{1,2})[月./-](\d{1,2})[日号]?$/.exec(term)
+      || /^(\d{4})(\d{2})(\d{2})$/.exec(term);
+    if (day) {
+      const md = day[2].padStart(2, "0") + "-" + day[3].padStart(2, "0");
+      return plan => day[1] ? plan.date === day[1] + "-" + md : plan.date.slice(5) === md;
+    }
+    const month = /^(?:(\d{4})[年./-](\d{1,2})月?|(\d{1,2})月)$/.exec(term);
+    if (month) {
+      const mm = (month[2] || month[3]).padStart(2, "0");
+      return plan => plan.date.slice(5, 7) === mm && (!month[1] || plan.date.startsWith(month[1]));
+    }
+    return plan => plan.label.includes(term) || plan.date.includes(term);
+  }
+  function investmentFilter({ search, category, preorder = false } = {}) {
     const terms = investmentTerms(search);
+    const scheduleTerms = preorder ? terms.map(scheduleMatcher) : null;
     const categoryFilter = category && category !== "全部分类" ? investmentKey(category) : "";
     return (record, extraText) => {
       if (categoryFilter && investmentKey(record.category) !== categoryFilter) return false;
       if (!terms.length) return true;
+      const current = preorder && stage(record);
+      const plan = current && schedule(record, current);
       const text = investmentKey([record.name, record.series, record.category, record.note,
-        record.preorderShop, record.store, record.shop, extraText].join(" "));
-      return terms.every(term => text.includes(term));
+        record.preorderShop, record.store, record.shop, preorder ? record.preorderChannel : "", extraText].join(" "));
+      return terms.every((term, i) => text.includes(term) || (plan && scheduleTerms[i](plan)));
     };
   }
   function filterInvestmentEvents(records, events, options = {}) {

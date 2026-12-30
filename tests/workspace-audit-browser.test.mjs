@@ -3329,6 +3329,72 @@ test("investment outlook touch pricing avoids moving keyboard focus after save",
   await expect(page.locator(".inv-notes-list :focus")).toHaveCount(0);
 });
 
+test("investment outlook finds Chinese dates, short days and quarters in the current note scope", async t => {
+  const page = await openPreorderReview(t, [
+    { name: "冬季款", dueDate: "2026-12-26" }, { name: "春季款", dueDate: "2027-01-02" },
+    { name: "限量款", dueDate: "", dueQuarter: "2026-Q4" }
+  ], "preorder-notes");
+  const input = page.locator("[data-inv-filter] [name=search]");
+  const rows = page.locator(".inv-notes-list .inv-note");
+  for (const [query, result] of [
+    ["12/26", "冬季款"], ["淘宝 12月26日", "冬季款"], ["20261226", "冬季款"],
+    ["１／２", "春季款"], ["第四季度", "限量款"], ["2026-Q4", "限量款"]
+  ]) {
+    await input.fill(query);
+    await input.press("Enter");
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText(result);
+  }
+  await input.fill("2026.12.2");
+  await input.press("Enter");
+  await expect(rows).toHaveCount(0);
+});
+
+test("investment outlook restores the precise keyboard trigger on both pages but not for touch", async t => {
+  const page = await openPreorderReview(t, [{}, { dueDate: "" }]);
+  const undated = page.locator("[data-payment-scope=unscheduled]");
+  const due = page.locator("[data-payment-scope=upcoming]");
+  const notes = page.locator("[data-notes-all]");
+  for (const route of ["investment", "savings"]) {
+    if (route === "savings") {
+      await page.evaluate(() => navigate("savings"));
+      await page.locator("#savingsSalary").fill("1000");
+    }
+    await undated.press("Enter");
+    await expect(notes).toBeVisible();
+    await page.reload();
+    await page.locator("#headerBack").press("Enter");
+    await expect(undated).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(page.locator(route === "investment" ? "[data-inv-more=preorder]" : "#savingsSalary")).toBeFocused();
+    await due.press("Enter");
+    await expect(notes).toBeVisible();
+    await page.goBack();
+    await expect(due).toBeFocused();
+    await undated.tap();
+    await expect(notes).toBeVisible();
+    await page.locator("#headerBack").tap();
+    await expect(undated).toBeVisible();
+    await expect(undated).not.toBeFocused();
+  }
+});
+
+test("investment outlook falls back to the remaining group or page control after the last settlement", async t => {
+  const page = await openPreorderReview(t, [{}, { dueDate: "" }], "savings");
+  const undated = page.locator("[data-payment-scope=unscheduled]");
+  const due = page.locator("[data-payment-scope=upcoming]");
+  for (const [link, next] of [[due, undated], [undated, page.locator("#openSavingsMonths")]]) {
+    await link.press("Enter");
+    await page.locator(".inv-notes-list [data-inv-action=payment]").press("Enter");
+    await page.locator(".inv-modal [name=amount]").fill("300");
+    await page.locator(".inv-modal [type=submit]").press("Enter");
+    await expect(page.locator(".inv-modal")).toHaveCount(0);
+    await page.locator("#headerBack").press("Enter");
+    await expect(next).toBeFocused();
+    await expect(link).toHaveCount(0);
+  }
+});
+
 test("investment outlook explains calendar exclusions and links to archived tasks", async t => {
   const page = await openPreorderReview(t, [
     { archived: true }, { paid: 320, arrivalDate: "2026-12-29", archived: true }, { dueDate: "2027-01-13" }

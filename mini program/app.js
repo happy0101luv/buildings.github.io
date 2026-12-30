@@ -3443,7 +3443,16 @@ function bindListRow(row, open) {
   });
 }
 
-function restoreListFocus({ control, index, recordId, expenseId, invDetail, eventId, detailKind }) {
+function restoreListFocus({ control, paymentScope, index, recordId, expenseId, invDetail, eventId, detailKind }) {
+  if (control === "payment-outlook") {
+    // Settling the last payment can remove one or both outlook links.
+    const links = Array.from(content.querySelectorAll("[data-payment-scope]"));
+    const trigger = links.find(link => link.dataset.paymentScope === paymentScope) || links[0]
+      || content.querySelector("#openSavingsMonths, [data-inv-more=preorder]");
+    trigger?.focus({ preventScroll: true });
+    trigger?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    return;
+  }
   if (control === "monthly-calendar") {
     const trigger = content.querySelector("[data-monthly-calendar]:enabled")
       || content.querySelector("[data-records-view=list]");
@@ -5924,8 +5933,9 @@ function bindStatementButtons(root) {
 
 function bindViewEvents() {
   if (state.route === "investment") content.querySelector(".inv-recent, .inv-panel")?.insertAdjacentHTML("beforebegin", paymentOutlook());
-  content.querySelectorAll("[data-payment-scope]").forEach(button => button.addEventListener("click", () => {
-    MiniInvestmentUI.openNotes("preorder", button.dataset.paymentScope);
+  content.querySelectorAll("[data-payment-scope]").forEach(button => button.addEventListener("click", event => {
+    const { paymentScope } = button.dataset;
+    MiniInvestmentUI.openNotes("preorder", paymentScope, event.detail === 0 ? { control: "payment-outlook", paymentScope } : null);
   }));
   bindCommonButtons();
   bindStatementButtons(content);
