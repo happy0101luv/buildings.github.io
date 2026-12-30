@@ -118,7 +118,7 @@
   .home-extras { padding-bottom: 12px; }
   .workspace-main { padding-top: 4dvh; }
 }
-@media (max-height: 880px) {
+@media (max-height: 931px) {
   @container (max-width: 640px) {
     .workspace-main { padding-top: 18px; }
     .workspace-card { min-height: 140px; padding-block: 16px; gap: 10px; }
@@ -147,3 +147,53 @@
 
 .home-tasks h2 {display:flex;align-items:center;justify-content:space-between}
 .home-tasks h2 button {background:none;border:0;color:var(--red);font:inherit;font-size:13px;line-height:20px;margin:-10px -6px;padding:12px 6px;cursor:pointer}
+
+/* Leave the tab bar and its touch targets intact on short screens. */
+@media (max-height: 860px) {
+  @container (max-width: 640px) {
+    .workspace-main { padding-block: 12px; gap: 10px; }
+    .workspace-card {
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: center;
+      min-height: 0;
+      padding: 14px 16px;
+      gap: 14px;
+    }
+    .entry-copy { gap: 4px; }
+    .entry-copy strong { font-size: 21px; }
+    .entry-copy > span { font-size: 13px; }
+    .entry-arrow { position: static; width: 34px; height: 34px; }
+    .home-tasks { margin-top: 12px; }
+    .home-tasks a { padding: 9px 0; min-height: 44px; }
+    .home-activity { min-height: 68px; margin-top: 10px; }
+  }
+}
+@media (min-height: 780px) and (max-height: 860px) {
+  @container (max-width: 640px) {
+    .workspace-card { min-height: 104px; align-content: center; }
+    .workspace-main:not(:has(+ .home-extras .home-tasks a:nth-child(2))) .workspace-card {
+      min-height: 132px;
+      grid-template-columns: auto;
+      align-content: start;
+      padding: 14px 20px;
+      gap: 9px;
+    }
+    .workspace-main:not(:has(+ .home-extras .home-tasks a:nth-child(2))) .entry-arrow { position: absolute; }
+  }
+}
+@media (max-height: 690px) {
+  @container (max-width: 640px) {
+    .workspace-card { padding: 10px 12px; gap: 10px; }
+    .workspace-bar { min-height: 54px; }
+    .home-tasks { padding-block: 0 4px; }
+    .home-tasks h2 { min-height: 44px; margin: 0; }
+  }
+}
+@media (max-height: 605px) {
+  @container (max-width: 640px) {
+    .workspace-main { padding-block: 6px; gap: 6px; }
+    .workspace-card { padding-block: 7px; }
+    .home-activity, .home-tasks { margin-top: 6px; }
+    .home-activity { padding-block: 4px; min-height: 56px; }
+  }
+}

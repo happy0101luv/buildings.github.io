@@ -1,7 +1,10 @@
 (() => {
   let activeDialog;
+  let keyboardOpening = false;
+  document.addEventListener("pointerdown", () => { keyboardOpening = false; }, true);
+  document.addEventListener("keydown", () => { keyboardOpening = true; }, true);
 
-  function open({ title, detail, message, confirmText, cancelText = "取消", danger = false, inputLabel, alternateText }) {
+  function open({ title, detail, message, confirmText, cancelText = "取消", danger = false, inputLabel, alternateText, choiceList }) {
     if (activeDialog) return Promise.resolve(null);
 
     const dialog = document.createElement("dialog");
@@ -43,12 +46,26 @@
     cancelButton.textContent = cancelText;
     dialog.querySelector("[data-workspace-confirm]").textContent = confirmText;
     (inputLabel ? input : cancelButton).autofocus = true;
+    // Keep Enter on the safe action. Leave keyboard-initiated focus visible.
+    if (!inputLabel && !keyboardOpening) {
+      cancelButton.dataset.initialFocus = "";
+      const restore = () => { delete cancelButton.dataset.initialFocus; };
+      cancelButton.addEventListener("blur", restore, { once: true });
+      dialog.addEventListener("keydown", restore, { once: true });
+    }
 
     if (alternateText) {
       const alternate = document.createElement("button");
       alternate.type = "button";
       alternate.textContent = alternateText;
       alternate.dataset.workspaceAlternate = "";
+      if (choiceList) {
+        dialog.querySelector(".workspace-dialog-body").append(choiceList);
+        alternate.disabled = true;
+        choiceList.addEventListener("change", () => {
+          alternate.disabled = !choiceList.querySelector("input:checked");
+        });
+      }
       alternate.addEventListener("click", () => dialog.close("alternate"));
       const footer = dialog.querySelector("footer");
       const independent = footer.querySelector("[data-workspace-confirm]");

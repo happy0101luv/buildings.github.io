@@ -9,12 +9,12 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="stylesheet" href="./styles.css?v=1.4.7">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.3.39">
-  <link rel="modulepreload" href="./records.js?v=1.4.7">
-  <link rel="modulepreload" href="./app.js?v=1.4.7">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.7"></script>
-  <script defer src="./start.js?v=1.4.7"></script>
+  <link rel="stylesheet" href="./styles.css?v=1.4.8">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.8">
+  <link rel="modulepreload" href="./records.js?v=1.4.8">
+  <link rel="modulepreload" href="./app.js?v=1.4.8">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.8"></script>
+  <script defer src="./start.js?v=1.4.8"></script>
 </head>
 <body>
   <header class="site-header">
@@ -81,7 +81,7 @@
   </main>
 
   <dialog class="profit-board" id="periodBoard" aria-labelledby="periodTitle">
-    <div class="dialog-header"><h2 id="periodTitle">账期收益明细</h2><button class="icon-button" type="button" data-close="periodBoard" aria-label="关闭账期明细">×</button></div>
+    <div class="dialog-header"><h2 id="periodTitle" tabindex="-1" autofocus>账期收益明细</h2><button class="icon-button" type="button" data-close="periodBoard" aria-label="关闭账期明细">×</button></div>
     <div class="profit-board-body">
       <p id="periodSummary" role="status"></p>
       <ul class="profit-order-list" id="periodRows"></ul>
@@ -89,7 +89,7 @@
     </div>
   </dialog>
   <dialog class="profit-board" id="profitBoard" aria-labelledby="profitBoardTitle">
-    <div class="dialog-header"><h2 id="profitBoardTitle">收益看板</h2><button class="icon-button" type="button" data-close="profitBoard" aria-label="关闭收益看板">×</button></div>
+    <div class="dialog-header"><h2 id="profitBoardTitle" tabindex="-1" autofocus>收益看板</h2><button class="icon-button" type="button" data-close="profitBoard" aria-label="关闭收益看板">×</button></div>
     <div class="profit-board-body" id="profitBoardBody">
       <div class="profit-panel profit-board-total" aria-live="polite">
         <span>所选订单已结算净收益</span><strong id="selectedProfitTotal">—</strong><span id="profitBoardSummary" class="profit-description"></span>
@@ -107,14 +107,14 @@
 
   <dialog class="editor-dialog detail-dialog" id="orderDetail" aria-labelledby="orderDetailTitle">
     <div class="dialog-header">
-      <div><p class="dialog-kicker">商品详情</p><h2 id="orderDetailTitle"></h2></div>
-      <div class="detail-actions"><button class="button button-primary" id="editRecord" type="button">编辑</button><button class="icon-button" type="button" data-close="orderDetail" aria-label="关闭商品详情" autofocus>×</button></div>
+      <div><p class="dialog-kicker">商品详情</p><h2 id="orderDetailTitle" tabindex="-1" autofocus></h2></div>
+      <div class="detail-actions"><button class="button button-primary" id="editRecord" type="button">编辑</button><button class="icon-button" type="button" data-close="orderDetail" aria-label="关闭商品详情">×</button></div>
     </div>
     <div class="editor-body detail-body" id="orderDetailBody"></div>
   </dialog>
 
   <dialog class="editor-dialog" id="editor" aria-labelledby="editorTitle">
-    <div class="dialog-header"><div><p class="dialog-kicker" id="editorKicker">买手 Buyer</p><h2 id="editorTitle">新增商品</h2></div><button class="icon-button" type="button" data-close="editor" aria-label="关闭商品表单">×</button></div>
+    <div class="dialog-header"><div><p class="dialog-kicker" id="editorKicker">买手 Buyer</p><h2 id="editorTitle" tabindex="-1" autofocus>新增商品</h2></div><button class="icon-button" type="button" data-close="editor" aria-label="关闭商品表单">×</button></div>
     <form id="editorForm" class="editor-form" autocomplete="off" novalidate>
       <div class="editor-body" id="editorBody">
         <section class="form-card trade-stage" id="productSection" data-trade-stage>
@@ -122,8 +122,7 @@
           <div class="stage-content" id="productStage">
           <div class="source-choice" id="collectionChoice" hidden>
             <label>关联已有藏品<select id="originItem"><option value="">独立购入</option></select></label>
-            <label id="collectionUnitsField" hidden>本单成交件数<input name="collectionUnits" type="number" min="1" step="1" inputmode="numeric"></label>
-            <label id="returnedUnitsField" hidden>退款后已实际收回件数<input name="returnedUnits" type="number" min="0" step="1" inputmode="numeric" placeholder="未收回填 0"></label>
+            <label id="collectionUnitsField" class="batch-quantity" hidden>本单成交件数<input name="collectionUnits" type="number" min="1" step="1" inputmode="numeric"></label>
             <small id="sourceHint">关联后沿用原藏品的付款日期和成本，不再记一次购入。</small>
           </div>
           <label class="field">商品名 <span class="required">*</span><input name="name" maxlength="90" placeholder="如 模型 A" required></label>
@@ -244,6 +243,7 @@
           <section id="afterSalePayments" class="after-sale-payments" hidden aria-label="实际售后款项">
             <p class="field-hint">退款和补收按实际发生日期记账。</p>
             <div id="afterSaleEntries"></div>
+            <label id="returnedUnitsField" class="batch-quantity" hidden>退款后实际收回件数<input name="returnedUnits" type="number" min="0" step="1" inputmode="numeric" placeholder="未收回填 0"><small>只退款不恢复库存。收回实物后，按本单件数比例转回对应成本。</small></label>
             <button class="button button-light" type="button" id="addAfterSaleEntry">添加退款或补收</button>
           </section>
         </details>
@@ -256,7 +256,7 @@
   </dialog>
 
   <dialog class="backup-dialog" id="backup" aria-labelledby="backupTitle">
-    <div class="dialog-header"><h2 id="backupTitle">旧版买手备份</h2><div class="detail-actions"><a class="button button-light" id="backupReturnMy" href="../mini%20program/workspace.html?workspace=1&amp;panel=backup#/profile" hidden>返回我的</a><button class="icon-button" type="button" data-close="backup" aria-label="关闭备份">×</button></div></div>
+    <div class="dialog-header"><h2 id="backupTitle" tabindex="-1" autofocus>旧版买手备份</h2><div class="detail-actions"><a class="button button-light" id="backupReturnMy" href="../mini%20program/workspace.html?workspace=1&amp;panel=backup#/profile" hidden>返回我的</a><button class="icon-button" type="button" data-close="backup" aria-label="关闭备份">×</button></div></div>
     <div class="backup-body">
       <p>导出后可在收放有度的「我的」合并导入。完整备份包含订单、操作日志和小票。</p>
       <div class="backup-actions"><button class="button button-primary" type="button" id="downloadBackup">导出完整备份</button><label class="button button-light receipt-upload" for="backupFile" hidden>导入备份</label><input class="visually-hidden" type="file" id="backupFile" accept=".json,application/json" disabled></div>
@@ -274,7 +274,7 @@
 
   <dialog class="activity-dialog" id="dataActivity" aria-labelledby="activityTitle">
     <div class="dialog-header">
-      <div class="op-header-title"><button class="icon-button" id="activityBack" type="button" aria-label="返回上一层" hidden>‹</button><h2 id="activityTitle">导入导出记录</h2></div>
+      <div class="op-header-title"><button class="icon-button" id="activityBack" type="button" aria-label="返回上一层" hidden>‹</button><h2 id="activityTitle" tabindex="-1" autofocus>导入导出记录</h2></div>
       <button class="icon-button" type="button" data-close="dataActivity" aria-label="关闭导入导出记录">×</button>
     </div>
     <div class="op-page activity-body" id="activityBody">
@@ -285,7 +285,7 @@
 
   <dialog class="operation-dialog" id="operationJournal" aria-labelledby="operationTitle">
     <div class="dialog-header">
-      <div class="op-header-title"><button class="icon-button" type="button" id="operationBack" aria-label="返回操作日志" hidden>‹</button><h2 id="operationTitle">操作日志</h2></div>
+      <div class="op-header-title"><button class="icon-button" type="button" id="operationBack" aria-label="返回操作日志" hidden>‹</button><h2 id="operationTitle" tabindex="-1" autofocus>操作日志</h2></div>
       <button class="icon-button" type="button" data-close="operationJournal" aria-label="关闭操作日志">×</button>
     </div>
     <div class="op-page" id="operationBody">
@@ -306,7 +306,7 @@
     </div>
   </dialog>
 
-  <dialog class="image-dialog" id="imageViewer" aria-labelledby="imageTitle"><div class="dialog-header"><h2 id="imageTitle">购入小票</h2><button class="icon-button" type="button" data-close="imageViewer" aria-label="关闭小票查看">×</button></div><div class="receipt-preview"><img id="largeReceipt" alt="购入小票"></div></dialog>
+  <dialog class="image-dialog" id="imageViewer" aria-labelledby="imageTitle"><div class="dialog-header"><h2 id="imageTitle" tabindex="-1" autofocus>购入小票</h2><button class="icon-button" type="button" data-close="imageViewer" aria-label="关闭小票查看">×</button></div><div class="receipt-preview"><img id="largeReceipt" alt="购入小票"></div></dialog>
   <p id="toast" class="toast" role="status" hidden></p>
 </body>
 </html>

@@ -52,9 +52,9 @@
       });
     }
     if (typeof raw.collectionId === "string" && raw.collectionId.length <= 500 && raw.collectionId) order.collectionId = raw.collectionId;
-    if (order.collectionId && order.sold) {
+    if (order.collectionId) {
       for (const field of ["collectionUnits", "returnedUnits"]) {
-        if (raw[field] == null) continue;
+        if (raw[field] == null || field === "returnedUnits" && !order.sold) continue;
         if (!Number.isSafeInteger(raw[field]) || raw[field] < 1 || raw[field] > 1000000) throw Error("请核对关联藏品的成交、收回件数");
         order[field] = raw[field];
       }
@@ -78,7 +78,10 @@
     const freightDate = order.sellerPostageDate || order.shippedDate;
     const settledDate = [receiptDate, order.confirmedDate, order.purchaseDate, (order.sellerPostage || 0) > 0 ? freightDate : ""].filter(Boolean).sort().at(-1) || "";
     const freight = order.sellerPostage ?? (order.shippingBasis === "by-method" && order.mailMode === "collect" ? 0 : null);
-    const expense = order.cost == null || freight == null ? null : order.cost + freight;
+    const restoredCost = returnedCost(order);
+    const restoredDate = restoredCost ? (order.adjustments ?? []).filter(row => row.cents < 0)
+      .reduce((latest, row) => row.date > latest ? row.date : latest, settledDate) : "";
+    const expense = order.cost == null || freight == null ? null : order.cost + freight - restoredCost;
     const estimatedFreight = freight ?? order.expectedPostage ?? (order.mailMode === "collect" ? 0 : null);
     const expectedIncome = wechat && paid && order.wechatAmount != null ? order.wechatAmount
       : order.price == null ? null : order.price + (order.postageQuote ?? 0) - (wechat ? 0 : order.expectedFee ?? 0);
@@ -92,7 +95,7 @@
     const netReceipt = receipt == null ? null : receipt + adjustments.reduce((sum, entry) => sum + entry.cents, 0);
     const status = needsOverlap || needsReceipt || order.afterSale ? "待核对" : posted ? "已结算" : !order.sold ? (order.history.length ? "已取消" : "待卖出")
       : !order.shippedDate ? "待发货" : !order.confirmedDate ? "待确认" : receipt == null || !receiptDate ? "待到账" : "待核对";
-    return { expense, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, posted, status, profit: posted ? netReceipt - expense : null };
+    return { expense, restoredCost, restoredDate, receipt, netReceipt, receiptDate, settledDate, freight, freightDate, estimatedProfit, needsReceipt, needsOverlap, posted, status, profit: posted ? netReceipt - expense : null };
   }
 
   function taskCounts(orders) {
@@ -219,17 +222,65 @@
     });
   }
 
+  // Several sales can share an original batch. A legacy payment match still owns
+  // the whole item because it has no independently verified unit allocation.
   function collectionOwners(orders) {
     const owners = new Map();
     for (const order of orders ?? []) {
-      if (order.collectionId) owners.set(String(order.collectionId), order);
+      const keys = new Set(order.collectionId ? [String(order.collectionId)] : []);
       for (const row of order.matchedRows ?? []) {
         const encoded = /^collection:([^:]+):payment:/.exec(row)?.[1];
-        if (!encoded) continue;
-        try { owners.set(decodeURIComponent(encoded), order); } catch { /* Invalid legacy reference. */ }
+        if (encoded) try { keys.add(decodeURIComponent(encoded)); } catch { /* Invalid legacy reference. */ }
+      }
+      for (const id of keys) {
+        if (!owners.has(id)) owners.set(id, []);
+        owners.get(id).push(order);
       }
     }
     return owners;
+  }
+
+  function batchStock(item, orders = []) {
+    const count = Number(item.quantity) || 1;
+    const paid = scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.paymentRows(item)).paidNet;
+    let sold = 0, returned = 0, allocated = 0, reserved = 0, reservedCost = 0;
+    for (const order of orders) {
+      const direct = order.collectionId === String(item.id);
+      const units = direct ? order.collectionUnits ?? count : count;
+      const cost = direct ? order.cost ?? 0 : paid;
+      if (order.sold) {
+        const back = direct ? order.returnedUnits || 0 : 0;
+        returned += back;
+        sold += units - back;
+        allocated += cost - (direct ? returnedCost(order) : 0);
+      } else {
+        reserved += units;
+        reservedCost += cost;
+      }
+    }
+    return { count, paid, sold, returned, allocated, reserved, remaining: paid - allocated,
+      available: count - sold - reserved, availableCost: paid - allocated - reservedCost };
+  }
+
+  // A refund alone does not release stock. Split cost in cents within this
+  // particular sale, leaving rounding differences with the units kept.
+  function returnedCost(order) {
+    if (!order.sold || !order.collectionId || !order.returnedUnits || !order.cost) return 0;
+    if (!Number.isSafeInteger(order.collectionUnits ?? 1) || !Number.isSafeInteger(order.returnedUnits)
+        || !Number.isSafeInteger(order.cost) || order.returnedUnits < 1 || order.returnedUnits > (order.collectionUnits ?? 1)) return 0;
+    const units = BigInt(order.collectionUnits ?? 1);
+    return Number((BigInt(order.cost) * BigInt(order.returnedUnits) + units / 2n) / units);
+  }
+
+  // When re-opening a sale, its returned units may already be sold again.
+  // The original gross allocation must remain editable without adding new stock.
+  function orderCapacity(item, others, current) {
+    const stock = batchStock(item, others);
+    if (current?.collectionId === String(item.id) && current.returnedUnits) {
+      stock.available = Math.max(stock.available, current.collectionUnits ?? stock.count);
+      stock.availableCost = Math.max(stock.availableCost, current.cost);
+    }
+    return stock;
   }
 
   // Preserve earlier decisions against the actual row and amount, never a fuzzy name alone.
@@ -257,11 +308,12 @@
     const posted = new Set(rows.filter(row => row.type === "buyer-order" && row.parts?.some(p => p.revenue > 0)).map(row => row.sourceId));
     for (const row of rows) {
       if (row.type !== "sale" || row.cents <= 0) continue;
-      const order = owners.get(String(row.recordId));
-      if (!order?.sold || !posted.has(order.id) || order.matchedRows?.includes(row.id)) continue;
-      const facts = summary(order);
-      if (facts.receipt == null || !facts.receiptDate || order.checkedMatches?.includes(matchKey({ ...row, part: "sale" }))) continue;
-      receipts.push({ row, order, facts });
+      for (const order of owners.get(String(row.recordId)) ?? []) {
+        if (!order.sold || !posted.has(order.id) || order.matchedRows?.includes(row.id)) continue;
+        const facts = summary(order);
+        if (facts.receipt == null || !facts.receiptDate || order.checkedMatches?.includes(matchKey({ ...row, part: "sale" }))) continue;
+        receipts.push({ row, order, facts });
+      }
     }
     return { receipts, payments: paymentConflicts(rows) };
   }
@@ -301,13 +353,13 @@
     return [...new Set(matches.flatMap(row => row.part === "total" ? ["purchase", "freight"] : [row.part]))].sort();
   }
 
-  function invalidItem(order, item) {
+  function invalidItem(order, item, totalCost) {
     if (!order.collectionId) return false;
     if (!item) return true;
     const count = Number(item.quantity) || 1;
-    const cost = scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.paymentRows(item)).paidNet;
+    const cost = totalCost ?? scope.MiniCollectionLedger.totals(scope.MiniCollectionLedger.paymentRows(item)).paidNet;
     const units = order.collectionUnits ?? count;
-    return units > count || (order.returnedUnits || 0) > units || order.cost == null
+    return !Number.isSafeInteger(units) || units < 1 || units > count || (order.returnedUnits || 0) > units || order.cost == null
       || (units < count ? order.cost > cost || cost > 0 && order.cost === cost : cost !== order.cost);
   }
 
@@ -352,7 +404,7 @@
       changed = true;
       return { ...order, overlapPending: true, overlapReviewed: false, pendingParts, revision: order.revision + 1 };
     });
-    checkLinks(buyerOrders);
+    checkLinks(buyerOrders, snapshot.records);
     return changed ? { ...snapshot, buyerOrders } : snapshot;
   }
 
@@ -417,27 +469,26 @@
     return order;
   }
 
-  function checkLinks(orders) {
+  function checkLinks(orders, records) {
     const linked = new Set();
-    const itemOwners = new Map();
+    const owners = collectionOwners(orders);
+    const items = new Map(records.map(item => [String(item.id), item]));
     for (const order of orders) {
-      if (order.collectionId) {
-        const key = "item:" + order.collectionId;
-        const owner = itemOwners.get(encodeURIComponent(order.collectionId));
-        if (owner && owner !== order.id) throw Error("原藏品付款已关联其他订单，请先解除合并");
-        itemOwners.set(encodeURIComponent(order.collectionId), order.id);
-        if (linked.has(key)) throw Error("这件藏品已有关联订单，请打开原订单");
-        linked.add(key);
-      }
       for (const id of order.matchedRows ?? []) {
-        const itemId = /^collection:([^:]+):payment:/.exec(id)?.[1];
-        if (itemId) {
-          if (itemOwners.has(itemId) && itemOwners.get(itemId) !== order.id) throw Error("原藏品付款已关联其他订单，请先解除合并");
-          itemOwners.set(itemId, order.id);
-        }
         if (linked.has(id)) throw Error("同一笔原账单已关联到多个买手订单，请在收藏账单核对");
         linked.add(id);
       }
+    }
+    for (const [id, group] of owners) {
+      if (group.length < 2) continue;
+      if (group.some(order => order.collectionId !== id)) throw Error("原藏品付款已关联其他订单，请先解除合并");
+      const item = items.get(id);
+      if (!item) throw Error("找不到分批出售的原藏品，请先恢复藏品记录");
+      const stock = batchStock(item, group);
+      if (group.some(order => invalidItem(order, item, stock.paid))) throw Error("分批出售的原藏品或成本已变化，请核对关联订单");
+      if (stock.available < 0 || stock.availableCost < 0 ||
+          (stock.available === 0) !== (stock.availableCost === 0) && stock.paid > 0)
+        throw Error("原藏品已关联其他订单，请核对剩余件数和可分配成本");
     }
   }
 
@@ -445,7 +496,7 @@
     const orders = new Map((snapshot.buyerOrders ?? []).map(row => [row.id, row]));
     orders.set(order.id, order);
     const buyerOrders = [...orders.values()];
-    checkLinks(buyerOrders);
+    checkLinks(buyerOrders, snapshot.records);
     return { ...snapshot, buyerOrders };
   }
 
@@ -460,6 +511,15 @@
       const item = snapshot.records.find(row => String(row.id) === order.collectionId);
       if (!item || item.archived || item.status !== "已入库" || invalidItem(order, item))
         throw Error("藏品资料已变化，请重新选择原藏品并核对成本");
+      // Re-read the other orders on every save/retry, not only when the form opened.
+      const others = collectionOwners((snapshot.buyerOrders ?? []).filter(row => row.id !== order.id)).get(order.collectionId);
+      const stock = orderCapacity(item, others, before);
+      const units = order.collectionUnits ?? stock.count;
+      if (!before || before.collectionId !== order.collectionId || units !== (before.collectionUnits ?? stock.count) || before.cost !== order.cost) {
+        if (units > stock.available || order.cost > stock.availableCost ||
+            (units === stock.available ? order.cost !== stock.availableCost : stock.availableCost > 0 && order.cost === stock.availableCost))
+          throw Error("原藏品已关联其他订单，请核对剩余件数和可分配成本");
+      }
     }
     const facts = summary(order);
     const previous = before && summary(before);
@@ -553,7 +613,7 @@
       const facts = summary(order);
       return { name: order.name, status, detail: `${facts.status}${order.archived ? " · 已归档" : ""} · ${order.photos.length} 张小票` };
     });
-    checkLinks(next.values());
+    checkLinks([...next.values()], planned.snapshot.records);
     planned.snapshot.buyerOrders = [...next.values()];
     planned.importedAssets.push(...[...input.assets.values()].filter(asset => referenced.has(asset.id)));
     planned.receipt.present.buyer = true;
@@ -586,7 +646,8 @@
         ...(freight > 0 && !pending(order, "freight") ? [{ date: freightDate || "", payment: freight, kind: "运费" }] : []),
         ...(earlyWechat && !matched.has("sale") && !pending(order, "sale") ? [{ date: order.wechatDate, revenue: earlyWechat, kind: "微信收款" }] : []),
         ...(!skipReceipt && receiptDate && receipt != null ? [{ date: receiptDate, revenue: receipt - earlyWechat, kind: "到账" }] : []),
-        ...(posted ? [{ date: settledDate, profit: matched.has("sale") ? -freight : receipt - facts.expense, kind: "确认盈亏" }] : []),
+        ...(posted ? [{ date: settledDate, profit: matched.has("sale") ? -freight : receipt - facts.expense - facts.restoredCost, kind: "确认盈亏" }] : []),
+        ...(posted && facts.restoredCost && !matched.has("sale") ? [{ date: facts.restoredDate, profit: facts.restoredCost, kind: "收回库存成本" }] : []),
         ...(order.adjustments ?? []).flatMap(({ date, cents }) => [
           { date, revenue: cents > 0 ? cents : 0, buyerRefund: cents < 0 ? -cents : 0 },
           ...(posted ? [{ date: date < settledDate ? settledDate : date, profit: cents }] : []),
@@ -605,5 +666,5 @@
   }
 
   scope.MiniBuyerBackup = { isBuyer, hasOrders, isReceipt, validPhoto, receiptAsset, read, preview, apply, totals, summary, ledgerRows, paymentRows, channels, modes,
-    logFields, taskCounts, collectionOwners, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
+    logFields, taskCounts, collectionOwners, batchStock, orderCapacity, paymentConflicts, separateKey, duplicateReview, liveOrder, withOrder, reconcile, reviewOptions, reviewOrder, unlinkOrder };
 })(globalThis);

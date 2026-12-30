@@ -811,3 +811,91 @@ test("both entry orders require choosing between a voucher and an independent pu
     }
   }
 });
+
+test("touch opening leaves the close button quiet while Tab and safe cancellation still work", async t => {
+  const context = await contextFor(t, { hasTouch: true, isMobile: true, serviceWorkers: "block" });
+  const page = await open(context);
+  await page.locator('[data-quick="buyer"]').tap();
+  const close = page.locator('[data-close="editor"]');
+  await expect(page.locator("#editorTitle")).toBeFocused();
+  await expect(close).toHaveCSS("outline-style", "none");
+  await page.keyboard.press("Tab");
+  await expect(close).toBeFocused();
+  await expect(close).toHaveCSS("outline-width", "2px");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#editor")).toBeHidden();
+  const mini = await open(context, "wanwu");
+  await mini.evaluate(() => {
+    const trigger = document.body.appendChild(document.createElement("button"));
+    trigger.style.cssText = "position:fixed;top:10px;left:10px;z-index:10000";
+    trigger.id = "testConfirm";
+    trigger.textContent = "确认测试";
+    trigger.onclick = async () => { window.answer = await WorkspaceDialog.confirm({ title: "测试", danger: true, confirmText: "删除" }); };
+  });
+  await mini.locator("#testConfirm").tap();
+  const cancel = mini.locator("[data-workspace-cancel]");
+  await expect(cancel).toBeFocused();
+  await expect(cancel).toHaveCSS("outline-style", "none");
+  await mini.keyboard.press("Tab");
+  await expect(mini.locator("[data-workspace-confirm]")).toBeFocused();
+  await mini.keyboard.press("Shift+Tab");
+  await expect(cancel).toHaveCSS("outline-style", "solid");
+  await mini.keyboard.press("Enter");
+  await mini.waitForFunction(() => window.answer === false);
+});
+
+test("the saved settlement period survives Home and is cleared when missing", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block" });
+  const page = await open(context, "buyer");
+  await seedOrder(page);
+  await page.locator("#profitPeriod").selectOption("2026-01");
+  await page.locator("#workspaceHome").click();
+  await page.locator("#buyerEntry").click();
+  await expect(page.locator("#profitPeriod")).toHaveValue("2026-01");
+  await page.locator("#profitPeriod").selectOption("");
+  await page.reload();
+  await expect(page.locator("#recordList")).toHaveAttribute("aria-busy", "false");
+  await expect(page.locator("#profitPeriod")).toHaveValue("");
+  await page.addInitScript(() => sessionStorage.setItem("buyer-workspace-list", JSON.stringify({period:"2001-12"})));
+  await page.reload();
+  await expect(page.locator("#toast")).toContainText("已切回全部账期");
+  await expect(page.locator("#profitPeriod")).toHaveValue("");
+});
+
+test("payment chooser cancels cleanly, links the second of two identical payments or records a separate purchase", async t => {
+  for (const independent of [false, true]) {
+    const context = await contextFor(t, { serviceWorkers: "block" });
+    const page = await open(context, "wanwu");
+    await page.evaluate(async () => {
+      const rows = ["北店", "南店"].map((series,index) => MiniInvestment.prepareRecord({ id: "model-" + index, name: "模型",
+        category: "其他", series, quantity: 1, status: "已入库", price: 320, paid: 320, date: todayValue() }));
+      await persistAllData(rows, [], "同名原付款");
+      navigate("life-add");
+    });
+    const form = page.locator("#lifeExpenseForm");
+    await form.locator("[name=name]").fill("模型");
+    await form.locator('[data-life-pick="收藏"]').click();
+    await form.locator("[name=amount]").fill("320");
+    await page.locator("#formSaveButton").click();
+    await expect(page.locator("[data-workspace-alternate]")).toBeDisabled();
+    await page.locator("[data-workspace-cancel]").click();
+    assert.equal(await page.evaluate(() => state.lifeRecords.length), 0);
+    await page.locator("#formSaveButton").click();
+    const row = page.locator(".payment-choice").nth(1);
+    await expect(row).toContainText("南店");
+    await row.locator("summary").click();
+    await expect(row.locator("details p")).toContainText("model-1");
+    if (!independent) await row.locator("input").check();
+    await page.locator(independent ? "[data-workspace-confirm]" : "[data-workspace-alternate]").click();
+    await page.waitForFunction(() => state.lifeRecords.length === 1 && !operationSaving);
+    await page.reload();
+    await page.waitForFunction(() => Boolean(window.wanwuReady));
+    const result = await page.evaluate(async () => {
+      await window.wanwuReady;
+      return [state.lifeRecords[0].collectionPaymentRef || "", collectionLedger.totals(allLifeExpenses()).payment,
+        MiniBuyerBackup.duplicateReview(state.buyerOrders, allLifeExpenses()).payments.length];
+    });
+    if (!independent) assert.match(result[0], /^collection:model-1:payment:/);
+    assert.deepEqual(result.slice(1), [independent ? 96000 : 64000, 0]);
+  }
+});

@@ -151,3 +151,51 @@ test("partial batch sales require allocated cost and physical returns require a 
   assert.equal(returned.returnedUnits, 1);
   assert.equal(returned.collectionUnits, 2);
 });
+
+test("two sales share one original payment, validate the final cost, and reject a concurrent oversell", () => {
+  const batch = L.migrateRecord(I.prepareRecord({ id: "batch", name: "分批", category: "其他", quantity: 3, status: "已入库",
+    price: 600, paid: 600, date: manual.date }, null, manual.date));
+  const state = snapshot([], [batch]);
+  const first = create(state, { ...sale, sellerPostage: 0, collectionId: batch.id, collectionUnits: 2, cost: 40000 });
+  const part = B.withOrder(state, first);
+  const stock = value => B.batchStock(batch, B.collectionOwners(value.buyerOrders).get(batch.id));
+  assert.deepEqual([stock(part).available, stock(part).availableCost], [1, 20000]);
+  const next = { ...sale, sellerPostage: 0, collectionId: batch.id, collectionUnits: 1, cost: 20000, payoutAmount: 23000 };
+  assert.throws(() => create(part, { ...next, cost: 15000 }), /成本/);
+  assert.throws(() => create(part, { ...next, collectionUnits: 2 }), /件数/);
+  const second = create(part, next);
+  const stale = create(part, next);
+  const both = B.reconcile(B.withOrder(part, second));
+  assert.deepEqual([stock(both).available, stock(both).availableCost], [0, 0]);
+  assert.equal(totals(both).payment, 60000);
+  assert.equal(totals(both).revenue, 64500);
+  assert.equal(totals(both).profit, 4500);
+  assert.throws(() => B.withOrder(both, stale), /已关联/);
+  assert.throws(() => B.reconcile({ ...both, buyerOrders: [...both.buyerOrders, stale] }), /已关联/);
+  assert.throws(() => B.liveOrder({ ...first, cost: 40100 }, [], first, both), /成本/);
+  assert.equal(B.liveOrder({ ...first, note: "已复核" }, [], first, both).collectionUnits, 2);
+  const reserved = B.withOrder(part, create(part, { ...next, sold: false }));
+  assert.equal(stock(reserved).reserved, 1);
+  assert.equal(stock(reserved).available, 0);
+  assert.throws(() => B.withOrder(reserved, second), /已关联/);
+});
+
+test("a refund releases no units until physical return and the returned cost is booked only once", () => {
+  const start = snapshot([], [{ ...item, quantity: 3 }]);
+  const order = create(start, { ...sale, collectionId: item.id, collectionUnits: 3, sellerPostage: 0,
+    adjustments: [{ id: crypto.randomUUID(), date: "2026-04-10", cents: -12000 }] });
+  const refunded = B.withOrder(start, order);
+  assert.equal(B.batchStock(start.records[0], [order]).available, 0);
+  const back = B.liveOrder({ ...order, returnedUnits: 1 }, [], order, refunded);
+  const restored = B.withOrder(refunded, back);
+  const stock = B.batchStock(start.records[0], [back]);
+  assert.deepEqual([stock.available, stock.availableCost, stock.returned], [1, 10667, 1]);
+  assert.equal(totals(restored, "2026-03").profit, 9500);
+  assert.equal(totals(restored, "2026-04").profit, -1333);
+  const again = create(restored, { ...sale, sellerPostage: 0, collectionId: item.id, collectionUnits: 1,
+    cost: 10667, payoutAmount: 13000, payoutDate: "2026-05-01" });
+  const final = B.withOrder(restored, again);
+  assert.equal(totals(final).profit, 41500 - 12000 + 13000 - 32000);
+  assert.equal(totals(final).payment, 32000);
+  assert.throws(() => B.withOrder(final, { ...back, returnedUnits: undefined }), /已关联/);
+});

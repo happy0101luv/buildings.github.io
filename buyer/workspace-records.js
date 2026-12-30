@@ -2,9 +2,9 @@ import '../mini%20program/investment-data.js?v=1.3.28';
 import '../mini%20program/collection-ledger.js?v=1.4.0';
 import '../mini%20program/data-utils.js?v=1.4.4';
 import '../mini%20program/workspace-business.js?v=1';
-import '../mini%20program/buyer-backup.js?v=1.4.4';
+import '../mini%20program/buyer-backup.js?v=1.4.8';
 import '../mini%20program/operation-store.js?v=1.4.4';
-import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.7';
+import { indexOrderCards, makeThumbnail, photoToData, restorePhoto, searchOrderCards, statusOf as tradeStatus } from './records.js?v=1.4.8';
 
 const business = globalThis.MiniWorkspaceBusiness;
 const data = globalThis.MiniBuyerBackup;
@@ -47,14 +47,19 @@ async function readCurrent() {
 
 export async function collectionSources(orderId) {
   const { snapshot } = await readCurrent();
+  const current = snapshot.buyerOrders?.find(order => order.id === orderId);
   const used = data.collectionOwners((snapshot.buyerOrders ?? []).filter(order => order.id !== orderId));
   const ledger = globalThis.MiniCollectionLedger;
-  return snapshot.records.filter(row => row.status === '已入库' && !row.archived && !used.has(String(row.id)))
+  return snapshot.records.filter(row => row.status === '已入库' && !row.archived)
     .map(row => {
-      const rows = ledger.paymentRows(row);
-      return { id: String(row.id), name: row.name, date: globalThis.MiniInvestment.purchaseDateOf(row),
-        quantity: Number(row.quantity) || 1, cost: ledger.totals(rows).paidNet, store: row.preorderShop || '', paid: rows.length > 0 || row.paid === 0 };
-    }).filter(row => row.paid && row.cost >= 0);
+      const owners = used.get(String(row.id));
+      const stock = data.orderCapacity(row, owners, current);
+      const paid = ledger.paymentRows(row).length > 0 || row.paid === 0;
+      if (!paid || stock.available <= 0 || stock.availableCost < 0 || owners?.some(order => !order.collectionId)) return null;
+      return { id: String(row.id), name: row.name, series: row.series || '', date: globalThis.MiniInvestment.purchaseDateOf(row),
+        quantity: stock.available, cost: stock.availableCost, store: row.preorderShop || '',
+        totalUnits: stock.count, soldUnits: stock.sold, returnedUnits: stock.returned, reserved: stock.reserved };
+    }).filter(Boolean);
 }
 
 export async function readDraftPhotos(id) {

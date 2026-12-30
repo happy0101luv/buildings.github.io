@@ -1108,3 +1108,33 @@ html[data-workspace-view="web"] .page:has(>.inv-recent-empty)>.dashboard-cash{gr
 #duplicateReview summary {font-weight:650;cursor:pointer}
 #duplicateReview .text-action {margin-right:10px;min-height:40px}
 .inv-detail-title .finance-link {margin-top:8px}
+
+.batch-info { margin-top: 12px; padding: 12px; background: #fffefa; border: 1px solid #e0d9cd; border-radius: 12px; }
+.batch-info .inv-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); margin: 8px 0 0; }
+.batch-info .inv-facts dd { font-weight: 700; }
+.batch-info .finance-link { background: #f9f4ed; color: #962224; }
+.ledger-timeline .finance-link { margin: 8px 0; overflow-wrap: anywhere; }
+#manualCollectionLink, #manualCollectionLink select { min-width: 0; max-width: 100%; }
+.payment-preview { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 10px; align-items: start; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.payment-preview > img, .payment-preview > span { width: 46px; height: 52px; border-radius: 7px; background: #eeeae3; object-fit: cover; }
+.payment-preview > span { display: grid; place-items: center; font-size: 11px; color: #6d665c; }
+.payment-preview small { display: block; font-size: 13px; color: #665f54; margin-top: 2px; }
+.payment-preview summary { padding: 6px 0; color: #9b2224; font-size: 13px; cursor: pointer; }
+.payment-preview details p { font-size: 12px; margin: 0 0 5px; }
+.payment-choices { display: grid; gap: 10px; margin-top: 12px; }
+#linkedPaymentPreview:not([hidden]), .payment-choice { padding: 12px 12px 4px; border: 1px solid #ded9cf; border-radius: 10px; background: #fffefa; }
+.payment-choice:has(:checked) { background: #fff6ef; border-color: #bb2629; }
+.payment-choice label { min-height: 42px; display: flex; align-items: center; gap: 8px; border-top: 1px solid #eeeae3; font-size: 14px; cursor: pointer; }
+.payment-choice input { accent-color: #bb2629; width: 17px; height: 17px; }
+.workspace-dialog-actions [data-workspace-alternate]:disabled { opacity: .48; }
+.investment-card .batch-cost + p { margin: 12px 0 2px; font-size: 12px; line-height: 1.55; }
+/* Keep the first candidate visible when the safe action receives focus. */
+@media (min-height: 465px) {
+  .workspace-dialog .workspace-dialog-form:has(.payment-choices) {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    max-height: calc(100dvh - 38px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  }
+  .workspace-dialog-body:has(.payment-choices) { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+}

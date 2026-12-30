@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.7';
-import * as legacyRecords from './records.js?v=1.4.7';
+} from './records.js?v=1.4.8';
+import * as legacyRecords from './records.js?v=1.4.8';
 import { confirmDiscardEdits, focusBuyerControl, mountBuyerControls, syncBuyerControls } from './buyer-controls.jsx';
 import { parseShippingDetails } from './shipping-address.mjs';
 
@@ -37,7 +37,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.7') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.8') : legacyRecords;
 const { getDashboard, getMatchingOrderIds, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -90,6 +90,7 @@ let addingPhotos = false;
 let importJob = null;
 let activityBusy = false;
 let toastTime;
+let selectedPeriod = '';
 let editorGeneration = 0;
 const orderDraftKey = 'shoufang-buyer-order-draft';
 const chosenView = readViewPreference();
@@ -141,6 +142,7 @@ function restoreWorkspaceList() {
   try {
     const saved = JSON.parse(sessionStorage.getItem(workspaceListKey));
     if (!saved) return;
+    if (typeof saved.period === 'string' && /^\d{4}(-\d{2})?$/.test(saved.period)) selectedPeriod = saved.period;
     if (Object.hasOwn(statusLabels, saved.filter) || saved.filter === 'all') currentFilter = saved.filter;
     if (typeof saved.query === 'string') search.value = saved.query;
     if (Object.hasOwn(channels, saved.channel)) channelFilter.value = saved.channel;
@@ -149,7 +151,7 @@ function restoreWorkspaceList() {
 
 function saveWorkspaceList() {
   if (!inWorkspace) return;
-  try { sessionStorage.setItem(workspaceListKey, JSON.stringify({ filter: currentFilter, query: search.value, channel: channelFilter.value })); } catch {}
+  try { sessionStorage.setItem(workspaceListKey, JSON.stringify({ filter: currentFilter, query: search.value, channel: channelFilter.value, period: selectedPeriod })); } catch {}
 }
 
 function showView() {
@@ -302,11 +304,16 @@ function renderList() {
   const periods = Object.keys(totals?.periods ?? {}).sort((a, b) => b.slice(0, 4).localeCompare(a.slice(0, 4))
     || a.length - b.length || b.localeCompare(a));
   if (totals && selector.dataset.keys !== periods.join()) {
-    const selected = selector.value;
     selector.replaceChildren(new Option('全部账期', ''), ...periods.map(key => new Option(key.length === 4 ? key + ' 年' : key, key)));
     selector.dataset.keys = periods.join();
-    if (periods.includes(selected)) selector.value = selected;
   }
+  // A cached overview can predate the selected month. Wait for the live list.
+  if (totals && !fromCache && selectedPeriod && !periods.includes(selectedPeriod)) {
+    selectedPeriod = '';
+    saveWorkspaceList();
+    notify('原账期已没有记录，已切回全部账期。');
+  }
+  if (totals) selector.value = periods.includes(selectedPeriod) ? selectedPeriod : '';
   selector.hidden = !periods.length;
   const period = totals?.periods?.[selector.value];
   const netProfit = period?.netProfit ?? totals?.netProfit;
@@ -642,15 +649,17 @@ function draftRecord(validate = false) {
   delete value.adjustments;
   value.collectionId = byId('originItem').value || undefined;
   const source = sourceChoices.find(row => row.id === value.collectionId);
-  if (source && value.sold) {
+  if (source) {
     const units = Number(field('collectionUnits').value || source.quantity);
     const returned = Number(field('returnedUnits').value || 0);
     if (validate && (!Number.isInteger(units) || units < 1 || units > source.quantity)) failField('collectionUnits', '请核对本单成交件数。');
     if (validate && units < source.quantity && (value.cost == null || value.cost > source.cost || source.cost > 0 && value.cost === source.cost))
       failField('cost', '只卖出部分藏品，请填写这部分的实际购入成本。');
     if (validate && (!Number.isInteger(returned) || returned < 0 || returned > units)) failField('returnedUnits', '收回件数不能超过本单成交件数。');
-    value.collectionUnits = source.quantity > 1 ? units : undefined;
-    value.returnedUnits = returned || undefined;
+    if (validate && units === source.quantity && value.cost !== source.cost)
+      failField('cost', '本单包含全部可售余量，购入成本应为 ' + formatMoney(source.cost) + '。');
+    value.collectionUnits = source.totalUnits > 1 ? units : undefined;
+    value.returnedUnits = value.sold && returned || undefined;
   }
   const draft = normalizeRecord(value);
   if (!draft.sellerPostage) delete draft.sellerPostageDate;
@@ -684,6 +693,8 @@ function draftRecord(validate = false) {
     }
     return [{ id: row.dataset.adjustmentId, date, cents: row.querySelector('[data-adjustment-kind]').value === 'refund' ? -amount : amount }];
   });
+  if (validate && draft.returnedUnits && !adjustments.some(entry => entry.cents < 0))
+    failField('returnedUnits', '请先登记退款，或清空实物收回件数。');
   if (adjustments.length) draft.adjustments = adjustments;
   return draft;
 }
@@ -812,7 +823,9 @@ function renderDraft() {
   const receipt = realPayout(draft);
   const adjustments = byId('afterSaleEntries').children.length;
   const canAddAdjustment = draft.sold && !draft.receiptPending && receipt?.date && receipt.amount != null;
-  byId('afterSalePayments').hidden = !canAddAdjustment && !adjustments;
+  const hasReturn = Number(field('returnedUnits').value) > 0;
+  byId('returnedUnitsField').hidden = !draft.collectionId || !draft.sold || (!adjustments && !hasReturn);
+  byId('afterSalePayments').hidden = !canAddAdjustment && !adjustments && !hasReturn;
   byId('addAfterSaleEntry').disabled = !canAddAdjustment || adjustments >= 100;
   renderStages(draft);
   renderFreight(draft);
@@ -820,7 +833,7 @@ function renderDraft() {
   renderPayout(draft);
   const preview = records.accounting?.(draft);
   const final = preview ? preview.posted : statusOf({ ...draft, afterSale: false }) === 'settled';
-  const profit = final ? actualProfit(draft) : estimatedProfit(draft);
+  const profit = final ? preview?.profit ?? actualProfit(draft) : estimatedProfit(draft);
   byId('draftProfitLabel').textContent = final ? '实际净收益' : '预计净收益';
   byId('draftProfit').textContent = formatMoney(profit, true);
   byId('draftProfit').className = moneyClass(profit);
@@ -828,6 +841,7 @@ function renderDraft() {
   if (final) hint = '按实际到账、购入成本、自付运费及已登记的退款或补收计算。';
   else if (statusOf(draft) === 'review') hint = '请核对实收金额、日期、购入成本和自付运费。';
   else if (profit != null) hint = draft.expectedFee == null && hasXianyu(channel) ? '预计金额未计平台手续费。' : '收货确认、到账与成本核对齐全后结算。';
+  if (preview?.restoredCost) hint += ' 实际收回的藏品按本单件数比例转回库存成本 ' + formatMoney(preview.restoredCost) + '。';
   const estimate = calculatedPayout(draft);
   if (draft.receiptReviewed && draft.payoutAmount != null && estimate != null && estimate !== draft.payoutAmount) {
     hint += ` 实收与预计相差 ${formatMoney(draft.payoutAmount - estimate, true)}，已保留实收金额。`;
@@ -903,7 +917,7 @@ function renderStages(draft) {
     dealSection: hasDeal ? `已成交 · ${formatMoney(price)}` : '待登记成交',
     shippingSection: draft.shippedDate ? `已发货 · ${draft.shippedDate}` : `${mailModes[draft.mailMode] || ''}${draft.mailMode ? ' · ' : ''}待发货`,
     confirmationSection: draft.confirmedDate ? `已确认 · ${draft.confirmedDate}` : '待买家确认',
-    settlementSection: draft.afterSale ? '售后待处理' : statusOf(draft) === 'settled' ? `已结算 · ${formatMoney(actualProfit(draft), true)}`
+    settlementSection: draft.afterSale ? '售后待处理' : statusOf(draft) === 'settled' ? `已结算 · ${formatMoney(records.accounting?.(draft)?.profit ?? actualProfit(draft), true)}`
       : draft.receiptPending ? '实收待核对' : payout?.amount != null && payout.date ? '待核对成本' : '待到账',
   };
   for (const stage of tradeStages) {
@@ -1031,7 +1045,9 @@ function renderOrderDetail(record, section) {
   const hasPayout = !facts?.needsReceipt && Boolean(payout?.date) && payout.amount != null;
   const hasAddress = record.recipient || record.phone || record.address;
   const timeline = timelineMarkup(record);
-  const breakdown = profitBreakdownMarkup(profitBreakdown(record, actual).filter(({ signed }) => signed));
+  const parts = profitBreakdown(record, actual).filter(({ signed }) => signed);
+  if (actual && facts?.restoredCost) parts.push({ label: '收回库存成本', amount: facts.restoredCost, signed: true });
+  const breakdown = profitBreakdownMarkup(parts);
   const receipts = record.photos.length ? `<div class="detail-receipts"><h4>购入小票</h4><div class="receipts">${record.photos.map(receiptThumbnail).join('')}</div><p class="form-message" id="detailReceiptMessage" role="status"></p></div>` : '';
   const dealItems = [
     ['成交状态', record.sold ? '已成交' : statusLabels[stage]], ['买家', record.buyer],
@@ -1083,11 +1099,13 @@ let sourceChoices = [];
 function showSourceUnits(id, order = {}) {
   const item = sourceChoices.find(row => row.id === id);
   byId('collectionUnitsField').hidden = !(item?.quantity > 1);
-  byId('returnedUnitsField').hidden = !item;
   field('collectionUnits').value = order.collectionUnits || item?.quantity || '';
   field('returnedUnits').value = order.returnedUnits || '';
-  byId('sourceHint').textContent = item?.quantity > 1
-    ? '原藏品共 ' + item.quantity + ' 件。部分成交时请改填对应件数和这部分的购入成本。仅退款不恢复库存。'
+  field('collectionUnits').max = item?.quantity ?? '';
+  byId('sourceHint').textContent = item?.totalUnits > 1
+    ? '整批 ' + item.totalUnits + ' 件 · 其他订单已售 ' + item.soldUnits + ' 件 · 已收回 ' + item.returnedUnits
+      + ' 件。本单可用 ' + item.quantity + ' 件，成本 ' + formatMoney(item.cost) + '。'
+      + (item.quantity > 1 ? '部分出售请填写对应件数和成本。' : '')
     : '沿用原付款，避免重复购入。退货时先登记售后退款，收到实物后再填写收回件数。';
 }
 function applySource(id) {
@@ -1105,6 +1123,7 @@ function applySource(id) {
 async function showSources(order, generation, requested = '') {
   if (!sharedBuyer) return;
   const select = byId('originItem');
+  sourceChoices = [];
   const chosen = requested || order.collectionId || '';
   select.replaceChildren(new Option('独立购入', ''));
   if (chosen) select.add(new Option('正在核对原藏品…', chosen, true, true));
@@ -1115,7 +1134,16 @@ async function showSources(order, generation, requested = '') {
     sourceChoices = items;
     showSourceUnits(chosen, order);
     select.replaceChildren(new Option('独立购入', ''));
-    for (const item of items) select.add(new Option(item.name + ' · ' + formatMoney(item.cost) + ' · ' + (item.date || '日期待补'), item.id));
+    const seen = new Set(), repeated = new Set();
+    for (const { name } of items) {
+      if (seen.has(name)) repeated.add(name);
+      seen.add(name);
+    }
+    for (const item of items) {
+      const identity = repeated.has(item.name) ? [item.series, item.store, '#' + item.id.slice(-6)] : [];
+      const parts = [item.name, ...identity, item.totalUnits > 1 && '可用 ' + item.quantity + ' 件', formatMoney(item.cost), item.date || '日期待补'];
+      select.add(new Option(parts.filter(Boolean).join(' · '), item.id));
+    }
     if (chosen && !items.some(item => item.id === chosen)) {
       select.add(new Option('原藏品已变化，请核对', chosen));
       byId('editorMessage').textContent = '原藏品已变化，请重新选择。';
@@ -1325,7 +1353,11 @@ function closeBackup() {
 document.querySelectorAll('[data-filter]').forEach((button) => {
   button.addEventListener('click', () => setFilter(button.dataset.filter));
 });
-byId('profitPeriod').addEventListener('change', renderList);
+byId('profitPeriod').addEventListener('change', event => {
+  selectedPeriod = event.target.value;
+  saveWorkspaceList();
+  renderList();
+});
 const periodBoard = byId('periodBoard');
 let periodRead = 0;
 async function showPeriodOrders() {
@@ -1420,6 +1452,7 @@ list.addEventListener('click', async (event) => {
   if (!button) return;
   if (button.hasAttribute('data-new')) openEditor();
   if (button.hasAttribute('data-reset')) {
+    selectedPeriod = '';
     search.value = '';
     channelFilter.value = '';
     syncBuyerControls(byId('main'));

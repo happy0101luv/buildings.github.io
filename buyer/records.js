@@ -241,9 +241,8 @@ export function normalizeRecord(value) {
     record[key] = Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 9999999999 ? value[key] : null;
   }
   if (value.collectionId) record.collectionId = String(value.collectionId);
-  if (record.collectionId && record.sold) {
-    for (const key of ['collectionUnits', 'returnedUnits']) if (value[key] != null) record[key] = value[key];
-  }
+  if (record.collectionId && value.collectionUnits != null) record.collectionUnits = value.collectionUnits;
+  if (record.collectionId && record.sold && value.returnedUnits != null) record.returnedUnits = value.returnedUnits;
   if (value.receiptReviewed) record.receiptReviewed = true;
   if (value.receiptPending) record.receiptPending = true;
   if (record.channel === 'both' && record.wechatState !== 'received') {
@@ -274,8 +273,8 @@ export function normalizeRecord(value) {
 
 export function cancelSale(record) {
   const history = [...record.history, { buyer: record.buyer, channel: record.channel, date: localDate() }];
-  const { id, revision, name, store, cost, purchaseDate, photos, note, collectionId } = record;
-  return normalizeRecord({ id, revision, name, store, cost, purchaseDate, photos, note, history, collectionId });
+  const { id, revision, name, store, cost, purchaseDate, photos, note, collectionId, collectionUnits } = record;
+  return normalizeRecord({ id, revision, name, store, cost, purchaseDate, photos, note, history, collectionId, collectionUnits });
 }
 
 async function contentDigest(bytes) {
@@ -572,11 +571,12 @@ export function indexOrderCards(records, revision, accounting) {
       if (record.afterSale) overview.afterSaleSettled++;
       const adjustmentRows = record.adjustments ?? [];
       const entries = [
-        [facts.settledDate, facts.profit - adjustmentRows.reduce((sum, row) => sum + row.cents, 0)],
+        [facts.settledDate, facts.profit - (facts.restoredCost || 0) - adjustmentRows.reduce((sum, row) => sum + row.cents, 0)],
+        ...(facts.restoredCost ? [[facts.restoredDate, facts.restoredCost, '收回库存成本']] : []),
         ...adjustmentRows.map(row => [row.date < facts.settledDate ? facts.settledDate : row.date, row.cents]),
       ];
-      bookings.set(record.id, entries.map(([date, cents], i) => ({
-        date, cents, kind: i === 0 ? '结算收益' : cents < 0 ? '售后退款' : '售后补收',
+      bookings.set(record.id, entries.map(([date, cents, kind], i) => ({
+        date, cents, kind: kind || (i === 0 ? '结算收益' : cents < 0 ? '售后退款' : '售后补收'),
       })));
       const counted = new Set();
       for (const [date, amount] of entries) {

@@ -217,17 +217,29 @@ function syncCompatibility(snapshot, reason) {
   };
   return { write, undo };
 }
-function linkedBuyer(record) {
-  return state.collectionOwners?.get(String(record.id));
+function linkedBuyers(record) {
+  return state.collectionOwners?.get(String(record.id)) ?? [];
 }
 function buyerSale(record) {
-  const order = linkedBuyer(record);
-  return order?.sold ? order : null;
+  return linkedBuyers(record).find(order => order.sold);
 }
 
 function soldUnits(record) {
-  const order = buyerSale(record);
-  return order ? Math.max(0, Math.min(quantity(record), order.collectionUnits ?? quantity(record)) - (order.returnedUnits || 0)) : 0;
+  return linkedBuyers(record).reduce((total, order) => total + (order.sold
+    ? Math.max(0, Math.min(quantity(record), order.collectionUnits ?? quantity(record)) - (order.returnedUnits || 0)) : 0), 0);
+}
+
+function batchDetails(record) {
+  const orders = linkedBuyers(record);
+  if (!orders.length || quantity(record) === 1 && orders.length === 1 && !orders[0].returnedUnits) return "";
+  const stock = MiniBuyerBackup.batchStock(record, orders);
+  const canSell = !record.archived && record.status === "已入库" && stock.available > 0 && stock.availableCost >= 0
+    && orders.every(order => order.collectionId === String(record.id));
+  return `<div class="batch-info">
+    <p>整批 ${stock.count} 件 · 已售 ${stock.sold} 件 · 可售 ${stock.available} 件 · 已收回 ${stock.returned} 件${stock.reserved ? " · 已留单 " + stock.reserved + " 件" : ""}</p>
+    <dl class="inv-facts"><div><dt>整批实付</dt><dd>${ledgerMoney(stock.paid)}</dd></div><div><dt>已售分配</dt><dd>${ledgerMoney(stock.allocated)}</dd></div><div><dt>余下成本</dt><dd>${ledgerMoney(stock.remaining)}</dd></div></dl>
+    ${canSell ? `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("item", record.id))}">继续出售余量 · ${stock.available} 件 <span>去买手 ›</span></a>` : ""}
+  </div>`;
 }
 function checkSaleSource(snapshot, before) {
   const owners = MiniBuyerBackup.collectionOwners(snapshot.buyerOrders);
@@ -235,7 +247,7 @@ function checkSaleSource(snapshot, before) {
   const prior = new Map(before.records.map(row => [String(row.id), row]));
   for (const row of snapshot.records) {
     const id = String(row.id);
-    if (!owners.get(id)?.sold) continue;
+    if (!owners.get(id)?.some(order => order.sold)) continue;
     const prev = prior.get(id);
     if (!prev || MiniOperation.equal(prev, row)) continue;
     const receipts = new Set(collectionLedger.saleRows(prev).filter(item => item.type === "sale").map(item => item.id));
@@ -246,11 +258,45 @@ function checkSaleSource(snapshot, before) {
   }
 }
 
-async function choosePayment(expense, payment) {
+function paymentIdentity(payment, source) {
+  const id = String(payment.orderId ?? payment.recordId ?? "");
+  const description = [source?.series, source?.preorderShop || source?.store || source?.shop, payment.label,
+    "#" + id.slice(-6)].filter(Boolean).join(" · ");
+  return { description, image: source && !payment.orderId ? getRecordImage(source) : "", id };
+}
+
+function paymentPreview(payment, source) {
+  const { description, image, id } = paymentIdentity(payment, source);
+  return `<div class="payment-preview">
+    ${image ? `<img src="${escapeHtml(image)}" alt="" loading="lazy">` : '<span aria-hidden="true">暂无<br>封面</span>'}
+    <div><strong>${escapeHtml(payment.name)} · ${ledgerMoney(-payment.cents)}</strong>
+    <small>${escapeHtml(description)}</small>
+    <details><summary>查看原单</summary><p>${escapeHtml(ledgerDate(payment.date))} · ${escapeHtml(payment.label)}<br>原单编号 ${escapeHtml(id)}<br>付款编号 ${escapeHtml(payment.id)}
+    ${source?.note ? "<br>" + escapeHtml(source.note) : ""}</p></details></div>
+  </div>`;
+}
+
+async function comparePayments(rows, sources) {
+  const choices = document.createElement("div");
+  choices.className = "payment-choices";
+  choices.innerHTML = rows.map((row, index) => `<div class="payment-choice">
+    ${paymentPreview(row, sources.get(row.id))}
+    <label><input type="radio" name="candidate" value="${index}">选择第 ${index + 1} 笔</label></div>`).join("");
+  const result = await WorkspaceDialog.choose({
+    title: "选择要关联的原付款", detail: `${rows.length} 笔同名、同日、同额的付款`,
+    message: "关联后仅作凭证。若是另一笔购买，可选择独立记账。",
+    choiceList: choices, alternateText: "关联所选付款", confirmText: "独立购买", cancelText: "返回核对",
+  });
+  if (result !== "alternate") return result;
+  return rows[Number(choices.querySelector("input:checked").value)];
+}
+
+async function choosePayment(expense, payment, records = state.records) {
+  const original = records.find(row => String(row.id) === String(payment.recordId));
   const amount = -payment.cents;
   return WorkspaceDialog.choose({
     title: "这两笔收藏付款相同吗？",
-    detail: `${payment.name} · ${ledgerDate(payment.date)} · ${payment.label} ${ledgerMoney(amount)}`,
+    detail: `${payment.name} · ${ledgerDate(payment.date)} · ${ledgerMoney(amount)}\n${paymentIdentity(payment, original).description}`,
     message: `手工记录「${expense.name}」与这笔付款同名、同日、同额。关联后保留凭证，只计算原付款。以下合计仅指这两笔。`,
     alternateText: `关联原付款 · 合计 ${ledgerMoney(amount)}`,
     confirmText: `独立购买 · 合计 ${ledgerMoney(amount * 2)}`,
@@ -273,7 +319,7 @@ async function checkNewPayments(snapshot, before) {
     const { payment } = pair;
     const expense = life.get(String(pair.expense.id));
     if (known.has(key(pair)) || expense.collectionPaymentRef) continue;
-    const choice = await choosePayment(expense, payment);
+    const choice = await choosePayment(expense, payment, snapshot.records);
     if (!choice) throw Error("已取消保存");
     const updated = choice === "alternate" ? { ...expense, collectionPaymentRef: payment.id }
       : { ...expense, separatePayments: [...(expense.separatePayments || []), MiniBuyerBackup.separateKey(payment)] };
@@ -733,7 +779,7 @@ function recordCard(record, index, { showPurchase = false } = {}) {
   const purchaseDate = MiniInvestment.dateValue(record.purchaseDate) || (!record.arrivalCompletedAt && !arrivalDate ? MiniInvestment.dateValue(record.date) : "");
   const dateLabel = record.status === "预定中" ? "预定于" : arrivalDate && !showPurchase ? "入库于" : "购买于";
   const displayDate = showPurchase || record.status === "预定中" ? purchaseDate : arrivalDate || purchaseDate;
-  const sideValue = order ? `<strong>${MiniBuyerBackup.summary(order).status}</strong>` : isSold
+  const sideValue = linkedBuyers(record).length > 1 ? `<strong>买手 ${linkedBuyers(record).length} 单</strong>` : order ? `<strong>${MiniBuyerBackup.summary(order).status}</strong>` : isSold
     ? payment.waitingForReceipt ? `<strong aria-label="成交价">${ledgerMoney(payment.remaining)}</strong>`
       : profit == null ? '<strong class="price-pending-value">商家付款待核对</strong>'
       : `<strong class="sale-result ${profitClass(profit)}" aria-label="售出盈亏">${signedMoney(profit)}</strong>`
@@ -1166,6 +1212,7 @@ function collectionLedgerPeriod() {
 
 function duplicateReviewMarkup() {
   const { receipts, payments } = MiniBuyerBackup.duplicateReview(state.buyerOrders, allLifeExpenses());
+  const originals = new Map(state.records.map(item => [String(item.id), item]));
   if (!receipts.length && !payments.length) return "";
   const open = (type, id, label) => `<button type="button" class="text-action" data-review-kind="${type}" data-review-id="${escapeHtml(id)}">${label} ›</button>`;
   return `<details class="inv-panel" id="duplicateReview"><summary>跨账本核对 · ${receipts.length + payments.length} 组疑似重复</summary>
@@ -1175,7 +1222,7 @@ function duplicateReviewMarkup() {
       <small>若撤回收藏误记，到账减少 ${ledgerMoney(row.cents)}。请在交易时间线逐笔核实。</small>
       <div>${open("buyer", order.id, "查看原订单")} ${open("collection", row.recordId, "核对收藏到账")}</div></article>`).join("")}
     ${payments.map(({ expense, payment }) => `<article class="ledger-timeline-row"><strong>${escapeHtml(expense.name)} · ${ledgerDate(payment.date)}</strong>
-      <p>手工支出与${escapeHtml(payment.label)}各 ${ledgerMoney(-payment.cents)}。关联后支出减少 ${ledgerMoney(-payment.cents)}。</p>
+      <small>${escapeHtml(paymentIdentity(payment, originals.get(String(payment.recordId))).description)}</small>\n      <p>手工支出与${escapeHtml(payment.label)}各 ${ledgerMoney(-payment.cents)}。关联后支出减少 ${ledgerMoney(-payment.cents)}。</p>
       <div>${open("collection", payment.recordId, "查看原付款")} ${open("life", expense.id, "核对手工记录")}</div></article>`).join("")}
   </details>`;
 }
@@ -1352,7 +1399,8 @@ function collectionTimeline(record) {
   const rows = collectionLedger.recordRows(record).sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999") || a.id.localeCompare(b.id));
   const focus = target && (rows.find(row => row.id === target)
     || rows.find(row => row.type === "payment" && (row.legacyRoot === target || row.aliases?.includes(target))))?.id;
-  const linkedOrder = linkedBuyer(record);
+  const orders = linkedBuyers(record);
+  const linkedOrder = buyerSale(record) || orders[0];
   const associations = collectionLedger.paymentAssociations(rows);
   const vouchers = state.lifeRecords.filter(expense => expense.category === "收藏" && associations.has(expense.collectionPaymentRef));
   const sales = collectionLedger.salesOf(record, { includePending: true }).filter(sale => !collectionLedger.saleClosed(sale) || sale.actualAmountCents != null);
@@ -1366,7 +1414,8 @@ function collectionTimeline(record) {
       : row.returnsStock);
   };
   return `<section class="inv-panel ledger-timeline" id="collectionTimeline"><h3>交易时间线</h3>
-    ${linkedOrder || (!record.archived && record.status === "已入库" && (rows.some(row => row.type === "payment") || record.paid === 0)) ? `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl(linkedOrder ? "edit" : "item", linkedOrder?.id ?? record.id))}">${linkedOrder ? "打开关联买手订单" : "交给买手处理"} ›</a>` : ""}
+    ${orders.length ? orders.map(order => `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("edit", order.id))}">${orders.length === 1 ? "打开关联买手订单" : `${escapeHtml(order.dealDate || "待成交")} · ${order.collectionUnits ?? quantity(record)} 件 · ${ledgerMoney(order.cost)} · ${MiniBuyerBackup.summary(order).status} #${escapeHtml(order.id.slice(-5))}`} ›</a>`).join("")
+      : !record.archived && record.status === "已入库" && (rows.some(row => row.type === "payment") || record.paid === 0) ? `<a class="finance-link" data-buyer-handoff href="${escapeHtml(buyerUrl("item", record.id))}">交给买手处理 ›</a>` : ""}
     ${record.archived ? '<button type="button" class="inv-outline-button" data-ledger-action="unarchive">恢复到收藏列表</button>' : ""}
     ${rows.length ? rows.map(row => `<article class="ledger-timeline-row${row.id === focus ? " ledger-focused" : ""}" ${row.id === focus ? 'tabindex="-1"' : ""}>
       <div><strong>${escapeHtml(row.label)}</strong> <time>${escapeHtml(ledgerDate(row.date))}</time><b>${ledgerCash(row)}</b></div>
@@ -1413,6 +1462,7 @@ function bindCollectionTimeline() {
   if (state.route !== "record-detail") return;
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const timeline = content.querySelector("#collectionTimeline");
+  content.querySelector("[data-view-batch]")?.addEventListener("click", () => timeline?.scrollIntoView({ block: "start" }));
   if (!timeline) return;
   if (params.has("focus")) {
     const target = timeline.querySelector(".ledger-focused") || timeline;
@@ -1514,7 +1564,7 @@ function bindCollectionTimeline() {
         orderAmount: data.get("orderAmount"), reference: data.get("reference"), closeSale: data.has("closeSale"), returned: data.has("returned") }), "买家退款已登记");
     });
     else if (action === "clear") {
-      const owner = buyerSale(record);
+      const owner = linkedBuyers(record).length === 1 && buyerSale(record);
       const facts = owner && MiniBuyerBackup.summary(owner);
       const duplicate = facts?.posted && sale.source === "ordinary" && collectionLedger.activeReceipts(sale).length === 1
         && !collectionLedger.saleRows(record).some(row => row.saleId === sale.id && owner.matchedRows?.includes(row.id));
@@ -1730,23 +1780,31 @@ function collectionView() {
     .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
   const summary = MiniProgramData.summarizeCollectionRecords(filtered);
   const orderIds = new Set();
+  let stockAllocated = 0;
   for (const row of filtered) {
-    const order = buyerSale(row);
-    if (!order || orderIds.has(order.id)) continue;
-    orderIds.add(order.id);
-    if (inStock) summary.totalCount -= soldUnits(row);
-    if (soldOnly && row.status !== "已卖出") summary.totalCount -= quantity(row) - soldUnits(row);
-    if (inStock) continue;
-    const facts = MiniBuyerBackup.summary(order);
-    const line = MiniBuyerBackup.ledgerRows([order], collectionLedger.recordRows(row)).find(item => item.type === "buyer-order");
-    if (!line || line.profitCents == null) continue;
-    if (row.status !== "已卖出") {
-      summary.soldCount += soldUnits(row);
-      summary.soldCost += facts.expense / 100;
+    const orders = linkedBuyers(row);
+    if (!orders.length) continue;
+    const stock = MiniBuyerBackup.batchStock(row, orders);
+    if (inStock) {
+      summary.totalCount -= stock.sold;
+      stockAllocated += stock.allocated;
     }
-    summary.soldRevenue += line.incomeCents / 100;
-    summary.realizedProfit += line.profitCents / 100;
-    summary.netInvestment -= line.profitCents / 100;
+    if (soldOnly && row.status !== "已卖出") summary.totalCount -= quantity(row) - stock.sold;
+    const lines = new Map(MiniBuyerBackup.ledgerRows(orders, collectionLedger.recordRows(row))
+      .filter(item => item.type === "buyer-order").map(line => [line.sourceId, line]));
+    for (const order of orders) {
+      if (!order.sold || orderIds.has(order.id)) continue;
+      orderIds.add(order.id);
+      const line = lines.get(order.id);
+      if (line?.profitCents == null) continue;
+      if (row.status !== "已卖出") {
+        summary.soldCount += (order.collectionUnits ?? quantity(row)) - (order.returnedUnits || 0);
+        summary.soldCost += MiniBuyerBackup.summary(order).expense / 100;
+      }
+      summary.soldRevenue += line.incomeCents / 100;
+      summary.realizedProfit += line.profitCents / 100;
+      summary.netInvestment -= line.profitCents / 100;
+    }
   }
   const { totalCount, soldCount, soldCost, soldRevenue, realizedProfit, paymentPendingCount, arrivalPendingCount, pendingSaleCount, pendingReceiptCount, pendingCostReviewCount } = summary;
   const pendingRevenueCents = awaitingReceipt.reduce((sum, record) => sum + collectionLedger.salePaymentState(record).remaining, 0);
@@ -1760,7 +1818,10 @@ function collectionView() {
   const headline = soldOnly
     ? `<div class="big-money sale-headline ${profitClass(realizedProfit)}">${fittedMoney(formatMoney(Math.abs(realizedProfit)), `${realizedProfit > 0 ? "+" : realizedProfit < 0 ? "-" : ""}¥`)}</div>`
     : `<div class="big-money">${fittedMoney(ledgerMoney(finance.net))}</div>`;
-  const investmentDetails = soldOnly
+  const investmentDetails = inStock && stockAllocated > 0
+    ? `<div class="investment-split collection-investment-split sold-investment-split batch-cost"><div>整批实付<strong>${fittedMoney(ledgerMoney(finance.paidNet))}</strong></div><div>已售分配<strong>${fittedMoney(ledgerMoney(stockAllocated))}</strong></div><div>余下成本<strong>${fittedMoney(ledgerMoney(finance.paidNet - stockAllocated))}</strong></div></div>
+      <p>净投入按整批实付减已实现盈亏计算，余下成本只算在库部分。</p>`
+    : soldOnly
     ? `<div class="investment-split collection-investment-split sold-investment-split"><div>购入成本<strong>${fittedMoney(`¥${formatMoney(soldCost)}`)}</strong></div><div>售出净回款<strong>${fittedMoney(investmentMoney(soldRevenue))}</strong></div><div data-pending-revenue>
       <button type="button" class="pending-revenue-trigger" id="collectionReceiptShortcut" aria-pressed="${receiptOnly}" ${!receiptOnly && !awaitingReceipt.length ? "disabled" : ""}>
         <span>预计待到账 ${receiptOnly ? "· 已筛选" : awaitingReceipt.length ? "›" : ""}</span><strong>${fittedMoney(ledgerMoney(pendingRevenueCents))}</strong>
@@ -2026,7 +2087,7 @@ function savingsView() {
     <section class="savings-records">${savingsRecordsMarkup()}</section>
 
     <dialog class="savings-dialog" id="savingsEditDialog">
-      <form method="dialog"><p class="eyebrow">EDIT CONFIRMATION</p><h2>编辑已确认记录？</h2><p>确认后才会解锁本月数据。再次保存时只会把实际储蓄的差额写入资金流水，并生成一条修改日志。</p><div><button value="cancel" type="submit">暂不编辑</button><button id="confirmSavingsEdit" value="default" type="submit">确认编辑</button></div></form>
+      <form method="dialog"><p class="eyebrow">EDIT CONFIRMATION</p><h2 tabindex="-1" autofocus>编辑已确认记录？</h2><p>确认后才会解锁本月数据。再次保存时只会把实际储蓄的差额写入资金流水，并生成一条修改日志。</p><div><button value="cancel" type="submit">暂不编辑</button><button id="confirmSavingsEdit" value="default" type="submit">确认编辑</button></div></form>
     </dialog>
     <dialog class="savings-dialog" id="savingsBalanceDialog">
       <form method="dialog" id="savingsBalanceForm"><p class="eyebrow">BALANCE ADJUSTMENT</p><h2>调整当前存款</h2><p>用于补录原有存款、利息或其他修正，保存后会按差额新增资金流水和操作日志。</p><label class="savings-field"><span>调整后的存款</span><div><b>¥</b><input name="balance" type="number" step="0.01" inputmode="decimal" value="${balance}" required /></div></label><label class="savings-field savings-note"><span>变更说明 <small>选填</small></span><div><input name="note" type="text" maxlength="60" placeholder="例如：补录原有存款" /></div></label><div><button value="cancel" type="submit" formnovalidate>取消</button><button value="default" type="submit">确认调整</button></div></form>
@@ -2217,6 +2278,7 @@ function lifeAddView() {
       <div class="quick-categories life-category-picks">${LIFE_EXPENSE_CATEGORIES.map((item) => `<button type="button" data-life-pick="${item}" class="${item === category ? "active" : ""}">${item}</button>`).join("")}</div>
       <div class="form-two"><label class="field"><span>金额（人民币）<b>*</b></span><input name="amount" type="number" min="0.01" max="${Math.max(MiniOperation.MAX_NEW_EXPENSE_CENTS / 100, Number(source.amount) || 0)}" step="0.01" required value="${Number(source.amount || 0) || ""}" placeholder="0" /></label><label class="field"><span>支出日期</span><input name="date" type="hidden" value="${escapeHtml(source.date || todayValue())}" /><div class="ant-date-picker-host" data-antd-date-picker data-input-name="date" data-placeholder="选择日期" data-allow-clear="false"></div></label></div>
       <label class="field" id="manualCollectionLink" ${category === "收藏" ? "" : "hidden"}><span>关联收藏或买手付款 <small>同一笔只计一次</small></span><select name="collectionPaymentRef" aria-describedby="manualLinkStatus"></select><small id="manualLinkStatus" hidden></small></label>
+      <div id="linkedPaymentPreview" hidden></div>
       <button type="button" class="inv-outline-button" id="editLinkedCollectionPayment" hidden>查看关联的收藏付款</button>
     </section>
     <section class="form-section"><p class="eyebrow">EXPENSE NOTE</p><h2 class="form-title">支出备注 <small>可选</small></h2><label class="field"><textarea name="note" maxlength="800" placeholder="用途、付款方式、同行人…">${escapeHtml(source.note || "")}</textarea></label></section>
@@ -3559,8 +3621,16 @@ function bindLifeAddEvents() {
   });
   const link = form.elements.collectionPaymentRef;
   const editLinked = form.querySelector("#editLinkedCollectionPayment");
-  const payments = collectionLedger.paymentAssociations(state.records.flatMap(record => collectionLedger.paymentRows(record)
-    .map(row => ({ ...row, recordId: record.id, name: record.name }))).concat(MiniBuyerBackup.paymentRows(state.buyerOrders)));
+  const physicalPayments = state.records.flatMap(record => collectionLedger.paymentRows(record)
+    .map(row => ({ ...row, recordId: record.id, name: record.name }))).concat(MiniBuyerBackup.paymentRows(state.buyerOrders));
+  const payments = collectionLedger.paymentAssociations(physicalPayments);
+  // Legacy aliases can resolve an existing voucher, but are not additional purchases.
+  const originalIds = new Set(physicalPayments.map(row => row.id));
+  const candidates = [...payments.values()].filter(row => originalIds.has(row.id));
+  const items = new Map(state.records.map(record => [String(record.id), record]));
+  const orders = new Map((state.buyerOrders ?? []).map(order => [order.id, order]));
+  const sources = new Map([...payments.values()].map(row => [row.id, row.orderId ? orders.get(row.orderId) : items.get(String(row.recordId))]));
+  const preview = form.querySelector("#linkedPaymentPreview");
   const previouslyLinked = state.lifeRecords.find(row => String(row.id) === state.editingExpenseId)?.collectionPaymentRef;
   let selectedLink = form.restoredDraft?.collectionPaymentRef ?? previouslyLinked ?? "";
   const linkStatus = form.querySelector("#manualLinkStatus");
@@ -3579,12 +3649,15 @@ function bindLifeAddEvents() {
     linkStatus.hidden = !warning;
     linkStatus.textContent = warning;
     editLinked.hidden = link.disabled || !payment;
+    preview.hidden = editLinked.hidden;
+    preview.innerHTML = preview.hidden ? "" : paymentPreview(payment, sources.get(payment.id));
     editLinked.textContent = payment?.orderId ? "查看关联的买手订单" : "查看关联的收藏付款";
   };
   const updateLink = () => {
     const amount = MiniProgramData.currencyCents(form.elements.amount.value);
-    const options = [...payments.values()].filter(row => row.id === selectedLink || (row.orderId
+    const options = candidates.filter(row => row.id === selectedLink || (row.orderId
       ? matchesBuyerPayment(row, form.elements.name.value, amount, form.elements.date.value) : -row.cents === amount));
+    if (selectedLink && !originalIds.has(selectedLink) && payments.has(selectedLink)) options.unshift(payments.get(selectedLink));
     const missing = selectedLink && !payments.has(selectedLink);
     link.closest("label").hidden = form.elements.category.value !== "收藏" || (!options.length && !missing);
     link.disabled = link.closest("label").hidden;
@@ -3592,7 +3665,7 @@ function bindLifeAddEvents() {
       && row.name.trim().toLocaleLowerCase() === form.elements.name.value.trim().toLocaleLowerCase());
     link.innerHTML = '<option value="">' + (exact ? "同名同日同额 · 保存时核对" : "作为独立支出") + '</option>'
       + (missing ? `<option value="${escapeHtml(selectedLink)}">保留待核对关联</option>` : "")
-      + options.map(row => `<option value="${escapeHtml(row.id)}">${row.orderId ? `${row.label} · ` : ""}${escapeHtml(row.name)} · ${escapeHtml(ledgerDate(row.date))} · ${ledgerMoney(-row.cents)}</option>`).join("");
+      + options.map(row => `<option value="${escapeHtml(row.id)}">${row.orderId && options.length === 1 ? `${row.label} · ` : ""}${escapeHtml(row.name)} · ${escapeHtml(ledgerDate(row.date))} · ${ledgerMoney(-row.cents)}${options.length > 1 ? ` · ${escapeHtml(paymentIdentity(row, sources.get(row.id)).description)}` : ""}</option>`).join("");
     link.value = selectedLink;
     refreshLinkStatus();
   };
@@ -3645,17 +3718,24 @@ function bindLifeAddEvents() {
     };
     let paymentRef = category === "收藏" ? String(data.get("collectionPaymentRef") || "") : "";
     const changedPayment = !existing || existing.category !== category || existing.name !== name || existing.date !== date || MiniProgramData.currencyCents(existing.amount) !== amountCents || Boolean(existing.collectionPaymentRef);
-    const duplicates = !paymentRef && category === "收藏" && changedPayment
-      ? [...payments.values()].filter(row => matchesBuyerPayment(row, name, amountCents, date)) : [];
-    if (duplicates.length) {
+    const matches = !paymentRef && category === "收藏" ? candidates.filter(row =>
+      -row.cents === amountCents && row.date === date && row.name.trim().toLocaleLowerCase() === name.toLocaleLowerCase()
+      && !next.separatePayments?.includes(MiniBuyerBackup.separateKey(row))) : [];
+    const duplicates = changedPayment ? matches.filter(row => row.orderId) : [];
+    if (matches.length > 1) {
+      const choice = await comparePayments(matches, sources);
+      if (!choice || !form.isConnected) return;
+      if (choice === true) next.separatePayments = [...new Set([...(next.separatePayments || []), ...matches.map(MiniBuyerBackup.separateKey)])];
+      else paymentRef = choice.id;
+    } else if (duplicates.length) {
       const separate = await WorkspaceDialog.confirm({ title: "已有一笔相同的买手付款",
         message: "名称、金额和日期都相同。可以返回关联买手付款，也可以确认这是另一笔独立支出。",
         cancelText: "返回关联", confirmText: "确认为独立支出" });
       if (!separate || !form.isConnected) { if (link.isConnected) link.focus(); return; }
     }
-    if (existing && category === "收藏" && !paymentRef && !duplicates.length && !existing.collectionPaymentRef) {
+    if (matches.length <= 1 && existing && category === "收藏" && !paymentRef && !duplicates.length && !existing.collectionPaymentRef) {
       const physical = state.records.flatMap(record => collectionLedger.paymentRows(record)
-        .map(row => ({ ...row, name: record.name })));
+        .map(row => ({ ...row, recordId: record.id, name: record.name })));
       const conflicts = MiniBuyerBackup.paymentConflicts([...physical, { ...next, type: "manual", cents: -amountCents }]);
       for (const { payment } of conflicts) {
         const choice = await choosePayment(next, payment);
@@ -3683,7 +3763,7 @@ function bindLifeAddEvents() {
     if (existing && MiniOperation.equal(MiniOperation.life(existing), MiniOperation.life(next))) return showToast("内容没有变化");
     if (existing) state.lifeRecords = state.lifeRecords.map((record) => String(record.id) === String(existing.id) ? next : record);
     else state.lifeRecords.unshift(next);
-    if (!await saveLifeRecords(existing ? "修改生活支出" : "新增生活支出", duplicates.length ? {
+    if (!await saveLifeRecords(existing ? "修改生活支出" : "新增生活支出", !paymentRef && duplicates.length ? {
       independentBuyerPayment: { id: String(next.id), orders: duplicates.map(row => row.orderId) }
     } : undefined)) return;
     discardFormDraft(form);
@@ -3865,7 +3945,7 @@ async function openBackupHistory() {
     dialog.className = "savings-dialog backup-history-dialog";
     dialog.id = "backupHistoryDialog";
     dialog.setAttribute("aria-labelledby", "backupHistoryTitle");
-    dialog.innerHTML = `<form method="dialog"><h2 id="backupHistoryTitle">历史版本</h2><label>选择版本<select name="version">${options.join("")}</select></label><div><button type="submit" value="cancel">取消</button><button type="submit" value="restore">恢复所选版本</button></div></form>`;
+    dialog.innerHTML = `<form method="dialog"><h2 id="backupHistoryTitle" tabindex="-1" autofocus>历史版本</h2><label>选择版本<select name="version">${options.join("")}</select></label><div><button type="submit" value="cancel">取消</button><button type="submit" value="restore">恢复所选版本</button></div></form>`;
     dialog.querySelector("form").addEventListener("submit", event => {
       if (event.submitter?.value === "cancel") return;
       event.preventDefault();

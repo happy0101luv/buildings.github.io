@@ -268,6 +268,9 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 .receipt-preview img { display: block; max-width: 100%; height: auto; margin: auto; }
 .profit-line { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-block: 12px; background: #f3f0e8; border-radius: 8px; padding: 10px; font-size: 14px; }
 .profit-line > strong { font-size: 20px; text-align: right; overflow-wrap: anywhere; }
+.profit-line:has(#draftProfit) { flex-wrap: wrap; }
+.profit-line:has(#draftProfit) > div { flex: 1 1 155px; min-width: 0; }
+#draftProfit { flex: none; margin-inline-start: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .timeline { margin: 5px 0 0; padding-left: 19px; color: var(--muted); font-size: 13px; line-height: 1.7; }
 .timeline li { padding: 3px 0; overflow-wrap: anywhere; }
 .timeline time { color: var(--ink); margin-right: 7px; font-variant-numeric: tabular-nums; }
@@ -417,7 +420,12 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 }
 
 .overview-actions{grid-template-columns:repeat(4,minmax(0,1fr))}
-.source-choice{display:grid;gap:5px;margin-bottom:14px;color:var(--muted);font-size:13px}
+.source-choice { display: grid; min-width: 0; gap: 10px; margin-bottom: 14px; color: var(--ink); font-size: 13px; }
+.source-choice label { min-width: 0; font-weight: 600; }
+.batch-quantity { display: grid; grid-template-columns: minmax(0,1fr) minmax(104px,35%); align-items: center; gap: 6px; font-size: 13px; }
+.batch-quantity input { min-width: 0; width: 100%; padding: 8px 10px; min-height: 42px; font: inherit; font-size: 16px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
+.batch-quantity small, #sourceHint { grid-column: 1 / -1; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.batch-quantity input[aria-invalid=true] { border-color: var(--red); }
 .source-choice select{display:block;width:100%;max-width:100%;margin-top:6px;height:40px;border:1px solid var(--line);background:#fffefa;color:inherit;border-radius:8px;padding:0 8px;font:inherit}
 #verifyPayout{display:flex;gap:10px;align-items:end;margin-top:10px;flex-wrap:wrap}
 #verifyPayout .field{flex:1;min-width:150px}
