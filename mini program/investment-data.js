@@ -695,17 +695,19 @@
       const mm = (month[2] || month[3]).padStart(2, "0");
       return plan => plan.date.slice(5, 7) === mm && (!month[1] || plan.date.startsWith(month[1]));
     }
-    return plan => plan.label.includes(term) || plan.date.includes(term);
+    // Only plans expose a display label. Bare numbers in cash searches are
+    // product or payment text, not substrings of every event's ISO date.
+    return plan => plan.label != null && (plan.label.includes(term) || plan.date.includes(term));
   }
   function investmentFilter({ search, category, preorder = false } = {}) {
     const terms = investmentTerms(search);
-    const scheduleTerms = preorder ? terms.map(scheduleMatcher) : null;
+    const scheduleTerms = terms.map(scheduleMatcher);
     const categoryFilter = category && category !== "全部分类" ? investmentKey(category) : "";
-    return (record, extraText) => {
+    return (record, extraText, eventDate = "") => {
       if (categoryFilter && investmentKey(record.category) !== categoryFilter) return false;
       if (!terms.length) return true;
-      const current = preorder && stage(record);
-      const plan = current && schedule(record, current);
+      const current = preorder && !eventDate && stage(record);
+      const plan = eventDate ? { date: eventDate, quarter: "" } : current && schedule(record, current);
       const text = investmentKey([record.name, record.series, record.category, record.note,
         record.preorderShop, record.store, record.shop, preorder ? record.preorderChannel : "", extraText].join(" "));
       return terms.every((term, i) => text.includes(term) || (plan && scheduleTerms[i](plan)));
@@ -719,8 +721,8 @@
     const recordById = new Map(records.map(record => [String(record.id), record]));
     return events.filter(event => {
       if (filterType && event.eventType !== options.eventType) return false;
-      // A payment description belongs to one event, never to its siblings.
-      return matches(recordById.get(String(event.recordId)) || event, event.explanation);
+      // A payment date and its description belong to this event only.
+      return matches(recordById.get(String(event.recordId)) || event, event.explanation, event.date);
     });
   }
   function monthEvents(records, month, options = {}) {

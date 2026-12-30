@@ -63,6 +63,7 @@
 .inv-calendar-week span { font-size: 10px; text-align: center; color: var(--muted); padding: 5px 0 8px; }
 .inv-day { min-width: 0; min-height: 40px; padding: 4px 0; border: 1px solid transparent; border-radius: 8px; background: transparent; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 5px; font-size: 12px; cursor: pointer; }
 .inv-day.today { border-color: #edcfca; color: var(--red); }
+.monthly-investment-page .inv-day { scroll-margin-top: 56px; }
 .inv-day.selected { background: var(--red); color: #fff; border-color: var(--red); }
 .inv-day.other-month { color: #c4beb6; }
 .inv-day i { display: flex; min-height: 4px; gap: 3px; align-items: center; }
@@ -92,6 +93,8 @@
 .inv-month-summary > div:last-child strong { color: var(--red); }
 .inv-filter-form { margin-bottom: 15px; }
 .inv-filter-form .search-box { margin: 0 0 9px; }
+.inv-filter-form .search-box input { min-width: 0; }
+.inv-filter-form [data-notes-clear] { flex: 0 0 auto; min-height: 42px; padding: 0 4px; font-size: 12px; }
 .inv-filter-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .inv-filter-row select { min-width: 0; max-width: 45%; flex: 1 1 85px; font-size: 11px; border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 9px 5px; }
 .inv-filter-row > button:not(.inv-small-button) { background: transparent; border: 1px solid var(--line); border-radius: 6px; font-size: 11px; padding: 7px; }

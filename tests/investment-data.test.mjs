@@ -8,6 +8,35 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("calendar date searches use each event day without inheriting the item's scheduled day", () => {
+  const row = { id: "day", name: "模型", category: "其他", status: "预定中", price: 320, paid: 20, dueDate: "2026-12-26" };
+  const events = [
+    { recordId: "day", eventType: "purchase", date: "2026-12-03", explanation: "订金" },
+    { recordId: "day", eventType: "balance", date: "2026-12-12", explanation: "首笔尾款" },
+    { recordId: "day", eventType: "refund", date: "2026-12-13", explanation: "部分退回" },
+    { recordId: "day", eventType: "due", date: "2026-12-26" }
+  ];
+  const types = (search, extra = {}) => I.filterInvestmentEvents([row], events, { search, ...extra }).map(e => e.eventType);
+  assert.deepEqual(types("12月26日"), ["due"]);
+  assert.deepEqual(types("模型 １２／３"), ["purchase"]);
+  assert.deepEqual(types("首笔 20261212"), ["balance"]);
+  assert.deepEqual(types("12/13"), ["refund"]);
+  assert.deepEqual(types("2026.12.26 订金"), []);
+  assert.deepEqual(types("12/26", { eventType: "purchase" }), []);
+  assert.deepEqual(types("12/26", { category: "手办" }), []);
+  assert.deepEqual(types("2026"), []);
+});
+
+test("a quarter-only arrangement never creates a dated cash event", () => {
+  const row = I.prepareRecord({ id: "quarter", name: "手办", category: "其他", status: "预定中",
+    preorderChannel: "淘宝", price: 320, paid: 20, dueQuarter: "2026-Q4", date: "2026-12-03" }, null, "2026-12-14");
+  const filter = I.investmentFilter({ search: "第四季度", preorder: true });
+  assert.ok(filter(row));
+  assert.equal(I.scheduleSummary([row], "payment", 2026).amountCents, 30000);
+  assert.equal(I.monthEvents([row], "2026-12", { search: "第四季度" }).length, 0);
+  assert.deepEqual(I.monthEvents([row], "2026-12", { search: "12/3" }).map(e => e.eventType), ["purchase"]);
+});
+
 test("preorder searches normalize days and quarters without matching adjacent months or digit prefixes", () => {
   const order = { name: "样品", status: "预定中", price: 50, paid: 10, dueDate: "2026-12-26", preorderChannel: "淘宝" };
   const matches = (search, patch) => I.investmentFilter({ search, preorder: true })({ ...order, ...patch });

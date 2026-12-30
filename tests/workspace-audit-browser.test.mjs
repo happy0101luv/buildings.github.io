@@ -3363,6 +3363,8 @@ test("investment outlook restores the precise keyboard trigger on both pages but
     await undated.press("Enter");
     await expect(notes).toBeVisible();
     await page.reload();
+    // The static header exists before the saved route is ready for input.
+    await expect(notes).toBeVisible();
     await page.locator("#headerBack").press("Enter");
     await expect(undated).toBeFocused();
     await page.keyboard.press("Tab");
@@ -3392,6 +3394,144 @@ test("investment outlook falls back to the remaining group or page control after
     await page.locator("#headerBack").press("Enter");
     await expect(next).toBeFocused();
     await expect(link).toHaveCount(0);
+  }
+});
+
+test("investment scope calendar matches active plans and keeps each monthly event on its own day", async t => {
+  const page = await openPreorderReview(t, [
+    { name: "标准模型", dueDate: "2026-12-26" },
+    { name: "季度模型", dueDate: "", dueQuarter: "2026-Q4" },
+    { name: "待收模型", paid: 320, arrivalDate: "2026-12-27" }
+  ]);
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=calendar&type=all"; });
+  const field = page.locator("[data-monthly-search] [name=search]");
+  const plans = page.locator(".inv-schedule .inv-note");
+  const search = async value => {
+    await field.fill(value);
+    await field.press("Enter");
+  };
+  await expect(plans).toHaveCount(2);
+  await search("12月26日");
+  await expect(plans).toHaveCount(1);
+  await expect(plans).toContainText("标准模型");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥300");
+  await expect(page.locator("[data-monthly-type=due] b")).toHaveText("1");
+  await expect(page.locator("[data-monthly-type=purchase] b")).toHaveText("0");
+  await search("第四季度");
+  await expect(plans).toContainText("季度模型");
+  await expect(page.locator("[data-monthly-type=all] b")).toHaveText("0");
+  await page.reload();
+  await expect(plans).toContainText("季度模型");
+  await search("12/27");
+  await page.locator("[data-inv-schedule=arrival]").tap();
+  await expect(plans).toContainText("待收模型");
+  await expect(page.locator("[data-monthly-type=all] b")).toHaveText("0");
+  await search("12/3");
+  await expect(plans).toHaveCount(0);
+  await expect(page.locator("[data-monthly-type=purchase] b")).toHaveText("3");
+});
+
+test("investment scope shows deadlines and links to matching days and years without changing totals early", async t => {
+  const page = await openPreorderReview(t, [
+    { dueDate: "2026-12-10" }, { dueDate: "2026-12-26" },
+    { dueDate: "2027-01-10" }, { dueDate: "2027-01-11", archived: true },
+    { dueDate: "", dueQuarter: "2028-Q2" }
+  ]);
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=calendar&type=all&date=2026-12-14"; });
+  const field = page.locator("[data-monthly-search] [name=search]");
+  const search = async term => { await field.fill(term); await field.press("Enter"); };
+  const plans = page.locator(".inv-schedule .inv-note");
+  const total = page.locator(".inv-schedule-total strong");
+  await expect(plans).toHaveCount(2);
+  await expect(plans.first()).toContainText("补款 2026.12.10 · 已逾期");
+  await expect(plans.last()).toContainText("补款 2026.12.26");
+  await expect(plans.last()).not.toContainText("已逾期");
+  await expect(page.locator("[data-matched-day]")).toHaveCount(0);
+  await search("12月26日");
+  await expect(page.locator(".inv-day.selected")).toHaveAttribute("data-inv-date", "2026-12-14");
+  await page.locator(".inv-schedule").scrollIntoViewIfNeeded();
+  await page.locator("[data-matched-day]").press("Enter");
+  await expect(page.locator(".inv-day.selected")).toBeFocused();
+  await expect.poll(() => page.locator(".inv-day.selected").evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return rect.top >= document.querySelector(".records-view-tabs").getBoundingClientRect().bottom
+      && button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+  })).toBe(true);
+  await expect(page.locator(".inv-day-events")).toContainText("模型1");
+  await expect(page.locator("[data-matched-day]")).toHaveCount(0);
+  await search("2027年1月");
+  await expect(total).toHaveText("¥0");
+  const next = page.locator("[data-matched-year]");
+  await expect(next).toContainText("2027 年的 1 项待补款");
+  await next.tap();
+  await expect(page.locator("[data-inv-year]")).toHaveValue("2027");
+  await expect(field).toHaveValue("2027年1月");
+  await expect(total).toHaveText("¥300");
+  await expect(plans).toContainText("2027.01.10");
+  await expect(page.locator(".inv-day.selected")).toHaveAttribute("data-inv-date", "2027-01-10");
+  await search("2028-Q2");
+  await next.press("Enter");
+  await expect(page.locator("[data-inv-schedule=payment]")).toBeFocused();
+  await expect(total).toHaveText("¥300");
+  await expect(plans).toContainText("模型4");
+  await expect(plans).not.toContainText("已逾期");
+  await expect(page.locator("[data-matched-day]")).toHaveCount(0);
+});
+
+test("investment scope clearing a keyword preserves applied category, range and pending status", async t => {
+  const page = await openPreorderReview(t, [{}, { category: "高达模型" }, { dueDate: "" }]);
+  await page.locator("[data-payment-scope=upcoming]").tap();
+  const form = page.locator("[data-inv-filter]");
+  const rows = page.locator(".inv-notes-list .inv-note");
+  const field = form.locator("[name=search]");
+  const category = form.locator("[name=category]");
+  const status = form.locator("[name=status]");
+  const clear = form.locator("[data-notes-clear]");
+  await expect(clear).toBeHidden();
+  await category.selectOption("其他");
+  await field.fill("无结果");
+  await field.press("Enter");
+  await expect(rows).toHaveCount(0);
+  await status.selectOption("arrival");
+  await clear.press("Enter");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  await expect(category).toHaveValue("其他");
+  await expect(status).toHaveValue("arrival");
+  await expect(form.locator("[role=status]")).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("模型0");
+  await expect(clear).toBeHidden();
+  await page.reload();
+  await expect(rows).toHaveCount(1);
+  await form.locator("[data-inv-reset]").tap();
+  await expect(status).toHaveValue("upcoming");
+  await expect(category).toHaveValue("全部分类");
+  await expect(rows).toHaveCount(2);
+  await page.locator("[data-notes-all]").tap();
+  await expect(rows).toHaveCount(3);
+});
+
+test("investment scope touch clear and reset keep undated or archived tasks in their own list", async t => {
+  const page = await openPreorderReview(t, [{}, { dueDate: "" }, { archived: true }]);
+  const form = page.locator("[data-inv-filter]");
+  const field = form.locator("[name=search]");
+  const rows = page.locator(".inv-notes-list .inv-note");
+  await page.locator("[data-payment-scope=unscheduled]").tap();
+  for (const [scope, name] of [["unscheduled", "模型1"], ["archived", "模型2"]]) {
+    await form.locator("[name=status]").selectOption(scope);
+    await field.fill("无结果");
+    await field.press("Enter");
+    await expect(rows).toHaveCount(0);
+    await form.locator("[data-notes-clear]").tap();
+    await expect(field).not.toBeFocused();
+    await expect(rows).toHaveCount(1);
+    await expect(rows).toContainText(name);
+    await field.fill("草稿");
+    await form.locator("[data-inv-reset]").tap();
+    await expect(field).toHaveValue("");
+    await expect(form.locator("[name=status]")).toHaveValue(scope);
+    await expect(rows).toHaveCount(1);
   }
 });
 
