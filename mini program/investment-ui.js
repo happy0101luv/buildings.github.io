@@ -543,18 +543,45 @@
     shell.append(dialog);
     const current = dialog;
     current.querySelectorAll("[data-dialog-close]").forEach((button) => button.addEventListener("click", closeDialog));
-    current.addEventListener("cancel", () => { current.remove(); if (dialog === current) dialog = null; });
+    current.addEventListener("cancel", event => {
+      event.preventDefault();
+      if (dialog === current) closeDialog();
+    });
     current.querySelector("form").addEventListener("submit", async (event) => {
       event.preventDefault();
       const submit = current.querySelector("button[type=submit]");
       if (submit.disabled) return;
       submit.disabled = true;
-      try { if (await onSubmit(new FormData(event.currentTarget), current) !== false) closeDialog(); }
+      try { if (await onSubmit(new FormData(event.currentTarget), current) !== false && dialog === current) closeDialog(); }
       catch (error) { current.querySelector(".inv-form-error").textContent = error.message || "保存失败，请重试"; }
       finally { submit.disabled = false; }
     });
     current.showModal();
     return current;
+  }
+  // Saving redraws the list before the dialog closes, detaching its trigger.
+  function actionFocusReturn(button) {
+    const { id, invAction, paymentId } = button.dataset;
+    const origin = location.hash;
+    const card = button.closest(".inv-note");
+    const cards = () => Array.from(content.querySelectorAll(".inv-note"))
+      .filter(row => row.dataset.detailKind === card?.dataset.detailKind);
+    const index = card ? cards().indexOf(card) : -1;
+    return () => {
+      if (dialog || location.hash !== origin || document.activeElement === button) return;
+      if (document.activeElement !== document.body && document.activeElement !== document.documentElement) return;
+      const rows = card ? cards() : [];
+      const same = rows.find(row => row.dataset.invDetail === id);
+      const actions = Array.from((same || content).querySelectorAll("[data-inv-action]"))
+        .filter(action => action.dataset.id === id && !action.disabled);
+      const original = actions.find(action => action.dataset.invAction === invAction && action.dataset.paymentId === paymentId);
+      const nextAction = invAction === "confirm-price" ? "payment" : invAction === "payment" ? "arrival" : "";
+      const next = actions.find(action => action.dataset.invAction === nextAction);
+      const target = original || next || same || rows[Math.min(index, rows.length - 1)]
+        || content.querySelector("[data-notes-all], [data-inv-filter] [type=submit], [data-inv-schedule].active, [data-inv-edit], [data-inv-more=preorder]");
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    };
   }
   function openAction(id, action, paymentId) {
     const currentRecord = () => {
@@ -983,7 +1010,12 @@
       card.addEventListener("click", open);
       if (card.tagName !== "BUTTON") card.addEventListener("keydown", (event) => { if (event.target !== card) return; if (["Enter", " "].includes(event.key)) { event.preventDefault(); open(event); } });
     });
-    content.querySelectorAll("[data-inv-action]").forEach((button) => button.addEventListener("click", (event) => { event.stopPropagation(); openAction(button.dataset.id, button.dataset.invAction, button.dataset.paymentId); }));
+    content.querySelectorAll("[data-inv-action]").forEach(button => button.addEventListener("click", event => {
+      event.stopPropagation();
+      const restore = event.detail === 0 ? actionFocusReturn(button) : null;
+      openAction(button.dataset.id, button.dataset.invAction, button.dataset.paymentId);
+      if (restore && dialog) dialog.addEventListener("close", restore, { once: true });
+    }));
     content.querySelectorAll("[data-inv-edit]").forEach((button) => button.addEventListener("click", () => navigate("add", { editingId: button.dataset.invEdit })));
     content.querySelectorAll("[data-inv-more]").forEach((button) => button.addEventListener("click", () => {
       const action = button.dataset.invMore;

@@ -1147,6 +1147,9 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .finance-link{padding:12px 14px;background:#fffefa;border:1px solid #e0d9cd;border-radius:12px;font-weight:650;text-decoration:none;cursor:pointer;min-height:44px}
 .finance-link span,.finance-link small,.finance-note{font-weight:400;color:#71685e}
 .finance-link:hover{border-color:#c6ab96}.finance-note{margin:6px 0 10px}
+.payment-outlook { display: grid; gap: 6px; margin-bottom: 12px; }
+.payment-outlook small { flex-basis: 100%; }
+.payment-outlook [data-payment-scope="unscheduled"] { padding-block: 8px; }
 .finance-actions{display:grid;gap:8px}
 button.savings-expense-row{width:100%;text-align:left;cursor:pointer;background:transparent;appearance:none;border:0;border-bottom:1px solid #e8e4df}
 .expense-list,.collection-list{padding-bottom:64px}

@@ -3253,6 +3253,82 @@ test("investment outlook opens unscheduled tasks if only quarter and undated pay
   await expect(page.locator(".inv-notes-list")).not.toContainText("模型2");
 });
 
+test("investment outlook separates mixed dates on both the board and savings without overstating the forecast", async t => {
+  const page = await openPreorderReview(t, [
+    {}, { dueDate: "", dueQuarter: "2026-Q4" }, { dueDate: "" }, { dueDate: "2027-03-01" }
+  ]);
+  const due = page.locator("[data-payment-scope=upcoming]");
+  const undated = page.locator("[data-payment-scope=unscheduled]");
+  const rows = page.locator(".inv-notes-list .inv-note");
+  await expect(due).toContainText("1 笔");
+  await expect(due).toContainText("¥300");
+  await expect(undated).toContainText("未定日期补款 · 2 笔");
+  await undated.locator("span").tap();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText("模型1");
+  await expect(rows.last()).toContainText("模型2");
+  await page.locator("#headerBack").tap();
+  await due.tap();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("模型0");
+  await page.evaluate(() => navigate("savings"));
+  await page.locator("#savingsSalary").fill("1000");
+  await expect(due).toContainText("¥620.00");
+  await expect(undated).not.toContainText("¥");
+  await undated.press("Enter");
+  await expect(rows).toHaveCount(2);
+  await page.reload();
+  await expect(page.locator("[data-inv-filter] [name=status]")).toHaveValue("unscheduled");
+  await expect(rows).toHaveCount(2);
+});
+
+test("investment outlook keyboard pricing keeps the action on its item after cancel and save", async t => {
+  const page = await openPreorderReview(t, Array.from({ length: 12 }, (_, i) => ({
+    price: null, pricePending: true, dueDate: "2026-12-" + (15 + i)
+  })));
+  await page.locator("[data-outlook]").tap();
+  const rows = page.locator(".inv-notes-list .inv-note");
+  const trigger = rows.nth(7).locator("[data-inv-action=confirm-price]");
+  await trigger.scrollIntoViewIfNeeded();
+  await trigger.focus();
+  const top = await page.evaluate(() => content.scrollTop);
+  await trigger.press("Enter");
+  const price = page.locator(".inv-modal [name=price]");
+  await price.press("Escape");
+  await expect(trigger).toBeFocused();
+  await trigger.press("Enter");
+  await price.fill("320");
+  await price.press("Enter");
+  await expect(rows.nth(7).locator("[data-inv-action=payment]")).toBeFocused();
+  assert.equal(await page.evaluate(() => content.scrollTop), top);
+  await page.keyboard.press("Tab");
+  await expect(rows.nth(8)).toBeFocused();
+});
+
+test("investment outlook keyboard settlement targets the adjacent task then the empty list link", async t => {
+  const page = await openPreorderReview(t, [{}, { dueDate: "2026-12-26" }]);
+  await page.locator("[data-outlook]").tap();
+  const rows = page.locator(".inv-notes-list .inv-note");
+  for (const remaining of [1, 0]) {
+    await rows.first().locator("[data-inv-action=payment]").press("Enter");
+    await page.locator(".inv-modal [name=amount]").fill("300");
+    await page.locator(".inv-modal [type=submit]").press("Enter");
+    await expect(rows).toHaveCount(remaining);
+    if (remaining) await expect(rows.first()).toBeFocused();
+    else await expect(page.locator("[data-notes-all]")).toBeFocused();
+  }
+});
+
+test("investment outlook touch pricing avoids moving keyboard focus after save", async t => {
+  const page = await openPreorderReview(t, [{ price: null, pricePending: true }], "preorder-notes");
+  await page.locator(".inv-notes-list [data-inv-action=confirm-price]").tap();
+  await page.locator(".inv-modal [name=price]").fill("320");
+  await page.locator(".inv-modal [type=submit]").tap();
+  await expect(page.locator(".inv-modal")).toHaveCount(0);
+  await expect(page.locator(".inv-notes-list [data-inv-action=payment]")).toBeVisible();
+  await expect(page.locator(".inv-notes-list :focus")).toHaveCount(0);
+});
+
 test("investment outlook explains calendar exclusions and links to archived tasks", async t => {
   const page = await openPreorderReview(t, [
     { archived: true }, { paid: 320, arrivalDate: "2026-12-29", archived: true }, { dueDate: "2027-01-13" }

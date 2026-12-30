@@ -2645,15 +2645,22 @@ function outlookEstimate(estimate, cents) {
 
 function paymentOutlook(estimate = null) {
   const plan = MiniInvestment.upcomingPayments(state.records);
-  if (!plan.count && !plan.undated && !plan.quarter) return "";
-  const details = [plan.overdue && `含逾期 ${plan.overdue} 笔`, plan.partial && `另 ${plan.unknownAmounts} 笔金额待定`, plan.quarter && `仅定季度 ${plan.quarter} 笔`, plan.undated && `另有 ${plan.undated} 笔日期待定`].filter(Boolean);
-  const total = !plan.count ? "日期待定" : plan.allUnknown ? "金额待定"
-    : (plan.partial ? "已知 " : "") + ledgerMoney(plan.amountCents);
-  const forecast = outlookEstimate(estimate, plan.amountCents);
-  const estimateLine = !plan.count || plan.allUnknown ? ""
-    : `<small data-outlook-estimate="${plan.amountCents}" ${forecast ? "" : "hidden"}>${forecast}</small>`;
-  const label = plan.count ? `未来 30 天及逾期补款 · ${plan.count} 笔` : `未定日期补款 · ${plan.unscheduled.length} 笔`;
-  return `<button class="finance-link" type="button" data-outlook>${label} <span>${total} ›</span>${details.length ? `<small>${details.join(" · ")}</small>` : ""}${estimateLine}</button>`;
+  const undated = plan.unscheduled.length;
+  if (!plan.count && !undated) return "";
+  const links = [];
+  if (plan.count) {
+    const details = [plan.overdue && `含逾期 ${plan.overdue} 笔`, plan.partial && `另 ${plan.unknownAmounts} 笔金额待定`].filter(Boolean);
+    const total = plan.allUnknown ? "金额待定" : (plan.partial ? "已知 " : "") + ledgerMoney(plan.amountCents);
+    const forecast = outlookEstimate(estimate, plan.amountCents);
+    const estimateLine = plan.allUnknown ? ""
+      : `<small data-outlook-estimate="${plan.amountCents}" ${forecast ? "" : "hidden"}>${forecast}</small>`;
+    links.push(`<button class="finance-link" type="button" data-outlook data-payment-scope="upcoming">未来 30 天及逾期补款 · ${plan.count} 笔 <span>${total} ›</span>${details.length ? `<small>${details.join(" · ")}</small>` : ""}${estimateLine}</button>`);
+  }
+  if (undated) {
+    const quarter = plan.quarter ? `仅定季度 ${plan.quarter} 笔` : "查看待办";
+    links.push(`<button class="finance-link" type="button" ${plan.count ? "" : "data-outlook"} data-payment-scope="unscheduled">未定日期补款 · ${undated} 笔 <span>${quarter} ›</span></button>`);
+  }
+  return `<div class="payment-outlook">${links.join("")}</div>`;
 }
 
 function savingsMonthData(month = state.savingsMonth) {
@@ -5917,10 +5924,9 @@ function bindStatementButtons(root) {
 
 function bindViewEvents() {
   if (state.route === "investment") content.querySelector(".inv-recent, .inv-panel")?.insertAdjacentHTML("beforebegin", paymentOutlook());
-  content.querySelector("[data-outlook]")?.addEventListener("click", () => {
-    const plan = MiniInvestment.upcomingPayments(state.records);
-    MiniInvestmentUI.openNotes("preorder", plan.count ? "upcoming" : "unscheduled");
-  });
+  content.querySelectorAll("[data-payment-scope]").forEach(button => button.addEventListener("click", () => {
+    MiniInvestmentUI.openNotes("preorder", button.dataset.paymentScope);
+  }));
   bindCommonButtons();
   bindStatementButtons(content);
   if (state.route === "dashboard") bindExpenseCards(content);
