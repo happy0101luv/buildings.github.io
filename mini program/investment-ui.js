@@ -205,6 +205,13 @@
     const otherType = type === "payment" ? "arrival" : "payment";
     const other = I.scheduleSummary(records, otherType, view().calendarYear);
     const counts = { [type]: summary.count, [otherType]: other.count };
+    const undatedCounts = { [type]: summary.unknown.length, [otherType]: other.unknown.length };
+    const undatedLinks = ["payment", "arrival"].filter(stage => undatedCounts[stage]).map(stage => {
+      const title = stage === "payment" ? "待补款" : "待到货";
+      const count = undatedCounts[stage];
+      return `<button type="button" class="text-action" data-undated-stage="${stage}" aria-label="查看日期待定的 ${count} 项${title}">${title} ${count} ›</button>`;
+    }).join("");
+    const undatedNav = undatedLinks ? `<div class="inv-undated-links"><span>日期待定</span>${undatedLinks}</div>` : "";
     const applied = Boolean(view().monthlySearch || view().monthlyCategory !== "全部分类");
     const label = type === "payment" ? "待补款" : "待到货";
     const archive = archiveNotice(String(view().calendarYear), type, records);
@@ -254,7 +261,7 @@
         return heading + recordCard(record, "preorder", Boolean(plan.date));
       }).join("") + more;
     }
-    return `<section class="inv-panel inv-schedule"><header class="inv-panel-head"><div><h2>补款与到货安排</h2><p>按预计时间逐条查看</p></div><select data-inv-year aria-label="安排年份">${years.map((year) => `<option value="${year}" ${Number(view().calendarYear) === year ? "selected" : ""}>${year} 年</option>`).join("")}</select></header>${filterNotice}<div class="inv-segments" role="tablist" aria-label="安排类型">${["payment", "arrival"].map((item) => `<button type="button" role="tab" aria-selected="${type === item}" class="${type === item ? "active" : ""}" data-inv-schedule="${item}">${item === "payment" ? "补款日历" : "到货日历"} ${counts[item]}</button>`).join("")}</div><div class="inv-schedule-total ${type === "arrival" ? "arrival" : ""}"><div><b>${view().calendarYear} 年${type === "payment" ? "待补款" : "全款预定待到货"}</b><p>${summary.count} 项${summary.count ? ` · ${timing}` : ""}</p></div><div><small>${type === "arrival" ? "已付金额" : "待补金额"}${summary.partial ? "（已知）" : ""}</small><strong>${summaryMoney(summary)}</strong></div></div>${summary.partial ? `<p class="inv-footnote">其中 ${summary.unknownAmounts} 项金额待定，未计入总额。</p>` : ""}${archive}${summary.rows.length ? grouped(summary.rows) : empty(emptyMessage) + yearLinks}${summary.unknown.length ? `<div class="inv-undated"><h3>日期待定 <small>${summary.unknown.length} 项 · 不计入所选年度</small></h3>${grouped(summary.unknown, true)}</div>` : ""}</section>`;
+    return `<section class="inv-panel inv-schedule"><header class="inv-panel-head"><div><h2>补款与到货安排</h2><p>按预计时间逐条查看</p></div><select data-inv-year aria-label="安排年份">${years.map((year) => `<option value="${year}" ${Number(view().calendarYear) === year ? "selected" : ""}>${year} 年</option>`).join("")}</select></header>${filterNotice}<div class="inv-segments" role="tablist" aria-label="安排类型">${["payment", "arrival"].map((item) => `<button type="button" role="tab" aria-selected="${type === item}" class="${type === item ? "active" : ""}" data-inv-schedule="${item}">${item === "payment" ? "补款日历" : "到货日历"} ${counts[item]}</button>`).join("")}</div>${undatedNav}<div class="inv-schedule-total ${type === "arrival" ? "arrival" : ""}"><div><b>${view().calendarYear} 年${type === "payment" ? "待补款" : "全款预定待到货"}</b><p>${summary.count} 项${summary.count ? ` · ${timing}` : ""}</p></div><div><small>${type === "arrival" ? "已付金额" : "待补金额"}${summary.partial ? "（已知）" : ""}</small><strong>${summaryMoney(summary)}</strong></div></div>${summary.partial ? `<p class="inv-footnote">其中 ${summary.unknownAmounts} 项金额待定，未计入总额。</p>` : ""}${archive}${summary.rows.length ? grouped(summary.rows) : empty(emptyMessage) + yearLinks}${summary.unknown.length ? `<div class="inv-undated"><h3 tabindex="-1">日期待定 <small>${summary.unknown.length} 项 · 不计入所选年度</small></h3>${grouped(summary.unknown, true)}</div>` : ""}</section>`;
   }
   function trendChartMarkup(month, { full = false, expanded = false } = {}) {
     const year = Number(month.slice(0, 4));
@@ -286,7 +293,7 @@
   }
   function recordsQuery() { return { search: view().monthlySearch, category: view().monthlyCategory }; }
   function recordsParams(source = view()) {
-    return { month: source.monthlyMonth, view: source.monthlyMode, date: source.monthlyDate, scope: source.monthlyScope, range: source.monthlyScope === "day" ? source.monthlyRangeDate : "", type: source.monthlyType, search: source.monthlySearch, category: source.monthlyCategory };
+    return { month: source.monthlyMonth, view: source.monthlyMode, date: source.monthlyDate, scope: source.monthlyScope, range: source.monthlyScope === "day" ? source.monthlyRangeDate : "", type: source.monthlyType, schedule: source.scheduleType, search: source.monthlySearch, category: source.monthlyCategory };
   }
   function recordsUrl(source = view()) {
     const params = new URLSearchParams();
@@ -315,7 +322,10 @@
     view().calendarMonth = view().monthlyMonth;
     view().calendarDate = view().monthlyDate;
     view().calendarYear = Number(view().monthlyMonth.slice(0, 4));
-    if (["payment", "arrival"].includes(params.get("focus"))) view().scheduleType = params.get("focus");
+    // Legacy focus links request a one-time scroll. The schedule parameter
+    // survives refresh and copying the link without forcing another scroll.
+    const stage = params.get("focus") || params.get("schedule");
+    if (stage === "payment" || stage === "arrival") view().scheduleType = stage;
     if (state.route !== "investment-records") { const focus = params.get("focus"); syncRecordsUrl(); if (focus) history.replaceState(history.state, "", `${location.hash}&focus=${focus}`); }
   }
   function refreshRecords(keepScroll = false, focusSelector = "") {
@@ -1117,6 +1127,17 @@
     content.querySelector("[data-inv-year]")?.addEventListener("change", event => {
       setRecordsMonth(`${event.target.value}-${view().monthlyMonth.slice(5, 7)}`, { keepScroll: true, focusSelector: "[data-inv-year]" });
     });
+    content.querySelectorAll("[data-undated-stage]").forEach(button => button.addEventListener("click", event => {
+      const type = button.dataset.undatedStage;
+      if (view().scheduleType !== type) {
+        Object.assign(view(), scheduleDefaults, { scheduleType: type });
+        refreshRecords(true);
+      }
+      const heading = content.querySelector(".inv-undated > h3");
+      heading?.scrollIntoView({ block: "start", behavior: "instant" });
+      if (event.detail === 0) heading?.focus({ preventScroll: true });
+      rememberRouteState();
+    }));
     content.querySelectorAll("[data-inv-schedule]").forEach(button => button.addEventListener("click", event => {
       if (view().scheduleType === button.dataset.invSchedule) return;
       view().scheduleType = button.dataset.invSchedule;

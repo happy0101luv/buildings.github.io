@@ -793,7 +793,7 @@ function navigate(route, options = {}) {
   if (options.kind) params.set("kind", options.kind);
   if (options.month) params.set("month", options.month);
   if (options.focus) params.set("focus", options.focus);
-  for (const key of ["view", "scope", "date", "range", "type", "search", "category", "review"]) if (options[key]) params.set(key, options[key]);
+  for (const key of ["view", "scope", "date", "range", "type", "schedule", "search", "category", "review"]) if (options[key]) params.set(key, options[key]);
   if (["add", "life-add"].includes(route) && options.editingId) params.set("edit", options.editingId);
   const nextHash = `#/${route}${params.size ? `?${params}` : ""}`;
   if (location.hash === nextHash && !options.ledger) render();

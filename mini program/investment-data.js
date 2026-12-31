@@ -677,7 +677,11 @@
     // Keep a pasted Chinese date together without joining adjacent model,
     // shop or channel keywords. The original input stays in the search box.
     const datePhrase = /(^| )((?:\d{4} *年 *)?(?:\d{1,2} *月(?: *\d{1,2} *[日号]|\d{1,2})?|(?:第 *)?[一二三四1-4] *季(?: *度)?))(?= |$)/g;
-    const normalized = investmentKey(search).replace(datePhrase, (_, space, date) => space + date.replaceAll(" ", ""));
+    // Only join complete date tokens, keeping model names and scale
+    // fractions such as "RX - 78" and "1 / 64" as independent keywords.
+    const numericDate = /(^| )((?:\d{4} *[./-] *)?(?:0?[1-9]|1[0-2]) *[./-] *(?:0?[1-9]|[12]\d|3[01])(?: *[日号])?|\d{4} *[./-] *(?:0?[1-9]|1[0-2])月?)(?= |$)/g;
+    const joinDate = (_, space, date) => space + date.replaceAll(" ", "");
+    const normalized = investmentKey(search).replace(datePhrase, joinDate).replace(numericDate, joinDate);
     return [...new Set(normalized.split(" ").filter(Boolean))];
   }
   // Parse date-like terms once per search. A literal match in the item fields

@@ -3425,6 +3425,88 @@ test("investment outlook falls back to the remaining group or page control after
   }
 });
 
+test("investment shortcuts restore copied arrival and payment links independently from cash type", async t => {
+  const page = await openPreorderReview(t, [{ name: "联名款", paid: 320, arrivalDate: "2027-02-07" }]);
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=calendar&type=purchase"; });
+  const field = page.locator("[data-monthly-search] [name=search]");
+  await field.fill("2027 / 2 / 7");
+  await field.press("Enter");
+  await page.locator("[data-matched-stage=arrival]").tap();
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥320");
+  const copied = page.url();
+  const fresh = await page.context().newPage();
+  await fresh.goto(copied);
+  await expect(fresh.locator("[data-inv-schedule=arrival]")).toHaveAttribute("aria-selected", "true");
+  await expect(fresh.locator("[data-monthly-type=purchase]")).toHaveClass(/active/);
+  await expect(fresh.locator("[data-monthly-search] [name=search]")).toHaveValue("2027 / 2 / 7");
+  await expect(fresh.locator(".inv-schedule .inv-note h3")).toHaveText("联名款");
+  await expect(fresh.locator(".inv-schedule-total strong")).toHaveText("¥320");
+  await fresh.locator("[data-inv-schedule=payment]").tap();
+  await expect(fresh.locator(".inv-schedule-total strong")).toHaveText("¥0");
+  await page.goto(fresh.url());
+  await expect(page.locator("[data-inv-schedule=payment]")).toHaveAttribute("aria-selected", "true");
+  await page.goBack();
+  await expect(page.locator("[data-inv-schedule=arrival]")).toHaveAttribute("aria-selected", "true");
+  await fresh.close();
+});
+
+test("investment shortcuts show separate undated counts and preserve the year, category and search", async t => {
+  const page = await openPreorderReview(t, [
+    { name: "预定已排期", dueDate: "2026-12-20" },
+    { name: "预定补款", dueDate: "" },
+    { name: "预定到货", paid: 320, arrivalDate: "" },
+    { name: "预定季度", dueDate: "", dueQuarter: "2027-Q2" },
+    { name: "预定归档", archived: true, paid: 320, arrivalDate: "" },
+    { name: "预定另一类", category: "高达模型", paid: 320, arrivalDate: "" },
+    { name: "无关记录", dueDate: "" }
+  ]);
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=calendar&type=all"; });
+  const field = page.locator("[data-monthly-search] [name=search]");
+  await page.locator("[data-records-category]").selectOption("其他");
+  await field.fill("预定");
+  await field.press("Enter");
+  const payment = page.locator("[data-undated-stage=payment]");
+  const arrival = page.locator("[data-undated-stage=arrival]");
+  const heading = page.locator(".inv-undated > h3");
+  await expect(payment).toHaveAccessibleName("查看日期待定的 1 项待补款");
+  await expect(arrival).toHaveAccessibleName("查看日期待定的 1 项待到货");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥300");
+  await arrival.press("Enter");
+  await expect(heading).toBeFocused();
+  await expect(page.locator(".inv-undated .inv-note h3")).toHaveText("预定到货");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥0");
+  await page.reload();
+  await expect(page.locator("[data-inv-year]")).toHaveValue("2026");
+  await expect(page.locator("[data-records-category]")).toHaveValue("其他");
+  await expect(field).toHaveValue("预定");
+  await expect(page.locator("[data-inv-schedule=arrival]")).toHaveAttribute("aria-selected", "true");
+  await payment.tap();
+  await expect(heading).not.toBeFocused();
+  await expect(page.locator(".inv-undated .inv-note h3")).toHaveText("预定补款");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥300");
+  await field.fill("预定已排期");
+  await field.press("Enter");
+  await expect(page.locator(".inv-undated-links")).toHaveCount(0);
+});
+
+test("investment shortcuts jump past long dated lists and keep the expanded undated page", async t => {
+  const page = await openPreorderReview(t, Array.from({ length: 48 }, (_, i) => ({ dueDate: i < 25 ? "2026-12-26" : "" })));
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=calendar&type=all"; });
+  const jump = page.locator("[data-undated-stage=payment]");
+  await expect(jump).toContainText("待补款 23");
+  await jump.press("Enter");
+  const heading = page.locator(".inv-undated > h3");
+  await expect(heading).toBeFocused();
+  await expect(heading).toBeInViewport();
+  await expect(page.locator(".inv-schedule > .inv-note")).toHaveCount(20);
+  await page.locator(".inv-undated [data-inv-load]").press("Enter");
+  await jump.press("Enter");
+  await expect(page.locator(".inv-undated .inv-note")).toHaveCount(23);
+  await expect(heading).toBeFocused();
+  await expect(page.locator(".inv-schedule > .inv-note")).toHaveCount(20);
+});
+
 test("investment matches spaced dates in cash, notes and schedules without changing the input on reload", async t => {
   const page = await openPreorderReview(t, [{ dueDate: "2026-12-26" }, { dueDate: "2026-12-02" }]);
   await page.locator("[data-payment-scope=upcoming]").tap();

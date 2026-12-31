@@ -8,6 +8,30 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("numeric date tokens support spaced separators without consuming channel, model or scale terms", () => {
+  const item = { name: "RX 78", preorderChannel: "淘宝", status: "预定中", price: 320, paid: 20, dueDate: "2026-12-26" };
+  const matches = search => I.investmentFilter({ search, preorder: true })(item);
+  for (const term of ["12 / 26", "１２　／　２６", "12/ 26", "12 /26", "2026 . 12 . 26", "2026 - 12 - 26", "2026 / 12", "淘宝 12 / 26 RX 78"]) {
+    assert.equal(matches(term), true, term);
+  }
+  for (const term of ["12 / 2", "2 / 26", "2027 / 12 / 26", "2026 / 02 / 29", "12 / 26 RX 79"]) {
+    assert.equal(matches(term), false, term);
+  }
+  assert.deepEqual(I.investmentTerms("RX - 78 1 / 64"), ["rx", "-", "78", "1", "/", "64"]);
+  assert.deepEqual(I.investmentTerms("12/26 12 / 26 12 / 26 号"), ["12/26", "12/26号"]);
+});
+
+test("spaced dates in cash searches apply to one event and keep the year and month scope", () => {
+  const days = ["2026-12-02", "2026-12-26", "2027-12-26", "2026-12", "2028-02-29"];
+  const events = days.map(date => ({ recordId: "item", date, eventType: "balance", explanation: "尾款" }));
+  const hits = search => I.filterInvestmentEvents([{ id: "item", name: "模型" }], events, { search }).map(e => e.date);
+  assert.deepEqual(hits("模型 12 / 26"), [days[1], days[2]]);
+  assert.deepEqual(hits("２０２６ ／ １２ ／ ２６ 尾款"), [days[1]]);
+  assert.deepEqual(hits("2026 - 12"), [days[0], days[1], days[3]]);
+  assert.deepEqual(hits("2028 . 2 . 29"), [days[4]]);
+  assert.deepEqual(hits("2026 . 2 . 29"), []);
+});
+
 test("spaced Chinese dates keep independent channel and model terms and respect exact dates", () => {
   const row = { name: "RX 78", status: "预定中", price: 320, paid: 20, dueDate: "2026-12-26", preorderChannel: "淘宝" };
   const matches = (search, patch) => I.investmentFilter({ search, preorder: true })({ ...row, ...patch });
