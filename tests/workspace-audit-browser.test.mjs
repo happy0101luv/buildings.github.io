@@ -3329,6 +3329,48 @@ test("investment outlook touch pricing avoids moving keyboard focus after save",
   await expect(page.locator(".inv-notes-list :focus")).toHaveCount(0);
 });
 
+test("life and ledger share short day searches within the selected year", async t => {
+  const item = { status: "已入库", price: 89, paid: 89, dueDate: "" };
+  const page = await openPreorderReview(t, [
+    { ...item, name: "展示架", date: "2026-12-26" },
+    { ...item, name: "收纳盒", date: "2026-12-02" },
+    { ...item, name: "上年款", date: "2025-12-26" }
+  ], "life");
+  for (const [input, output] of [["#lifeSearch", "#lifeExpenseResults"], ["#ledgerSearch", "#ledgerRows"]]) {
+    const search = page.locator(input);
+    const results = page.locator(output);
+    for (const [query, want, other] of [
+      ["12/26", "展示架", "收纳盒"], ["１２ ／ ２", "收纳盒", "展示架"], ["12 月 26 日 展示架", "展示架", "收纳盒"],
+      ["20261202", "收纳盒", "展示架"]
+    ]) {
+      await search.fill(query);
+      await expect(results).toContainText(want);
+      await expect(results).not.toContainText(other);
+      await expect(results).not.toContainText("上年款");
+    }
+    if (input === "#lifeSearch") await page.evaluate(() => navigate("collection-ledger"));
+  }
+});
+
+test("investment quarter searches keep the year and visible query after reload", async t => {
+  const page = await openPreorderReview(t, [
+    { name: "冬季款", dueDate: "", dueQuarter: "2026-Q4" },
+    { name: "次年款", dueDate: "", dueQuarter: "2027-Q4" },
+    { name: "当月款", dueDate: "2026-12-26" }
+  ]);
+  await page.evaluate(() => { location.hash = "#/investment-records?month=2026-12&view=calendar&type=all"; });
+  const input = page.locator("[data-monthly-search] [name=search]");
+  await input.fill("淘宝 2026 - Q4");
+  await input.press("Enter");
+  await expect(page.locator(".inv-schedule .inv-note")).toHaveCount(1);
+  await expect(page.locator(".inv-schedule .inv-note")).toContainText("冬季款");
+  await expect(page.locator("[data-matched-year]")).toHaveCount(0);
+  await page.reload();
+  await expect(input).toHaveValue("淘宝 2026 - Q4");
+  await expect(page.locator(".inv-schedule-total strong")).toHaveText("¥300");
+  await expect(page.locator(".inv-schedule .inv-note")).toContainText("冬季款");
+});
+
 test("investment outlook finds Chinese dates, short days and quarters in the current note scope", async t => {
   const page = await openPreorderReview(t, [
     { name: "冬季款", dueDate: "2026-12-26" }, { name: "春季款", dueDate: "2027-01-02" },
@@ -3338,7 +3380,7 @@ test("investment outlook finds Chinese dates, short days and quarters in the cur
   const rows = page.locator(".inv-notes-list .inv-note");
   for (const [query, result] of [
     ["12/26", "冬季款"], ["淘宝 12月26日", "冬季款"], ["20261226", "冬季款"],
-    ["１／２", "春季款"], ["第四季度", "限量款"], ["2026-Q4", "限量款"]
+    ["１／２", "春季款"], ["第四季度", "限量款"], ["2026-Q4", "限量款"], ["2026 - Q4", "限量款"]
   ]) {
     await input.fill(query);
     await input.press("Enter");

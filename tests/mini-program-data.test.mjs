@@ -24,6 +24,64 @@ test("ordinary collection search requires all words on the same item and keeps o
   assert.deepEqual(filterCollectionRecords(rows, { search:"rx-77 玩具" }), []);
 });
 
+test("short dates use exact calendar components in activity, collection and ledger searches", () => {
+  const { matchesLedgerRow, matchesRecordTerms, normalizeSearchQuery } = globalThis.MiniProgramData;
+  const item = { name: "展示架", date: "2026-12-26", purchaseDate: "2026-12-26" };
+  const early = { name: "展示架", date: "2026-12-02", purchaseDate: "2026-12-02" };
+  for (const query of ["12/26", "12 / 26", "１２　／　２６", "12月26日", "12 月 26 号", "12.26", "12 - 26", "12月26"]) {
+    const search = "展示架 " + query;
+    assert.deepEqual(filterCollectionRecords([item, early], { search }), [item], query);
+    assert.ok(matchesRecordTerms(item, normalizeSearchQuery(search).split(" "), item.date), query);
+    assert.ok(matchesLedgerRow(item, search), query);
+    assert.ok(!matchesLedgerRow(item, query + " 收纳盒"));
+  }
+  for (const term of ["12/2", "1/26", "12/260", "12/26号外", "2025-12-26", "1226", "1月"]) {
+    assert.ok(!matchesLedgerRow(item, term), term);
+  }
+  assert.ok(matchesLedgerRow(early, "12 / 2"));
+  assert.ok(matchesLedgerRow(item, "12 月"));
+  assert.ok(!matchesLedgerRow({ date: "2026-12" }, "12/1"));
+  assert.ok(matchesLedgerRow({ date: "2024-02-29" }, "2/29"));
+  assert.ok(!matchesLedgerRow({ date: "2026-04-31" }, "4/31"));
+  assert.ok(matchesLedgerRow({ name: "限定 12/26" }, "12/26"));
+  assert.ok(matchesLedgerRow({ name: "RX - 78 1 / 64" }, "RX - 78 1 / 64"));
+  const order = { sourceType: "buyer", sourceId: "order-4521", date: early.date,
+    tracking: "SF20261226", parts: [{ kind: "到账", date: item.date }] };
+  assert.ok(matchesLedgerRow(order, "12 / 26 #4521"));
+  assert.ok(!matchesLedgerRow(order, "12 / 26 #4522"));
+  assert.ok(!matchesLedgerRow(order, "12 / 26 #4521", { includePartDates: false }));
+  assert.ok(matchesLedgerRow(order, "运单号:SF20261226", { includePartDates: false }));
+});
+
+test("compact calendar days preserve numeric model, order and tracking identifiers", () => {
+  const { matchesLedgerRow } = globalThis.MiniProgramData;
+  const item = { date: "2026-12-26", purchaseDate: "2026-12-26", name: "展示架" };
+  assert.ok(matchesLedgerRow(item, "２０２６１２２６ 展示架"));
+  assert.deepEqual(filterCollectionRecords([item], { search: "20261226" }), [item]);
+  assert.ok(!matchesLedgerRow(item, "202612"));
+  assert.ok(!matchesLedgerRow({ date: "2026-02-29" }, "20260229"));
+  assert.ok(matchesLedgerRow({ name: "编号 20261226", date: "2025-12-01" }, "20261226"));
+  const order = { ...item, sourceType: "buyer", sourceId: "order-20261225", tracking: "SF20261224" };
+  assert.ok(matchesLedgerRow(order, "20261226"));
+  assert.ok(matchesLedgerRow(order, "#20261225"));
+  assert.ok(!matchesLedgerRow(order, "#20261226"));
+  assert.ok(matchesLedgerRow(order, "运单号:20261224"));
+  assert.ok(!matchesLedgerRow(order, "运单号:20261226"));
+});
+
+test("only profit searches also match a later settlement date", () => {
+  const { matchesLedgerRow } = globalThis.MiniProgramData;
+  const row = { name: "跨年收藏", date: "2025-12-23", profitDate: "2026-01-02", profitCents: 5000 };
+  const options = { includeProfitDate: true };
+  for (const term of ["1/2", "2026-01-02", "2026 年 1 月", "1 月 2 日 跨年收藏"]) {
+    assert.ok(matchesLedgerRow(row, term, options), term);
+    assert.ok(!matchesLedgerRow(row, term), term);
+  }
+  assert.ok(matchesLedgerRow(row, "12/23", options));
+  assert.ok(!matchesLedgerRow(row, "2025-01-02", options));
+  assert.ok(!matchesLedgerRow({ ...row, parts: [{ date: row.date }] }, "1/2", options));
+});
+
 test("ledger searches match a complete calendar day and keep order and tracking constraints", () => {
   const { matchesLedgerRow } = globalThis.MiniProgramData;
   const row = { name:"午餐", date:"2026-12-03", note:"中山公园" };

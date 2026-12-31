@@ -8,6 +8,19 @@ const I = globalThis.MiniInvestment;
 const L = globalThis.MiniCollectionLedger;
 const F = globalThis.MiniInvestmentFixtures;
 
+test("quarter phrases with spaces retain the year, channel and record constraints", () => {
+  const plan = { name: "限定款", preorderChannel: "淘宝", status: "预定中", price: 320, paid: 20, dueQuarter: "2026-Q4" };
+  const matches = search => I.investmentFilter({ search, preorder: true })(plan);
+  for (const term of ["2026 - Q4", "２０２６ － Ｑ ４", "2026 年 Q 4", "2026 Q4", "Q 4", "2026 - 第 四 季度", "淘宝 2026 - Q4 限定"]) {
+    assert.equal(matches(term), true, term);
+  }
+  for (const term of ["2027 - Q4", "2026 - Q3", "2026 - Q4 普通", "2026 - Q40", "2026 - Q4A"]) {
+    assert.equal(matches(term), false, term);
+  }
+  assert.deepEqual(I.investmentTerms("RX - 78 2026 - Q4 淘宝"), ["rx", "-", "78", "2026-q4", "淘宝"]);
+  assert.equal(I.investmentFilter({ search: "2026 - Q4" })(plan, "", "2026-12-26"), false);
+});
+
 test("numeric date tokens support spaced separators without consuming channel, model or scale terms", () => {
   const item = { name: "RX 78", preorderChannel: "淘宝", status: "预定中", price: 320, paid: 20, dueDate: "2026-12-26" };
   const matches = search => I.investmentFilter({ search, preorder: true })(item);

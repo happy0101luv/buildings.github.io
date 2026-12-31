@@ -477,16 +477,27 @@
   }
 
   function normalizeSearchQuery(search) {
-    return joinSearchDates(categoryKey(search));
+    // Join whole calendar terms only. Keep scales (1 / 64), model numbers
+    // and order identifiers available for the normal keyword search.
+    const shortDate = /(^| )((?:0?[1-9]|1[0-2]) *(?:[月./-] *(?:0?[1-9]|[12]\d|3[01])(?: *[日号])?|月))(?= |$)/g;
+    return joinSearchDates(categoryKey(search))
+      .replace(shortDate, (_, space, date) => space + date.replaceAll(" ", ""));
   }
 
-  // Match only a delimited year-month or a complete date. Bare numbers are
-  // still names or identifiers, and January must not match October.
+  // Scope is set by the caller. Compare whole components within that scope,
+  // so a query for 12/2 never includes the 26th or a month-only entry.
   function matchesSearchDate(word, date, parts) {
-    if (!/^\d{4}[-/.年]/.test(word)) return false;
-    const key = receiptDateKey(word);
+    if (!/^(?:\d{4}[-/.年]|\d{1,2}[-/.月]|\d{8}$)/.test(word)) return false;
+    // Only expand an eight-digit token for date comparison. The original
+    // token is still available for literal, tracking and order matches.
+    const token = word.replace(/^(\d{4})(\d{2})(\d{2})$/, "$1-$2-$3");
+    const key = receiptDateKey(token, { shortDates: true });
     if (!key) return false;
-    const matches = value => value === key || (key.length === 7 && value?.startsWith(key + "-"));
+    const matches = value => {
+      if (key.length === 5) return value?.length === 10 && value.slice(5) === key;
+      if (key.length === 2) return value?.slice(5, 7) === key;
+      return value === key || (key.length === 7 && value?.startsWith(key + "-"));
+    };
     return Boolean(matches(date) || parts?.some(part => matches(part.date)));
   }
 
@@ -563,12 +574,13 @@
     return terms;
   }
 
-  function matchesLedgerRow(row, search, { includePartDates = true } = {}) {
+  function matchesLedgerRow(row, search, { includePartDates = true, includeProfitDate = false } = {}) {
     const query = normalizeSearchQuery(search);
     if (!query) return true;
     const buyer = row.sourceType === "buyer";
     const id = buyer ? categoryKey(row.sourceId) : "";
     const fields = [row.name, row.series, row.note, row.category, row.label, row.displayCategory];
+    if (includeProfitDate && !buyer) fields.push("售出盈亏", row.type === "sale" ? "实际到账" : "");
     if (buyer) {
       fields.push(row.buyer, row.tracking, row.orderStatus, ...ledgerPartTypes(row));
       // Channel labels identify the order. “微信收款” identifies an actual cash entry.
@@ -584,6 +596,9 @@
       const word = typeof term === "string" ? term : term.literal;
       if (!word) return false;
       return text.includes(word) || matchesSearchDate(word, row.date, includePartDates ? row.parts : null)
+        // A separate profit card can show both the original receipt and the
+        // date the cost was settled. Cash entries keep their own posting day.
+        || (includeProfitDate && !row.parts && row.profitDate && row.profitDate !== row.date && matchesSearchDate(word, row.profitDate))
         || (buyer && (word === id || (word.length >= 4 && id.endsWith(word))));
     });
   }
@@ -600,9 +615,10 @@
 
   // null is a literal (including product codes). An empty key is a date that
   // cannot exist. A yearless day is validated against a leap year first.
-  function receiptDateKey(token) {
+  function receiptDateKey(token, { shortDates = false } = {}) {
     const day = /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})[日号]?$/.exec(token);
-    const short = /^(\d{1,2})月(\d{1,2})[日号]$/.exec(token);
+    const short = shortDates ? /^(\d{1,2})[-/.月](\d{1,2})[日号]?$/.exec(token)
+      : /^(\d{1,2})月(\d{1,2})[日号]$/.exec(token);
     if (day || short) {
       const [, year, month, date] = day || ["", "2000", short[1], short[2]];
       const key = [year, month.padStart(2, "0"), date.padStart(2, "0")].join("-");

@@ -661,8 +661,9 @@ test("collection ledger stages a V3 sale, lets it be verified, and round-trips t
   await dialog.getByRole("button", { name: "确认保存" }).click();
   await expect(net(page)).toHaveText("¥10,006");
   await page.locator('[data-ledger-filter="profit"]').click();
-  const saleCard = page.locator("#ledgerRows .expense-card").filter({ hasText: "售出到账" });
-  await expect(saleCard).toContainText("亏损 ¥6");
+  const saleCard = page.locator("#ledgerRows .expense-card").filter({ hasText: "售出盈亏" });
+  await expect(saleCard.locator(".expense-amount strong.loss")).toHaveText("-¥6");
+  await expect(saleCard).toContainText("实际到账 2026.10.01 · +¥514");
   await saleCard.click();
   await expect(page.locator(".ledger-focused")).toContainText("售出到账");
   await expect(page.locator(".ledger-focused")).toBeFocused();
@@ -2419,9 +2420,12 @@ test("life explains a later profit period without duplicating the original recei
   await page.locator("#headerBack").click();
   await page.locator('[data-life-period="month"]').click();
   await page.locator("#lifeMonthSelect").selectOption("1");
-  await page.locator("#lifeSearch").fill("售出盈亏");
-  await expect(results.locator(".expense-card")).toHaveCount(1);
-  await expect(profit).toBeVisible();
+  for (const term of ["售出盈亏", "1 / 2 售出盈亏", "2026-01-02 售出盈亏", "12/23"]) {
+    await page.locator("#lifeSearch").fill(term);
+    await expect(results.locator(".expense-card")).toHaveCount(1);
+    await expect(profit).toBeVisible();
+    await expect(results.locator(".list-meta")).toHaveText("匹配 1 条跨期盈亏 · 不计本期收支");
+  }
   await page.locator("#lifeSearch").fill("");
   await page.locator('[data-life-period="year"]').click();
   await year.selectOption("2025");
@@ -2429,6 +2433,17 @@ test("life explains a later profit period without duplicating the original recei
   await expect(results).toContainText("盈亏归 2026.01.02");
   await year.selectOption("all");
   await expect(results.locator(".expense-card").filter({ hasText: "售出到账" })).toHaveCount(1);
+  await page.evaluate(() => {
+    Object.assign(state.ledger, { filter: "profit", year: 2026, period: "month", month: 1 });
+    navigate("collection-ledger");
+  });
+  for (const term of ["1/2", "2026 年 1 月 2 日", "2025.12.23", "20260102 售出盈亏"]) {
+    await page.locator("#ledgerSearch").fill(term);
+    await expect(page.locator("#ledgerRows .expense-card")).toHaveCount(1);
+    await expect(page.locator(".ledger-match-summary")).toContainText("盈亏 +¥50");
+    await expect(page.locator("#ledgerRows .expense-amount strong")).toHaveText("+¥50");
+    await expect(page.locator("#ledgerRows")).toContainText("实际到账 2025.12.23 · +¥150");
+  }
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).revenue), 15000);
 });
 

@@ -1034,6 +1034,17 @@ function expenseCard(expense) {
   </article>`;
 }
 
+// In a profit view the primary amount is the result after costs. Keep the
+// original receipt visible even when it was posted in a different period.
+function profitCard(row) {
+  const sale = row.type === "sale";
+  const cash = row.type === "stock-return" ? "" :
+    `${sale ? "实际到账" : row.label} ${ledgerDate(row.date)} · ${ledgerCash(row)}`;
+  return expenseCard({ ...row, profitOnly: true, label: sale ? "售出盈亏" : row.label,
+    note: [cash, row.note].filter(Boolean).join(" · "),
+    periodLabel: `盈亏归 ${ledgerDate(row.profitDate)}` });
+}
+
 function buyerTimeline(parts) {
   return [...parts].sort((a, b) => (a.date || "9999").localeCompare(b.date || "9999")).map(part => [
     ledgerDate(part.date) + " · " + (part.kind || (part.profit != null ? "盈亏调整" : part.buyerRefund ? "售后退款" : "售后补收")),
@@ -1334,18 +1345,19 @@ function lifeExpensePeriods() {
 
 function lifeExpenseResults({ periodExpenses, profitDetails, period }) {
   const search = state.lifeSearch.trim().toLowerCase();
-  const matches = item => {
+  const matches = (item, includeProfitDate) => {
     const matchesCategory = state.lifeCategory === "全部" || item.category === state.lifeCategory;
-    return matchesCategory && MiniProgramData.matchesLedgerRow(item, search);
+    return matchesCategory && MiniProgramData.matchesLedgerRow(item, search, { includeProfitDate });
   };
-  const filtered = periodExpenses.filter(matches);
-  const relatedProfit = profitDetails.filter(row => matches({ ...row, label: `${row.label} 售出盈亏` }));
+  const filtered = periodExpenses.filter(row => matches(row, false));
+  const relatedProfit = profitDetails.filter(row => matches(row, true));
   const limit = state.lifeLimit || 40;
   const subtotal = !["全部","收藏"].includes(state.lifeCategory)
     ? ledgerMoney(collectionLedger.totals(periodExpenses.filter(item => item.category === state.lifeCategory)).lifeExpense) : "";
   const matched = search && collectionLedger.totals(filtered, period.key);
   const excluded = search ? filtered.filter(row => row.type === "manual-review" || row.type === "historical-sale").length : 0;
-  const searchSummary = search ? [
+  const onlyProfit = !filtered.length && relatedProfit.length > 0;
+  const searchSummary = onlyProfit ? `匹配 ${relatedProfit.length} 条跨期盈亏 · 不计本期收支` : search ? [
     `匹配 ${filtered.length} 笔`,
     (matched.manual + matched.payment || !matched.buyerRefund) ? `支出 ${ledgerMoney(matched.manual + matched.payment)}` : "",
     matched.buyerRefund ? `买家退款 ${ledgerMoney(matched.buyerRefund)}` : "",
@@ -1356,9 +1368,7 @@ function lifeExpenseResults({ periodExpenses, profitDetails, period }) {
   ].filter(Boolean).join(" · ") : "";
   const dated = filtered.filter(row => row.date?.length === 10).slice(0, limit);
   const undated = filtered.filter(row => row.date?.length !== 10).slice(0, limit - dated.length);
-  const profitCard = row => expenseCard({ ...row, profitOnly: true, label: "售出盈亏",
-    note: [`${row.type === "sale" ? "实际到账" : row.label} ${ledgerDate(row.date)} · ${ledgerCash(row)}`, row.note].filter(Boolean).join(" · "),
-    periodLabel: `盈亏归 ${ledgerDate(row.profitDate)}` });
+
   const category = state.lifeCategory === "全部" ? "" : escapeHtml(state.lifeCategory);
   const count = filtered.length + relatedProfit.length;
   const profits = relatedProfit.slice(0, Math.max(0, limit - filtered.length));
@@ -1539,7 +1549,7 @@ function ledgerMatchSummary(rows) {
 function collectionLedgerRows(rows) {
   const { filter, search } = state.ledger;
   const needle = search.trim().toLowerCase();
-  const matched = rows.filter(row => MiniProgramData.matchesLedgerRow(row, needle));
+  const matched = rows.filter(row => MiniProgramData.matchesLedgerRow(row, needle, { includeProfitDate: filter === "profit" }));
   if (!matched.length) {
     if (!needle && !state.ledger.source) return '<div class="empty-state"><p>这个期间没有相关流水</p></div>';
     return `<div class="empty-state life-empty"><div><p>未找到匹配的流水</p>
@@ -1553,7 +1563,7 @@ function collectionLedgerRows(rows) {
     ? params.get("focus") : "";
   const card = row => {
     if (row.parts) return buyerLedgerCard(row, row.id === target);
-    if (filter === "profit" && row.profitDate && row.profitDate !== row.date) return expenseCard({ ...row, periodLabel: `盈亏归 ${ledgerDate(row.profitDate)}` });
+    if (filter === "profit") return profitCard(row);
     if (filter !== "history") return expenseCard(row);
     return `<div class="ledger-history-row"><label><input type="checkbox" data-ledger-review="${escapeHtml(row.id)}" aria-label="选择 ${escapeHtml(row.name)}" /></label>${expenseCard(row)}</div>`;
   };
