@@ -9,14 +9,14 @@
   <title>买手 Buyer</title>
   <link rel="manifest" href="../manifest.json">
   <link rel="apple-touch-icon" href="../assets/brand/shoufang-180.png">
-  <link rel="workspace-deferred" data-buyer-controls href="./controls.js?v=1.4.48">
-  <link rel="workspace-deferred" data-buyer-control-styles href="./controls.css?v=1.4.48">
-  <link rel="stylesheet" href="./styles.css?v=1.4.48">
-  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.48">
-  <link rel="modulepreload" href="./records.js?v=1.4.48">
-  <link rel="modulepreload" href="./app.js?v=1.4.48">
-  <script defer src="../assets/workspace-dialog.js?v=1.4.48"></script>
-  <script defer src="./start.js?v=1.4.48"></script>
+  <link rel="workspace-deferred" data-buyer-controls href="./controls.js?v=1.4.49">
+  <link rel="workspace-deferred" data-buyer-control-styles href="./controls.css?v=1.4.49">
+  <link rel="stylesheet" href="./styles.css?v=1.4.49">
+  <link rel="stylesheet" href="../assets/workspace-dialog.css?v=1.4.49">
+  <link rel="modulepreload" href="./records.js?v=1.4.49">
+  <link rel="modulepreload" href="./app.js?v=1.4.49">
+  <script defer src="../assets/workspace-dialog.js?v=1.4.49"></script>
+  <script defer src="./start.js?v=1.4.49"></script>
 </head>
 <body>
   <header class="site-header">
@@ -110,22 +110,45 @@
     </div>
   </dialog>
   <dialog class="profit-board" id="profitBoard" aria-labelledby="profitBoardTitle">
-    <div class="dialog-header"><h2 id="profitBoardTitle" tabindex="-1" autofocus>收益看板</h2><button class="icon-button" type="button" data-close="profitBoard" aria-label="关闭收益看板">×</button></div>
+    <div class="dialog-header">
+      <div class="profit-heading"><h2 id="profitBoardTitle" tabindex="-1" autofocus>收益看板</h2><span id="profitBoardSummary"></span></div>
+      <button class="icon-button" type="button" data-close="profitBoard" aria-label="关闭收益看板">×</button>
+    </div>
     <div class="profit-board-body" id="profitBoardBody">
-      <div class="profit-panel profit-board-total" aria-live="polite">
-        <span>整单累计 · 已结算净收益</span><strong id="selectedProfitTotal">—</strong><span id="profitBoardSummary" class="profit-description"></span>
+      <div class="profit-board-total">
+        <div class="profit-total-heading">
+          <span>净收益 <small>· 整单累计</small></span>
+          <button type="button" id="toggleProfitDetails" aria-expanded="false" aria-controls="profitDetails" disabled>计算明细</button>
+        </div>
+        <div class="profit-total-value" aria-live="polite">
+          <strong id="selectedProfitTotal">—</strong>
+          <button type="button" id="showEstimatedOrders" aria-controls="profitOrderList" hidden>（含预计 <span id="selectedEstimatedProfit"></span>）</button>
+        </div>
+        <dl class="profit-stats">
+          <div><dt>投入本金</dt><dd id="selectedCost">—</dd></div>
+          <div><dt id="selectedSalesLabel">卖出总额</dt><dd id="selectedSales">—</dd></div>
+          <div><dt id="selectedSettledCount">已结算</dt><dd id="selectedSettledProfit">—</dd></div>
+        </dl>
+        <div id="profitDetails" hidden>
+          <dl id="profitCalculations"></dl>
+          <p id="profitExplanation"></p>
+        </div>
       </div>
+      <p id="profitScope" role="status" hidden></p>
       <div class="estimate-panel profit-board-estimate profit-board-period" id="selectedPeriodPanel" aria-live="polite" hidden>
         <span id="selectedPeriodLabel"></span><strong id="selectedPeriodProfit">—</strong><span id="selectedPeriodCount" class="profit-description"></span>
-      </div>
-      <div class="estimate-panel profit-board-estimate" aria-live="polite">
-        <span>预计收益</span><strong id="selectedEstimatedProfit">—</strong><span id="selectedEstimatedCount" class="profit-description"></span>
       </div>
       <div class="profit-board-feedback" id="profitBoardFeedback" role="status" hidden><span id="profitBoardMessage"></span><button class="text-button" id="retryProfitBoard" type="button" hidden>重试</button></div>
       <section class="profit-board-orders" aria-labelledby="profitOrdersTitle">
         <div class="profit-orders-heading">
           <h3 id="profitOrdersTitle">每单收益</h3>
           <button class="text-button" type="button" id="onlyPostedOrders" aria-controls="profitOrderList" hidden></button>
+          <div id="profitFilters" role="group" aria-label="筛选每单收益" hidden>
+            <button type="button" data-profit-filter="all" aria-controls="profitOrderList">全部</button>
+            <button type="button" data-profit-filter="estimated" aria-controls="profitOrderList">预计</button>
+            <button type="button" data-profit-filter="settled" aria-controls="profitOrderList">已结算</button>
+            <button type="button" data-profit-filter="excluded" aria-controls="profitOrderList">未计入</button>
+          </div>
         </div>
         <ul class="profit-order-list" id="profitOrderList" aria-busy="false"></ul>
       </section>

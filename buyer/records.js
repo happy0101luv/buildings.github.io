@@ -175,9 +175,9 @@ export function profitBreakdown(record, actual, restoredCost = 0) {
   }
   if (record.sellerPostage != null) add('自付运费', -record.sellerPostage);
   else if (!actual) add('预计自付运费', -record.expectedPostage);
+  add('收回库存成本', restoredCost);
   if (includeReceipt) {
     const adjustments = record.adjustments ?? [];
-    add('收回库存成本', restoredCost);
     add('售后退款', adjustments.filter(entry => entry.cents < 0).reduce((sum, entry) => sum + entry.cents, 0));
     add('售后补收', adjustments.filter(entry => entry.cents > 0).reduce((sum, entry) => sum + entry.cents, 0));
   }
@@ -514,6 +514,53 @@ function projectCard(raw, accounting) {
 
 export function isEstimatedOrder(card) {
   return !card.actual && card.profit != null && !['archived', 'cancelled'].includes(card.status);
+}
+
+// Use the same card profits as the ledger, in cents. The breakdown explains
+// those numbers; a recorded net payout is not another sale or a second fee.
+export function summarizeOrderProfits(rows) {
+  const groups = { all: rows, settled: [], estimated: [], excluded: [], posted: [] };
+  const charges = new Map();
+  const add = (label, amount) => {
+    if (amount) charges.set(label, (charges.get(label) ?? 0) + amount);
+  };
+  let cost = 0, sales = 0, missingPrices = 0, settled = 0, estimated = 0;
+  for (const row of rows) {
+    if (row.period?.parts.length) groups.posted.push(row);
+    if (row.cost == null || row.profit == null || (!row.actual && !isEstimatedOrder(row))) {
+      groups.excluded.push(row);
+      continue;
+    }
+    if (row.actual) {
+      groups.settled.push(row);
+      settled += row.profit;
+    } else {
+      groups.estimated.push(row);
+      estimated += row.profit;
+    }
+    cost += row.cost;
+    if (row.price == null) {
+      // Some old sales have a payout but no gross price. Don't infer a price.
+      missingPrices++;
+      add('未填成交价订单扣费后收入', row.profit + row.cost);
+      continue;
+    }
+    sales += row.price;
+    let difference = row.profit - (row.price - row.cost);
+    for (const { label, amount, signed } of row.breakdown ?? []) {
+      if (!signed) continue;
+      add(label, amount);
+      difference -= amount;
+    }
+    // An actual transfer can differ from price + postage - quoted fees.
+    add('到账差额', difference);
+  }
+  const count = rows.length - groups.excluded.length;
+  return {
+    groups, count, missingPrices, estimated, settled, charges,
+    total: count ? settled + estimated : null,
+    cost: count ? cost : null, sales: count > missingPrices ? sales : null,
+  };
 }
 
 function adjustEstimatedOverview(overview, card, sign) {

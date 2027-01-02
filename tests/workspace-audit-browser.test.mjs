@@ -2028,7 +2028,9 @@ test("buyer filters distinguish selected matches, other orders and all orders in
   await expect(count).toHaveText("已选 4 单 · 当前 2 单 · 其他 2 单");
   await page.locator("#openProfitBoard").click();
   await expect(page.locator("#profitBoardSummary")).toContainText("含其他结果 2 单");
-  await expect(page.locator("#selectedProfitTotal")).toHaveText("+¥230.00");
+  await expect(page.locator("#selectedProfitTotal")).toHaveText("+¥470.00");
+  await expect(page.locator("#selectedSettledProfit")).toHaveText("+¥230.00");
+  await expect(page.locator("#selectedEstimatedProfit")).toHaveText("+¥240.00");
   await page.locator("[data-close=profitBoard]").click();
   await page.locator("[data-select-order]").first().uncheck();
   await page.locator("#keepMatchingOrders").click();
@@ -2129,6 +2131,9 @@ test("quick profit stays accessible at the end of a long list and reload restore
   assert.ok(pos.gap >= 0 && pos.inside && pos.y > 0);
   await quick.click();
   await expect(page.locator("[data-profit-record]")).toHaveAttribute("data-profit-record", id);
+  await expect(page.locator("#selectedProfitTotal")).toHaveText("—");
+  await expect(page.locator("#profitScope")).toContainText("本金 ¥10.00");
+  await expect(page.locator("#toggleProfitDetails")).toBeDisabled();
   await page.locator("[data-close=profitBoard]").click();
   await expect.poll(() => page.evaluate(() => scrollY)).toBe(pos.y);
   await page.reload();
@@ -2181,6 +2186,98 @@ test("a reload offers only existing selected orders, with a fresh start after di
   await page.reload();
   await expect(page.locator("#recordList")).toHaveAttribute("aria-busy","false");
   await expect(restore).toBeHidden();
+});
+
+test("selected buyer profits include estimates once and move them to settled without changing period bookings", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:430,height:932} });
+  const page = await open(context, "buyer");
+  const ids = await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const ids = Array.from({length:3}, () => crypto.randomUUID());
+    const base = { purchaseDate:"2026-01-01", sold:true, dealDate:"2026-02-01", shippedDate:"2026-02-02",
+      mailMode:"collect", shippingBasis:"by-method", buyer:"测试买家", channel:"xianyu" };
+    await saveRecord(normalizeRecord({ ...base, id:ids[0], name:"结算样本", cost:1028400, price:1412500,
+      confirmedDate:"2026-02-03", payoutDate:"2026-02-04", payoutAmount:1400062 }));
+    await saveRecord(normalizeRecord({ ...base, id:ids[1], name:"微信样本", cost:50000, channel:"wechat",
+      wechatState:"received", wechatDate:"2026-02-01", wechatAmount:70000 }));
+    await saveRecord(normalizeRecord({ ...base, id:ids[2], name:"闲鱼样本", cost:46600, price:67500, expectedFee:405 }));
+    return ids;
+  });
+  await page.reload();
+  await page.locator("#profitPeriod").selectOption("2026-02");
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#openProfitBoard").click();
+  const rows = page.locator("[data-profit-record]");
+  const totals = async (pending, settled) => {
+    await expect(page.locator("#selectedProfitTotal")).toHaveText("+¥4,121.57");
+    await expect(page.locator("#selectedCost")).toHaveText("¥11,250.00");
+    await expect(page.locator("#selectedSales")).toHaveText("¥15,500.00");
+    await expect(page.locator("#selectedSettledProfit")).toHaveText(settled);
+    await expect(page.locator("#selectedPeriodProfit")).toHaveText("+¥3,716.62");
+    if (pending) await expect(page.locator("#showEstimatedOrders")).toHaveText("（含预计 " + pending + "）");
+    else await expect(page.locator("#showEstimatedOrders")).toBeHidden();
+  };
+  await totals("+¥404.95", "+¥3,716.62");
+  await page.locator("#showEstimatedOrders").click();
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator("#profitOrderList")).toContainText("微信实收 ¥700.00");
+  await page.locator("#toggleProfitDetails").click();
+  await expect(page.locator("#profitCalculations")).toContainText("平台手续费−¥4.05");
+  await expect(page.locator("#profitCalculations")).toContainText("到账差额−¥124.38");
+  await page.locator('[data-profit-record="' + ids[1] + '"]').click();
+  await expect(page.locator("#orderDetail")).toBeVisible();
+  await page.goBack();
+  await expect(page.locator("#orderDetail")).toBeHidden();
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator("#profitDetails")).toBeVisible();
+  await page.locator("[data-profit-filter=settled]").click();
+  await expect(rows).toHaveCount(1);
+  await totals("+¥404.95", "+¥3,716.62");
+  await page.locator("[data-profit-filter=all]").click();
+  await expect(rows).toHaveCount(3);
+  // BroadcastChannel notifies other pages, not the page that wrote the order.
+  const writer = await open(context, "buyer");
+  for (const i of [1, 2]) {
+    await writer.evaluate(async ({id,i}) => {
+      const { getRecordDetail, saveRecord } = await import("./workspace-records.js");
+      const record = await getRecordDetail(id);
+      await saveRecord({ ...record, confirmedDate:"2026-03-01",
+        ...(i===2 ? {payoutDate:"2026-03-02",payoutAmount:67095} : {}) });
+    }, { id:ids[i], i });
+    await totals(i===1 ? "+¥204.95" : "", i===1 ? "+¥3,916.62" : "+¥4,121.57");
+  }
+});
+
+test("selected buyer profits separate inventory, unknown costs and zero-sum estimates", async t => {
+  const context = await contextFor(t, { serviceWorkers:"block", viewport:{width:320,height:690} });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    const base = { purchaseDate:"2026-01-01", sold:true, dealDate:"2026-02-01", price:10000,
+      mailMode:"collect", shippingBasis:"by-method", buyer:"买家", channel:"xianyu" };
+    for (const cost of [8000,12000,null]) await saveRecord(normalizeRecord({ ...base, id:crypto.randomUUID(), name:"样本"+cost, cost }));
+    await saveRecord(normalizeRecord({ id:crypto.randomUUID(), name:"未卖出", cost:31000, purchaseDate:"2026-01-01" }));
+  });
+  await page.reload();
+  await expect(page.locator(".record-card")).toHaveCount(4);
+  await page.locator("#toggleOrderSelection").click();
+  await page.locator("#selectMatchingOrders").click();
+  await page.locator("#openProfitBoard").click();
+  await expect(page.locator("#selectedProfitTotal")).toHaveText("¥0.00");
+  await expect(page.locator("#showEstimatedOrders")).toHaveText("（含预计 ¥0.00）");
+  await expect(page.locator("#selectedSettledProfit")).toHaveText("¥0.00");
+  await expect(page.locator("#selectedCost")).toHaveText("¥200.00");
+  await expect(page.locator("#selectedSales")).toHaveText("¥200.00");
+  await expect(page.locator("#profitScope")).toContainText("本金 ¥310.00");
+  await expect(page.locator("#profitScope")).toContainText("1 单成本待补");
+  await page.locator("[data-profit-filter=excluded]").click();
+  await expect(page.locator("[data-profit-record]")).toHaveCount(2);
+  await expect(page.locator("#profitOrderList")).toContainText("成本待补");
+  await expect(page.locator("#profitOrderList")).toContainText("待卖出");
+  assert.ok(await page.locator("#profitBoardBody").evaluate(e => e.scrollWidth <= e.clientWidth));
 });
 
 test("selected period profit counts each order once and uses only its own posted entries", async t => {
@@ -2458,6 +2555,11 @@ test("multi-unit orders distinguish returned stock and actual adjustment dates f
   await page.locator("#openProfitBoard").click();
   await expect(page.locator("#profitBoardSummary")).toContainText("已选 1 单 · 原单 3 件 · 已收回 1 件");
   await checkParts("#profitOrderList");
+  await page.locator("#toggleProfitDetails").click();
+  await expect(page.locator("#profitCalculations")).toContainText("收回库存成本+¥200.00");
+  await expect(page.locator("#profitCalculations")).toContainText("售后退款−¥320.00");
+  await expect(page.locator("#profitCalculations")).toContainText("售后补收+¥10.00");
+  await expect(page.locator("#profitCalculations")).not.toContainText("到账差额");
 });
 
 test("period archive filter finds records beyond page one and restores the full list", async t => {
@@ -2631,7 +2733,8 @@ test("signed buyer totals fit narrow screens, including selected orders and peri
   await expect(page.locator("[data-profit-record]")).toHaveCount(2);
   for (const width of [320,375,430,768]) {
     await page.setViewportSize({width,height:730});
-    await check("#selectedProfitTotal, #selectedEstimatedProfit, #selectedPeriodProfit, #profitOrderList .profit-order-amount strong");
+    await check("#selectedProfitTotal, #selectedEstimatedProfit, #selectedPeriodProfit, .profit-stats dd, #profitOrderList .profit-order-amount strong");
+    assert.ok(await page.locator("#profitBoardBody").evaluate(e => e.scrollWidth <= e.clientWidth));
   }
 });
 
