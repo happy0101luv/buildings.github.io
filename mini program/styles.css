@@ -541,7 +541,7 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .view-switch button.active { background: #fff; color: #111; }
 .record-list.grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
 .record-list.grid:has(.showcase-receivable, .showcase-order) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 96px), 1fr)); gap: 7px; }
-.showcase-order { position: absolute; top: 5px; right: 5px; max-width: calc(100% - 10px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 6px; border-radius: 5px; background: rgb(31 28 25 / 89%); color: #fff; line-height: 15px; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; }
+.showcase-order { position: absolute; top: 5px; right: 5px; max-width: calc(100% - 10px); overflow-wrap: anywhere; text-align: right; text-wrap: balance; padding: 3px 6px; border-radius: 5px; background: rgb(31 28 25 / 89%); color: #fff; line-height: 15px; font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; pointer-events: none; }
 .showcase-receivable { position: absolute; inset: auto 4px 4px; padding: 4px; border-radius: 5px; background: rgb(25 22 19 / 89%); color: white; text-align: center; font-size: 13px; line-height: 16px; font-weight: 750; container-type: inline-size; pointer-events: none; }
 .showcase-item { --caption-base: 4px; position: relative; min-width: 0; aspect-ratio: 1; overflow: hidden; border: 1px solid var(--line); border-radius: 5px; background: #edeae5; cursor: pointer; }
 .showcase-item:has(.showcase-receivable) { --caption-base: 32px; }
@@ -1054,14 +1054,15 @@ img[data-record-image]:not(.loaded) { opacity: 0; }
 .buyer-ledger-card { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); gap: 9px; }
 .buyer-ledger-card.ledger-focused { background: #fff8ea; border-color: #e8cc9b; }
 .buyer-card-open { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; border-radius: inherit; padding: 0; background: transparent; cursor: pointer; }
-.buyer-ledger-identity { display: flex; align-items: baseline; gap: 5px; margin-bottom: 4px; color: #5b5047; font-size: 12px; line-height: 1.4; }
+.buyer-ledger-identity { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin-bottom: 4px; color: #5b5047; font-size: 12px; line-height: 1.4; }
 .buyer-refund-note { color: #71685e; font-size: 12px; line-height: 1.45; }
 .buyer-orders-page .search-box { margin: 14px 0 10px; }
 .ledger-match-summary { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 10px 0; font-size: 13px; font-weight: 650; color: #51483d; font-variant-numeric: tabular-nums; }
 .ledger-match-summary span { overflow-wrap: anywhere; }
 .ledger-match-summary span:first-child { color: #a32321; }
 .buyer-ledger-identity span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 650; }
-.buyer-ledger-identity b { font: 12px ui-monospace, monospace; color: var(--muted); flex-shrink: 0; }
+.buyer-number-detail { margin: 6px 0 14px; font-size: 13px; color: var(--muted); }
+.buyer-number-detail p { margin: 8px 0 0; font-size: 12px; }
 .buyer-ledger-card .expense-main p { white-space: normal; overflow-wrap: anywhere; }
 .buyer-cash-parts { margin-top: 6px; padding: 5px 8px; background: #f5f3ee; border-radius: 6px; color: #554f46; font-size: 12px; line-height: 1.6; }
 .buyer-cash-parts > div { display: flex; flex-wrap: wrap; column-gap: 6px; }

@@ -99,7 +99,21 @@ body:has(.workspace-dialog[open]) { overflow: hidden; }
 .workspace-dialog-actions [data-workspace-confirm] { border-color: transparent; background: var(--dialog-accent); color: #fff; }
 .workspace-dialog-actions [data-workspace-confirm]:hover { background: var(--dialog-accent-hover); }
 .workspace-dialog :is(button, textarea):focus-visible { outline: 2px solid var(--dialog-accent); outline-offset: 2px; }
+.workspace-dialog textarea[readonly]:focus-visible { outline-color: var(--dialog-ink); outline-offset: -2px; }
 
 /* Only non-interactive dialog titles and the initial pointer focus on Cancel. */
 dialog h2[tabindex="-1"][autofocus]:focus,
 .workspace-dialog button[data-initial-focus]:focus-visible { outline: none; }
+
+/* Inline copy controls use the surrounding text style in both ledgers. */
+button.workspace-number {
+  position: relative; display: inline-block; max-width: 100%; width: fit-content;
+  border: 0; border-radius: 4px; background: transparent; color: inherit;
+  padding: 6px 0; margin: -6px 0; text-align: left; font: inherit;
+  overflow-wrap: anywhere; cursor: pointer; -webkit-appearance: none;
+}
+.workspace-number b { font: inherit; font-weight: 600; color: #47413a; }
+@media (hover: hover) {
+  .workspace-number:hover b { text-decoration: underline; text-underline-offset: 3px; }
+}
+.workspace-number:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }

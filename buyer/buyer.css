@@ -135,8 +135,7 @@ body:has(.quick-profit:not([hidden])) .record-list :is(input, button) { scroll-m
 .card-heading h3 { min-width: 0; font-size: 17px; }
 .card-title { padding: 0; border: 0; text-align: left; background: transparent; font: inherit; font-weight: 730; overflow-wrap: anywhere; }
 .card-title:hover { color: var(--red-dark); }
-.card-meta { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
-.card-suffix { overflow-wrap: anywhere; font: 12px ui-monospace, monospace; }
+.card-meta { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .card-bottom { align-items: flex-end; }
 .card-money { display: flex; flex-wrap: wrap; gap: 8px 19px; margin: 0; }
 .card-money div { display: grid; gap: 4px; }
@@ -203,9 +202,12 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 .detail-actions .button { min-height: 40px; padding-inline: 13px; }
 .detail-body { min-height: 0; flex: 1; }
 .order-copy { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-bottom: 10px; font-size: 13px; color: var(--muted); }
-.order-copy button { font-size: inherit; min-height: 36px; padding: 5px 10px; }
+.order-copy [data-copy-order] { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); font-size: inherit; min-height: 36px; padding: 5px 10px; }
+.order-copy p { width: 100%; font-size: 12px; line-height: 1.5; }
+.order-copy [role=status]:empty { display: none; }
+.order-copy [role=status] { width: 100%; overflow-wrap: anywhere; }
 .order-copy span { min-width: 0; }
-.order-copy input { width: 100%; font: 16px ui-monospace, monospace; }
+.order-copy input { width: 100%; font-size: 16px; }
 #orderDetail .dialog-kicker { overflow-wrap: anywhere; }
 .detail-profit { margin: 0 0 11px; padding: 12px 14px; }
 .detail-profit p { margin-top: 4px; color: var(--muted); font-size: 13px; }
@@ -502,6 +504,7 @@ dialog::backdrop { background: rgb(36 30 24 / .39); }
 .draft-actions { flex-wrap:wrap; justify-content:space-between; }
 #discardDraft { color:var(--red); }
 .detail-source { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:12px 0 0; margin-top:10px; border-top:1px solid #e9e5df; color:var(--muted); text-decoration:none; font-size:13px; }
+.detail-source span { min-width: 0; overflow-wrap: anywhere; }
 .detail-source b { flex:none; color:var(--red-dark); }
 .profit-order-name .profit-order-meta { color: #514b43; font-weight: 600; }
 #stockReturnDates:not(:empty) { display:grid; gap:6px; margin-top:8px; }

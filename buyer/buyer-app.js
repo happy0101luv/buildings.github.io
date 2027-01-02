@@ -5,8 +5,8 @@ import {
   normalizeRecord, observeStorage, operationChildren, operationClock, operationDay, operationField, operationTypes, paymentStates,
   prepareImport, profitBreakdown, readArchive, readOperationLogs, readVersionArchive, realPayout, recordTransferAttempt,
   sharedSellerPostage, shippingPayers, statusLabels, textFields,
-} from './records.js?v=1.4.47';
-import * as legacyRecords from './records.js?v=1.4.47';
+} from './records.js?v=1.4.48';
+import * as legacyRecords from './records.js?v=1.4.48';
 import { parseShippingDetails } from './shipping-address.mjs';
 
 let enhancedControls;
@@ -84,7 +84,7 @@ if (sharedBuyer && (workspaceParams.get('panel') === 'backup' || /^#\/?backup(?:
   location.replace(workspace.url('my', { from: 'buyer', panel: 'backup' }));
   await new Promise(() => {});
 }
-const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.47') : legacyRecords;
+const records = sharedBuyer ? await import('./workspace-records.js?v=1.4.48') : legacyRecords;
 const { getDashboard, getRecordDetail, getSelectedOrderCards, readReceiptOriginal, readReceiptThumbnail, statusOf } = records;
 const phoneViewport = matchMedia('(max-width: 660px)');
 const viewPreferenceKey = 'buyer-view-mode';
@@ -326,6 +326,22 @@ function orderAction(status, record) {
 }
 
 const orderSuffix = id => records.orderSuffix?.(id) ?? id.slice(-6);
+const orderNumber = id => '订单编号：#' + orderSuffix(id);
+const collectionNumber = id => '藏品编号：#' + id.slice(-6);
+
+function orderNumberButton(id) {
+  const suffix = '#' + escapeHtml(orderSuffix(id));
+  return `<button type="button" class="workspace-number" data-copy-number aria-label="复制订单编号 ${suffix}" title="复制订单编号">订单编号：<b class="card-suffix">${suffix}</b></button>`;
+}
+
+async function copyOrderNumber(button, message) {
+  const value = button.querySelector('.card-suffix').textContent;
+  if (message) message.textContent = '';
+  if (!await WorkspaceDialog.copyText(button, value, '订单编号')) return;
+  const feedback = '已复制订单编号 ' + value;
+  if (message) message.textContent = feedback;
+  else notify(feedback);
+}
 
 function orderUnitsText({ units = 1, returnedUnits = 0 }, label = '已收回') {
   const original = label === '本期收回' || returnedUnits ? '原单 ' : '';
@@ -351,10 +367,10 @@ function renderCard(record) {
   const id = escapeHtml(record.id);
   return `<article class="record-card">
     <div class="card-heading"><div class="card-name">
-    ${selectingOrders ? `<label class="card-checkbox"><input type="checkbox" data-select-order="${id}" aria-label="选择 ${escapeHtml(record.name)} · ${escapeHtml(record.buyer || '未填买家')} · #${escapeHtml(orderSuffix(record.id))}"></label>` : ''}
+    ${selectingOrders ? `<label class="card-checkbox"><input type="checkbox" data-select-order="${id}" aria-label="选择 ${escapeHtml(record.name)} · ${escapeHtml(record.buyer || '未填买家')} · ${escapeHtml(orderNumber(record.id))}"></label>` : ''}
     <h3><button class="card-title" type="button" data-record="${id}">${escapeHtml(record.name)}</button></h3></div>
     <div class="card-badges"><span class="badge ${status}">${statusLabels[status]}</span>${wechatBadge}${afterSaleBadge}</div></div>
-    <p class="card-meta">${record.units > 1 || record.returnedUnits ? escapeHtml(orderUnitsText(record)) + ' · ' : ''}${escapeHtml(meta)} · <span class="card-suffix">#${escapeHtml(orderSuffix(record.id))}</span></p>
+    <p class="card-meta"><span>${record.units > 1 || record.returnedUnits ? escapeHtml(orderUnitsText(record)) + ' · ' : ''}${escapeHtml(meta)}</span>${orderNumberButton(record.id)}</p>
     ${record.reviewReason ? `<p class="review-reason">${escapeHtml(record.reviewReason)}</p>` : ''}
     <div class="card-bottom"><dl class="card-money">
       <div><dt>购入</dt><dd>${formatMoney(record.cost)}</dd></div>
@@ -573,9 +589,8 @@ function orderProfitRow(record) {
   const settled = record.actual && record.profit != null;
   const label = settled ? '整单累计' : isEstimatedOrder(record) ? '预计收益' : '收益待定';
   const details = [statusLabels[record.status], channels[record.channel], orderUnitsText(record, '累计收回')].filter(Boolean).join(' · ');
-  const identity = `${record.buyer || '未填买家'} · #${orderSuffix(record.id)}`;
   return `<li><button class="profit-order" type="button" data-profit-record="${escapeHtml(record.id)}">
-    <span class="profit-order-name"><strong>${escapeHtml(record.name)}</strong><small class="profit-order-meta">${escapeHtml(identity)}</small><small>${escapeHtml(details)}</small>${selectionPeriodMarkup(record.period)}</span>
+    <span class="profit-order-name"><strong>${escapeHtml(record.name)}</strong><small class="profit-order-meta">${escapeHtml(record.buyer || '未填买家')}</small><small>${escapeHtml(orderNumber(record.id))}</small><small>${escapeHtml(details)}</small>${selectionPeriodMarkup(record.period)}</span>
     ${profitRowAmount(settled || isEstimatedOrder(record) ? record.profit : null, label)}
     <span class="op-chevron" aria-hidden="true">›</span></button></li>`;
 }
@@ -790,7 +805,7 @@ function showDraftLinks() {
     const stage = { productSection: '商品与购入', dealSection: '买家与成交', shippingSection: '发货', confirmationSection: '确认收货', settlementSection: '到账与结算' };
     const when = draft.time ? new Date(draft.time).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false }) : '';
     meta.textContent = [stage[draft.activeStage] || '编辑中', when].filter(Boolean).join(' · ');
-    button.textContent = (draft.fields.name || '未命名商品') + ' · #' + orderSuffix(draft.id) + ' ›';
+    button.textContent = (draft.fields.name || '未命名商品') + ' · ' + (draft.isNew ? '草稿编号：#' + orderSuffix(draft.id) : orderNumber(draft.id)) + ' ›';
     button.append(meta);
     button.dataset.resumeDraft = draft.id;
     button.onclick = () => resumeOrderDraft(draft);
@@ -1423,7 +1438,7 @@ function renderOrderDetail(record, section) {
   openedDetail = view;
   detailPhotoUrls.forEach((url) => URL.revokeObjectURL(url));
   detailPhotoUrls = [];
-  orderDetail.querySelector('.dialog-kicker').textContent = '商品详情 · #' + orderSuffix(record.id);
+
   byId('orderDetailTitle').textContent = record.name;
   const stage = statusOf(record);
   const status = record.archived ? 'archived' : stage;
@@ -1453,12 +1468,17 @@ function renderOrderDetail(record, section) {
   if (reviewLink) reviewLink.hash = `/buyer-order-detail?id=${encodeURIComponent(record.id)}`;
   const source = record.collectionId && sharedBuyer ? new URL(workspace.url('wanwu')) : null;
   if (source) source.hash = '/record-detail?' + new URLSearchParams({ kind: 'collection', id: record.collectionId, from: 'buyer' });
-  const origin = source ? '<a class="detail-source" data-original-item href="' + escapeHtml(source.href) + '"><span>原藏品 #' +
-    escapeHtml(record.collectionId.slice(-6)) + (record.collectionUnits ? ' · 本单 ' + record.collectionUnits + ' 件' : ' · 原批次') +
+  const origin = source ? '<a class="detail-source" data-original-item href="' + escapeHtml(source.href) + '"><span>' +
+    escapeHtml(collectionNumber(record.collectionId)) + (record.collectionUnits ? ' · 本单 ' + record.collectionUnits + ' 件' : ' · 原批次') +
     (record.returnedUnits ? ' · 收回 ' + record.returnedUnits + ' 件' : '') + '</span><b>查看原付款 ›</b></a>' : '';
   orderDetailBody.innerHTML = `
     <div class="profit-line detail-profit"><div><span class="badge ${status}">${statusLabels[status]}</span><p>${actual ? '实际净收益' : '预计净收益'}</p></div><strong class="${moneyClass(profit)}">${formatMoney(profit, true)}</strong></div>
-    <div class="order-copy"><button type="button" data-copy-order>复制完整订单号</button><span role="status"></span></div>
+    <div class="order-copy">
+      ${orderNumberButton(record.id)}
+      <button type="button" data-copy-order>复制完整订单编号</button>
+      <p>这是收放有度生成的订单编号，与平台订单号不同。点击编号复制后，可在买手页搜索。</p>
+      <span role="status"></span>
+    </div>
     ${detailSection('productSection', '商品与购入', [['购入店铺', record.store], ['购入日期', record.purchaseDate], ['购入费用', formatMoney(record.cost)]], origin + receipts || (record.cost == null && !record.store && !record.purchaseDate ? '<p class="field-hint">待补购入资料</p>' : ''))}
     ${detailSection('dealSection', '买家与成交', dealItems)}
     ${record.sold || record.mailMode ? detailSection('shippingSection', '收货地址与发货', [
@@ -1580,7 +1600,7 @@ async function showSources(order, generation, requested = '') {
       seen.add(name);
     }
     for (const item of items) {
-      const identity = repeated.has(item.name) ? [item.series, item.store, '#' + item.id.slice(-6)] : [];
+      const identity = repeated.has(item.name) ? [item.series, item.store, collectionNumber(item.id)] : [];
       const parts = [item.name, ...identity, item.totalUnits > 1 && '可用 ' + item.quantity + ' 件', formatMoney(item.cost), item.date || '日期待补'];
       select.add(new Option(parts.filter(Boolean).join(' · '), item.id));
     }
@@ -1983,7 +2003,8 @@ function renderPeriodOrders(orders, position) {
     list.insertAdjacentHTML('beforeend', batch.map(row => `<li>
       <button class="profit-order" type="button" data-period-record="${escapeHtml(row.id)}">
         <span class="profit-order-name"><strong>${row.archived ? '<span class="period-archived">已归档</span>' : ''}${escapeHtml(row.name)}</strong>
-        <small class="profit-order-meta">${escapeHtml(row.buyer || '未填买家')} · ${escapeHtml(orderUnitsText(row, '本期收回'))} · #${escapeHtml(orderSuffix(row.id))}</small>
+        <small class="profit-order-meta">${escapeHtml(row.buyer || '未填买家')} · ${escapeHtml(orderUnitsText(row, '本期收回'))}</small>
+        <small>${escapeHtml(orderNumber(row.id))}</small>
         ${row.parts.map(periodPartMarkup).join('')}</span>
         ${profitRowAmount(row.total)}
         <span aria-hidden="true">›</span>
@@ -2122,6 +2143,7 @@ byId('profitOrderList').addEventListener('click', async (event) => {
 list.addEventListener('click', async (event) => {
   const button = event.target.closest('button');
   if (!button) return;
+  if (button.hasAttribute('data-copy-number')) return copyOrderNumber(button);
   if (button.hasAttribute('data-new')) openEditor();
   if (button.hasAttribute('data-search-archive')) setFilter('archived');
   if (button.hasAttribute('data-reset')) clearListConditions('all');
@@ -2237,7 +2259,7 @@ async function confirmSourceChange(record, changedSale, moved) {
   });
   const describe = order => {
     const linked = sourceChoices.find(item => item.id === order.collectionId);
-    const source = order.collectionId ? (linked?.name || order.name) + ' #' + order.collectionId.slice(-6) : '独立购入';
+    const source = order.collectionId ? (linked?.name || order.name) + ' · ' + collectionNumber(order.collectionId) : '独立购入';
     const units = order.collectionId ? ' · 售出 ' + (order.collectionUnits ?? linked?.totalUnits ?? 1)
       + ' 件 · 收回 ' + (order.returnedUnits || 0) + ' 件' : '';
     const profit = records.accounting(order).profit;
@@ -2396,20 +2418,22 @@ orderDetailBody.addEventListener('click', (event) => {
   if (photo) {
     void previewReceipt(view.record.photos[Number(photo.dataset.photo)], photo, byId('detailReceiptMessage'),
       () => orderDetail.open && !editor.open && openedDetail === view);
+  } else if (event.target.closest('[data-copy-number]')) {
+    void copyOrderNumber(event.target.closest('[data-copy-number]'), orderDetailBody.querySelector('.order-copy [role=status]'));
   } else if (event.target.closest('[data-copy-order]')) {
     const message = orderDetailBody.querySelector('.order-copy [role=status]');
     const id = view.record.id;
     void (async () => {
       try {
         await navigator.clipboard.writeText(id);
-        message.textContent = '订单号已复制';
+        message.textContent = '完整订单编号已复制';
       } catch {
         if (!message.isConnected || !orderDetail.open) return;
         message.textContent = '请手动复制';
         const field = document.createElement('input');
         field.readOnly = true;
         field.value = id;
-        field.setAttribute('aria-label', '完整订单号');
+        field.setAttribute('aria-label', '完整订单编号');
         message.append(field);
         field.focus();
         field.select();

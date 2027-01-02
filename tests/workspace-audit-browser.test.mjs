@@ -1663,8 +1663,10 @@ test("period rows distinguish identical orders, link to their own source and ret
   await page.locator("#profitPeriod").selectOption("2026-02");
   await page.locator("#periodOrders").click();
   const row = page.locator("[data-period-record]").filter({ hasText: "客户1" });
-  await expect(row).toContainText("1 件 · #");
+  await expect(row.locator(".profit-order-meta")).toContainText("1 件");
+  await expect(row).toContainText("订单编号：#");
   await row.click();
+  await expect(page.locator("[data-original-item]")).toContainText("藏品编号：#ource1");
   await page.locator("[data-original-item]").click();
   await expect(page.locator(".inv-detail")).toContainText("系列1");
   await page.locator("#headerBack").click();
@@ -1846,7 +1848,8 @@ test("monthly sales distinguish WeChat receipts and collection receivables inclu
   await page.locator("[data-activity=buyer-orders]").click();
   await expect(page.locator(".activity-summary")).toContainText("成交价合计 ¥500 · 微信实收 ¥420");
   await page.locator("#activitySearch").fill("甲买家");
-  await expect(page.locator("#activityResults")).toContainText("甲买家 · #" + id.slice(-6));
+  await expect(page.locator("#activityResults")).toContainText("甲买家");
+  await expect(page.locator("#activityResults [data-copy-number]")).toHaveText("订单编号：#" + id.slice(-6));
   const suffix = "#" + id.slice(-6).toUpperCase();
   await page.locator("#activitySearch").fill(suffix);
   await expect(page.locator(".activity-summary")).toContainText("匹配 1 单");
@@ -1950,7 +1953,14 @@ test("identical same-day payments remain distinct in both journals and open the 
   await page.evaluate(() => { state.lifeYear = 2026; navigate("life"); });
   const cards = page.locator(".buyer-ledger-card");
   await expect(cards).toHaveCount(2);
-  await expect(cards.filter({hasText:"小陈"})).toContainText("#" + ids[0].slice(-6));
+  await expect(cards.filter({hasText:"小陈"})).toContainText("订单编号：#" + ids[0].slice(-6));
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true,
+      value: { writeText: async value => { window.copiedNumber = value; } } });
+  });
+  await cards.filter({ hasText: "小陈" }).locator("[data-copy-number]").click();
+  assert.equal(await page.evaluate(() => window.copiedNumber), "#" + ids[0].slice(-6));
+  await expect(cards).toHaveCount(2);
   await page.locator("#lifeSearch").fill("#" + ids[0].slice(-6) + " ＃" + ids[1].slice(-6));
   await expect(cards).toHaveCount(2);
   await page.locator("#lifeSearch").fill(ids[1].slice(-6).toUpperCase());
@@ -2073,13 +2083,14 @@ test("identical profit rows show the right suffix and preserve the board after v
   const rows = page.locator("[data-profit-record]");
   await expect(rows).toHaveCount(2);
   const id = await rows.last().getAttribute("data-profit-record");
-  await expect(rows.last()).toContainText("小林 · #" + id.slice(-6));
+  await expect(rows.last()).toContainText("小林");
+  await expect(rows.last()).toContainText("订单编号：#" + id.slice(-6));
   await rows.last().click();
-  await expect(page.locator("#orderDetail .dialog-kicker")).toContainText("#" + id.slice(-6));
+  await expect(page.locator("#orderDetail [data-copy-number]")).toContainText("#" + id.slice(-6));
   await page.locator("[data-original-item]").click();
   await page.waitForSelector(".inv-detail");
   await page.goBack();
-  await expect(page.locator("#orderDetail[open] .dialog-kicker")).toContainText("#" + id.slice(-6));
+  await expect(page.locator("#orderDetail[open] [data-copy-number]")).toContainText("#" + id.slice(-6));
   await page.locator("[data-close=orderDetail]").click();
   await expect(page.locator("#profitBoard[open] [data-profit-record]")).toHaveCount(2);
   await page.locator("[data-close=profitBoard]").click();
@@ -2314,7 +2325,7 @@ test("period-only selected rows keep the original totals and expose archived ent
   const archived = page.locator("[data-period-record]:has(.period-archived)");
   await expect(archived).toHaveAttribute("data-period-record",ids[2]);
   await archived.click();
-  await expect(page.locator("#orderDetail .dialog-kicker")).toContainText(ids[2].slice(-6));
+  await expect(page.locator("#orderDetail [data-copy-number]")).toContainText(ids[2].slice(-6));
   await page.goBack();
   await expect(page.locator("#orderDetail")).toBeHidden();
   await expect(page.locator("#periodBoard")).toBeVisible();
@@ -2709,6 +2720,48 @@ test("sold collection counts full returns separately and subtracts postage once 
   assert.equal(await page.evaluate(() => collectionLedger.totals(allLifeExpenses()).profit), 31000);
 });
 
+test("buyer order number has its own line and copies only the searchable reference", async t => {
+  const context = await contextFor(t, { serviceWorkers: "block", hasTouch: true });
+  const page = await open(context, "buyer");
+  await page.evaluate(async () => {
+    const { normalizeRecord } = await import("./records.js");
+    const { saveRecord } = await import("./workspace-records.js");
+    await saveRecord(normalizeRecord({ id: "72608332-af0a-4298-ae00-f6befadb7562", name: "同款手办",
+      cost: 18000, purchaseDate: "2026-02-01", buyer: "长昵称用于测试换行的买家" }));
+  });
+  await page.reload();
+  const button = page.locator("#recordList [data-copy-number]");
+  await expect(button).toHaveText("订单编号：#db7562");
+  for (const width of [430, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    assert.ok(await button.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const buyer = el.previousElementSibling.getBoundingClientRect();
+      const number = el.querySelector("b").getBoundingClientRect();
+      return number.top > buyer.bottom && Math.abs(rect.left - buyer.left) < 1 &&
+        number.right <= el.closest(".record-card").getBoundingClientRect().right &&
+        document.documentElement.scrollWidth <= innerWidth;
+    }));
+  }
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true,
+      value: { writeText: async text => { window.copiedNumber = text; } } });
+  });
+  await button.tap();
+  await expect(page.locator("#toast")).toContainText("已复制订单编号 #db7562");
+  assert.equal(await page.evaluate(() => window.copiedNumber), "#db7562");
+  await expect(page.locator("#orderDetail")).not.toBeVisible();
+  await page.locator("#toggleOrderSelection").click();
+  await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { value: undefined }); });
+  await button.press("Enter");
+  const manual = page.locator(".workspace-dialog textarea");
+  await expect(manual).toHaveValue("#db7562");
+  assert.ok(await manual.evaluate(el => el.readOnly && el.selectionStart === 0 && el.selectionEnd === el.value.length));
+  await page.locator("[data-workspace-confirm]").click();
+  await expect(page.locator("[data-select-order]")).not.toBeChecked();
+  await expect(page.locator("#orderDetail")).not.toBeVisible();
+});
+
 test("buyer order suffix collisions stay distinct and copying uses the actual whole ID", async t => {
   const context = await contextFor(t, { serviceWorkers:"block" });
   const page = await open(context, "buyer");
@@ -2726,8 +2779,12 @@ test("buyer order suffix collisions stay distinct and copying uses the actual wh
     Object.defineProperty(navigator, "clipboard", { configurable:true,
       value:{ writeText:async value => { window.testCopiedId = value; } } });
   });
+  await expect(page.locator(".order-copy")).toContainText("收放有度生成的订单编号");
+  await page.locator(".order-copy [data-copy-number]").click();
+  await expect(page.locator(".order-copy [role=status]")).toContainText("#a4ed4391");
+  assert.equal(await page.evaluate(() => window.testCopiedId), "#a4ed4391");
   await page.locator("[data-copy-order]").click();
-  await expect(page.locator(".order-copy")).toContainText("订单号已复制");
+  await expect(page.locator(".order-copy")).toContainText("完整订单编号已复制");
   assert.equal(await page.evaluate(() => window.testCopiedId), ids[1]);
   await page.evaluate(() => { Object.defineProperty(navigator, "clipboard", { value:undefined }); });
   await page.locator("[data-copy-order]").click();
@@ -2946,7 +3003,7 @@ test("batch receipt choices exclude settled orders, prioritize balances and open
   await page.locator("[data-list-view=grid]").click();
   await expect(page.locator(".showcase-name")).toBeVisible();
   await expect(page.locator(".showcase-name")).toHaveText("同日三笔");
-  await expect(page.locator(".showcase-order")).toHaveText("#" + id.slice(-6));
+  await expect(page.locator(".showcase-order")).toHaveText("订单编号：#" + id.slice(-6));
   await expect(page.locator(".showcase-receivable")).toHaveText("¥194");
   await page.locator(".showcase-item").click();
   const target = page.locator("#collectionTimeline .receipt-target");
@@ -3031,7 +3088,7 @@ test("receipt month narrows the same batch by deal day across views, reload and 
   await expect(page.locator("#receiptOrderNote")).toHaveCount(0);
   await search.fill("#" + id + " #not-found");
   await search.press("Enter");
-  await expect(page.locator("#receiptOrderNote")).toContainText("当前结果未包含 #not-found");
+  await expect(page.locator("#receiptOrderNote")).toContainText("未匹配的订单编号：#not-found");
   await expect(total).toHaveText("¥315");
   await search.fill("3月31日 乙");
   await search.press("Enter");

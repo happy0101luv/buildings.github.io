@@ -231,6 +231,22 @@ function orderSuffix(id) {
   return state.orderSuffixes?.get(id) ?? id.slice(-6);
 }
 
+function orderNumber(id) {
+  return "订单编号：#" + orderSuffix(id);
+}
+
+function orderNumberButton(id) {
+  const value = "#" + escapeHtml(orderSuffix(id));
+  return `<button class="workspace-number" type="button" data-copy-number aria-label="复制订单编号 ${value}" title="复制订单编号">订单编号：<b>${value}</b></button>`;
+}
+
+content.addEventListener("click", async event => {
+  const button = event.target.closest("[data-copy-number]");
+  if (!button) return;
+  const value = button.querySelector("b").textContent;
+  if (await WorkspaceDialog.copyText(button, value, "订单编号")) showToast("已复制订单编号 " + value);
+});
+
 function linkedBuyers(record) {
   return state.collectionOwners?.get(String(record.id)) ?? [];
 }
@@ -294,9 +310,9 @@ function checkSaleSource(snapshot, before) {
 
 function paymentIdentity(payment, source) {
   const id = String(payment.orderId ?? payment.recordId ?? "");
-  const description = [source?.series, source?.preorderShop || source?.store || source?.shop, payment.label,
-    "#" + (payment.orderId ? orderSuffix(id) : id.slice(-6))].filter(Boolean).join(" · ");
-  return { description, image: source && !payment.orderId ? getRecordImage(source) : "", id };
+  const number = payment.orderId ? orderNumber(id) : "藏品编号：#" + id.slice(-6);
+  const description = [source?.series, source?.preorderShop || source?.store || source?.shop, payment.label, number].filter(Boolean).join(" · ");
+  return { description, image: source && !payment.orderId ? getRecordImage(source) : "", id, number };
 }
 
 function paymentPreview(payment, source) {
@@ -348,9 +364,9 @@ async function comparePayments(rows, sources) {
   choices.addEventListener("change", () => {
     const selected = choices.querySelector("input:checked");
     const row = selected && rows[Number(selected.value)];
-    const suffix = row?.orderId ? orderSuffix(row.orderId) : row ? paymentIdentity(row, sources.get(row.id)).id.slice(-6) : "";
+    const number = row && paymentIdentity(row, sources.get(row.id)).number;
     choices.closest("dialog").querySelector("[data-workspace-alternate]").textContent =
-      suffix ? "关联原付款 · #" + suffix : "关联所选付款";
+      number ? "关联原付款 · " + number : "关联所选付款";
   });
   const result = await WorkspaceDialog.choose({
     title: "选择要关联的原付款", detail: `${rows.length} 笔同名、同日、同额的付款`,
@@ -925,7 +941,7 @@ function showcaseItem(record, index, { receivables = null, saleMatches = null } 
   const pending = receivables ?? matches.map(line => MiniBuyerBackup.pendingReceipt(line.order)).filter(Boolean);
   const amount = pending.length ? receivableTotals(pending).label : "";
   const splitStatus = pending.length && pending.length < matches.length ? ` · ${pending.length} 待收` : "";
-  const badge = single ? "#" + orderSuffix(single.id) : matches.length ? `${matches.length} 单${splitStatus}` : "";
+  const badge = single ? orderNumber(single.id) : matches.length ? `${matches.length} 单${splitStatus}` : "";
   const title = [name, single && single.buyer, badge, amount && "预计待到账 " + amount].filter(Boolean).join(" · ");
   // Variants often differ only by the final model number.
   const chars = Array.from(name);
@@ -1059,9 +1075,8 @@ function buyerCashParts(row) {
 function buyerLedgerCard(row, highlighted = false) {
   const price = cents => cents == null ? "待核对" : ledgerMoney(cents);
   const buyer = row.buyer || "未填买家";
-  const suffix = "#" + orderSuffix(row.sourceId);
-  const identity = `<div class="buyer-ledger-identity"><span>${escapeHtml(buyer)}</span> · <b>${escapeHtml(suffix)}</b></div>`;
-  const title = [row.name, buyer, suffix].filter(Boolean).join(" · ");
+  const identity = `<div class="buyer-ledger-identity"><span>${escapeHtml(buyer)}</span>${orderNumberButton(row.sourceId)}</div>`;
+  const title = [row.name, buyer, orderNumber(row.sourceId)].filter(Boolean).join(" · ");
   const types = MiniProgramData.ledgerPartTypes(row).filter(type => type !== "售出盈亏");
   const note = [row.note, ...types].filter(Boolean).join(" · ") || "买手订单";
   const cash = buyerCashParts(row);
@@ -1222,13 +1237,14 @@ function buyerOrderDetailView() {
     ? [["已收款", progress.received], ["预计待收", progress.remaining], ["预计收益", facts.estimatedProfit]]
     : [["最终支出", facts.posted ? facts.expense : null], ["最终收入", facts.posted ? facts.netReceipt : null], [facts.posted ? "最终盈亏" : "预计收益", facts.profit ?? facts.estimatedProfit]];
   const amounts = [["购入费用", order.cost], ["成交价", order.price], ["另收邮费", order.postageQuote], [order.feeBasis ? "预计平台手续费" : "平台手续费", order.expectedFee], ["卖家实付运费", order.sellerPostage], ["快递总价", order.courierTotal], ["买家承担运费", order.buyerPostage], ["微信实收", order.wechatAmount], [facts.needsReceipt ? "预计净到账" : "净到账", facts.receipt]];
-  const info = [["订单编号", order.id], ["购入店铺", order.store], ["购入日期", order.purchaseDate], ["买家", order.buyer], ["交易渠道", MiniBuyerBackup.channels[order.channel]], ["邮寄方式", MiniBuyerBackup.modes[order.mailMode]], ["成交日期", order.dealDate], ["发货日期", order.shippedDate], ["确认收货", order.confirmedDate], ["微信收款日期", order.wechatDate], ["最后到账日期", facts.receiptDate], ["结算日期", facts.posted && facts.settledDate], ["快递公司", order.carrier], ["运单号", order.tracking], ["收件人", order.recipient], ["手机号", order.phone], ["收货地址", order.address], ["备注", order.note]];
+  const info = [["完整订单编号", order.id], ["购入店铺", order.store], ["购入日期", order.purchaseDate], ["买家", order.buyer], ["交易渠道", MiniBuyerBackup.channels[order.channel]], ["邮寄方式", MiniBuyerBackup.modes[order.mailMode]], ["成交日期", order.dealDate], ["发货日期", order.shippedDate], ["确认收货", order.confirmedDate], ["微信收款日期", order.wechatDate], ["最后到账日期", facts.receiptDate], ["结算日期", facts.posted && facts.settledDate], ["快递公司", order.carrier], ["运单号", order.tracking], ["收件人", order.recipient], ["手机号", order.phone], ["收货地址", order.address], ["备注", order.note]];
   const list = rows => `<dl class="buyer-detail-fields">${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>`;
   const linkedItem = state.records.find(item => String(item.id) === order.collectionId);
   const timeline = MiniBuyerBackup.ledgerRows([order], collectionLedger.project(state.records, state.lifeRecords))
     .find(row => row.type === "buyer-order")?.parts ?? [];
   const overlaps = facts.needsOverlap ? MiniBuyerBackup.reviewOptions(order, operationStore.snapshot) : [];
   return `<section class="page buyer-detail" data-buyer-detail="${escapeHtml(order.id)}"><div class="archive-intro"><h2>${escapeHtml(order.name)}</h2><p>${escapeHtml(facts.status)}${order.archived ? " · 已归档" : ""} · 买手订单</p></div>
+    <div class="buyer-number-detail">${orderNumberButton(order.id)}<p>收放有度生成的订单编号。点击复制后可在买手页搜索。</p></div>
     <section class="ledger-statement">${list(summaries.map(([label, value]) => [label, value == null ? "待核对" : ledgerMoney(value)]))}</section>
     ${facts.prepaidReview ? '<p class="finance-note">微信已收足预计金额，请编辑原订单核对整单实收和最后到账日期。</p>' : ""}
     <div class="finance-actions">
@@ -1745,14 +1761,14 @@ function linkedOrderLink(order, receipt, record, { compact = false, target = fal
   const count = returned === original ? `已全退 · 收回 ${returned} 件`
     : returned ? `已售 ${original - returned} 件 · 收回 ${returned} 件` : `${order.sold ? "已售 " : ""}${original} 件`;
   const cost = order.cost == null ? "待核对" : ledgerMoney(order.cost - facts.restoredCost);
-  const info = [order.dealDate || "待成交", count, !compact && returned < original && `${returned ? "已售" : ""}成本 ${cost}`, "#" + orderSuffix(order.id)];
+  const info = [order.dealDate || "待成交", count, !compact && returned < original && `${returned ? "已售" : ""}成本 ${cost}`];
   const profit = !receipt && facts.posted ? `<strong class="${profitClass(facts.profit)}">${fittedMoney(signedMoney(facts.profit / 100))}</strong>` : "";
   const channel = receipt && MiniBuyerBackup.channels[order.channel];
   const paid = receipt?.received > 0 ? `微信已收 ${ledgerMoney(receipt.received)}` : "";
   const payment = [channel, paid].filter(Boolean).join(" · ");
   return `<a class="linked-order${receipt ? " is-pending" : ""}${target ? " receipt-target" : ""}" data-buyer-handoff href="${escapeHtml(buyerUrl("edit", order.id))}">
     <span class="linked-order-info">${target ? '<span class="receipt-match">本次查找</span>' : ""}<strong>${escapeHtml(name)}</strong>
-      ${alias ? `<small>${escapeHtml(alias)}</small>` : ""}${payment ? `<span class="receipt-payment">${escapeHtml(payment)}</span>` : ""}<small>${escapeHtml(info.filter(Boolean).join(" · "))}</small></span>
+      ${alias ? `<small>${escapeHtml(alias)}</small>` : ""}${payment ? `<span class="receipt-payment">${escapeHtml(payment)}</span>` : ""}<small>${escapeHtml(info.filter(Boolean).join(" · "))}</small><small>${escapeHtml(orderNumber(order.id))}</small></span>
     <span class="linked-order-action">${receipt ? `<strong>${fittedMoney(amount)}</strong>核对到账 ›` : profit + escapeHtml(status) + " ›"}</span>
   </a>`;
 }
@@ -2256,7 +2272,7 @@ function saleBreakdown(freight, returns, profit) {
     <summary>已全退 ${returns.length} 单${booked}${pending ? ` · ${pending} 单待结算` : ""}</summary>
     ${returns.map(({ order, record, receipt, profitCents }) => {
       const title = order ? [order.name, order.buyer || "未填买家"] : [record.name, "收藏售出"];
-      const reference = order ? "#" + orderSuffix(order.id) : receipt.dealDate || "成交日待补";
+      const reference = order ? orderNumber(order.id) : receipt.dealDate || "成交日待补";
       const target = order ? `data-return-order="${escapeHtml(order.id)}"`
         : `data-return-record="${escapeHtml(record.id)}" data-receipt="${escapeHtml(receipt.id)}"`;
       const amount = profitCents != null ? signedMoney(profitCents / 100) : order ? MiniBuyerBackup.summary(order).status : "成本待核对";
@@ -2285,8 +2301,8 @@ function receiptOrderNote(search, pendingLines, orderIds) {
   const notes = [];
   if (missing.length) {
     const first = missing[0];
-    const label = first.length <= 10 ? "#" + first : "尾号 " + first.slice(-8);
-    notes.push("当前结果未包含 " + label + (missing.length > 1 ? " 等 " + missing.length + " 个单号" : ""));
+    const label = first.length <= 10 ? "订单编号：#" + first : "订单尾号 " + first.slice(-8);
+    notes.push("未匹配的" + label + (missing.length > 1 ? " 等 " + missing.length + " 个单号" : ""));
   }
   if (ambiguous) notes.push("同一尾号匹配多单，每单只算一次");
   return notes.length ? `<p class="finance-note" id="receiptOrderNote" role="status">本次匹配 ${ids.size} 单 · ${escapeHtml(notes.join(" · "))}</p>` : "";

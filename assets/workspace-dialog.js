@@ -4,7 +4,20 @@
   document.addEventListener("pointerdown", () => { keyboardOpening = false; }, true);
   document.addEventListener("keydown", () => { keyboardOpening = true; }, true);
 
-  function open({ title, detail, message, confirmText, cancelText = "取消", danger = false, inputLabel, alternateText, choiceList }) {
+  // A clipboard denial should leave the exact same value available to copy by hand.
+  async function copyText(trigger, value, label) {
+    try {
+      await navigator.clipboard.writeText(value);
+      return trigger.isConnected;
+    } catch {
+      if (trigger.isConnected) await open({
+        title: "请手动复制", inputLabel: label, copyValue: value, confirmText: "关闭"
+      });
+      return false;
+    }
+  }
+
+  function open({ title, detail, message, confirmText, cancelText = "取消", danger = false, inputLabel, copyValue, alternateText, choiceList }) {
     if (activeDialog) return Promise.resolve(null);
 
     const dialog = document.createElement("dialog");
@@ -44,6 +57,12 @@
     const input = field.querySelector("textarea");
     const cancelButton = dialog.querySelector("[data-workspace-cancel]");
     cancelButton.textContent = cancelText;
+    if (copyValue != null) {
+      input.readOnly = true;
+      input.value = copyValue;
+      input.rows = 1;
+      cancelButton.hidden = true;
+    }
     dialog.querySelector("[data-workspace-confirm]").textContent = confirmText;
     (inputLabel ? input : cancelButton).autofocus = true;
     // Keep Enter on the safe action. Leave keyboard-initiated focus visible.
@@ -92,10 +111,12 @@
       document.body.append(dialog);
       dialog.showModal();
       activeDialog = dialog;
+      if (copyValue != null) input.select();
     });
   }
 
   window.WorkspaceDialog = {
+    copyText,
     confirm: async (options) => (await open(options)) === true,
     prompt: open,
     choose: open,
